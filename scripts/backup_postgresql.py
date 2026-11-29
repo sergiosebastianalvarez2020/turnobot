@@ -9,10 +9,14 @@ libpq (PGPASSWORD, PGHOST, PGPORT, PGDATABASE, PGUSER).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -21,6 +25,9 @@ from database.pg_pool import normalize_database_url
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BACKUPS_DIR = PROJECT_ROOT / "backups_pg"
 MIN_BACKUP_BYTES = 1024
+RUNTIME_DIR = Path("/run/turnobot-backup")
+CURRENT_RUN_ID_PATH = RUNTIME_DIR / "current_run_id"
+UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 
 def build_pg_env(url: str) -> dict[str, str]:
@@ -67,7 +74,8 @@ def get_database_url() -> str:
 
 def build_pg_dump_command(url: str, destination: Path | str) -> list[str]:
     """Construye el comando de pg_dump con formato custom y compresión."""
-    parsed = urlparse(normalize_database_url(url))
+    normalized = normalize_database_url(url) or ""
+    parsed = urlparse(normalized)
     username = parsed.username or "turnobot"
     host = parsed.hostname or "localhost"
     port = parsed.port or 5432
@@ -81,6 +89,103 @@ def build_pg_dump_command(url: str, destination: Path | str) -> list[str]:
         f"--dbname={dsn_without_password}",
         f"--file={destination_path}",
     ]
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    if path.parent.is_symlink():
+        raise ValueError(f"Directorio symlink no permitido: {path.parent}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def invalidate_current_run_id() -> None:
+    if not RUNTIME_DIR.is_dir() or RUNTIME_DIR.is_symlink():
+        return
+    try:
+        CURRENT_RUN_ID_PATH.unlink()
+    except FileNotFoundError:
+        return
+
+
+def unit_is_active(run_id: str) -> bool:
+    if not UUID4_RE.fullmatch(run_id):
+        return True
+    result = subprocess.run(
+        ["systemctl", "is-active", "--quiet", f"turnobot-backup-s3@{run_id}.service"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    return result.returncode == 0
+
+
+def cleanup_runtime_files(run_id: str, now: float) -> None:
+    if not RUNTIME_DIR.is_dir() or RUNTIME_DIR.is_symlink():
+        return
+    for pointer in RUNTIME_DIR.glob("backup.*.ptr"):
+        if pointer.is_symlink() or not pointer.is_file():
+            continue
+        candidate = pointer.name[len("backup.") : -len(".ptr")]
+        if candidate == run_id:
+            continue
+        try:
+            age = now - pointer.stat().st_mtime
+        except OSError:
+            continue
+        if age <= 86400 or unit_is_active(candidate):
+            continue
+        try:
+            pointer.unlink()
+        except OSError:
+            pass
+    for tmp in RUNTIME_DIR.glob(".*.tmp"):
+        if tmp.is_symlink() or not tmp.is_file():
+            continue
+        try:
+            age = now - tmp.stat().st_mtime
+        except OSError:
+            continue
+        if age > 3600:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def prepare_s3_handoff(dump_path: Path) -> None:
+    if not RUNTIME_DIR.is_dir() or RUNTIME_DIR.is_symlink():
+        return
+    run_id = str(uuid.uuid4())
+    now = dt.datetime.now(dt.UTC).timestamp()
+    invalidate_current_run_id()
+    cleanup_runtime_files(run_id, now)
+    checksum = sha256_file(dump_path)
+    pointer = {
+        "run_id": run_id,
+        "dump_path": str(dump_path.resolve()),
+        "checksum": checksum,
+        "created_epoch": int(now),
+        "state": "ready",
+    }
+    pointer_path = RUNTIME_DIR / f"backup.{run_id}.ptr"
+    atomic_write_text(pointer_path, json.dumps(pointer, sort_keys=True) + "\n")
+    atomic_write_text(CURRENT_RUN_ID_PATH, run_id + "\n")
+    print(f"S3_HANDOFF_READY {run_id} {pointer_path}", flush=True)
 
 
 def backup_database(destination: str | Path | None = None) -> Path:
@@ -115,6 +220,11 @@ def backup_database(destination: str | Path | None = None) -> Path:
     print(f"Tamaño: {file_size} bytes ({file_size / 1024:.1f} KB)")
     print(f"Base: {Path(urlparse(url).path).name or 'postgres'}")
     print("Formato: custom (pg_dump -Fc)")
+
+    try:
+        prepare_s3_handoff(target)
+    except Exception as exc:
+        print(f"WARNING: handoff S3 no disponible: {exc}", file=sys.stderr, flush=True)
     return target
 
 

@@ -27,6 +27,7 @@ from botocore.exceptions import ConnectionError as BotocoreConnectionError
 
 from scripts.upload_s3_backup import (
     BUCKET,
+    EXIT_ALREADY_OK,
     EXIT_FILE_INVALID,
     EXIT_LOCK_BUSY,
     EXIT_OK,
@@ -55,6 +56,12 @@ from scripts.upload_s3_backup import (
 from scripts.upload_s3_backup import main as s3_backup_main
 
 FCNTL: Any = importlib.import_module("fcntl") if platform.system() == "Linux" else None
+
+
+def _head_missing(*args: object, **kwargs: object) -> None:
+    raise ClientError(
+        {"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"
+    )
 
 
 @pytest.fixture
@@ -1026,9 +1033,12 @@ def test_main_cli_flow_success(sample_dump: Path, tmp_path: Path, no_real_lock: 
         patch("scripts.upload_s3_backup.verify_remote"),
     ):
         mock_client = MagicMock()
+        mock_client.head_object.side_effect = _head_missing
         mock_s3_client_factory.return_value = mock_client
 
-        exit_code = s3_backup_main([str(sample_dump), "--state-dir", str(state_dir)])
+        exit_code = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
         assert exit_code == EXIT_OK
         assert mock_client.upload_file.call_count == 2  # dump + sidecar
         assert is_upload_done(state_dir, sample_dump) is True
@@ -1036,16 +1046,23 @@ def test_main_cli_flow_success(sample_dump: Path, tmp_path: Path, no_real_lock: 
 
 def test_main_cli_invalid_path(no_real_lock: None):
     """Retorna EXIT_FILE_INVALID ante un archivo inexistente."""
-    exit_code = s3_backup_main(["archivo_inexistente.dump"])
+    exit_code = s3_backup_main(["--mode", "recover", "--dump", "archivo_inexistente.dump"])
     assert exit_code == EXIT_FILE_INVALID
 
 
 def test_main_cli_restore_fails(sample_dump: Path, no_real_lock: None):
     """Retorna EXIT_PG_RESTORE si pg_restore --list falla."""
-    with patch(
-        "scripts.upload_s3_backup.run_pg_restore_list", side_effect=RuntimeError("Corrupted dump")
+    with (
+        patch(
+            "scripts.upload_s3_backup.run_pg_restore_list",
+            side_effect=RuntimeError("Corrupted dump"),
+        ),
+        patch("scripts.upload_s3_backup.s3_client") as mock_s3_client_factory,
     ):
-        exit_code = s3_backup_main([str(sample_dump)])
+        mock_client = MagicMock()
+        mock_client.head_object.side_effect = _head_missing
+        mock_s3_client_factory.return_value = mock_client
+        exit_code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
         assert exit_code == EXIT_PG_RESTORE
 
 
@@ -1061,7 +1078,7 @@ def test_main_cli_upload_fails(sample_dump: Path, no_real_lock: None):
         )
         mock_s3_client_factory.return_value = mock_client
 
-        exit_code = s3_backup_main([str(sample_dump)])
+        exit_code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
         assert exit_code == EXIT_UPLOAD
 
 
@@ -1079,7 +1096,9 @@ def test_main_cli_fails_if_marker_write_fails(
         mock_client = MagicMock()
         mock_s3_client_factory.return_value = mock_client
 
-        exit_code = s3_backup_main([str(sample_dump), "--state-dir", str(state_dir)])
+        exit_code = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
         assert exit_code == EXIT_STATE
 
 
@@ -1139,11 +1158,11 @@ def test_main_returns_busy_without_upload(
 
     monkeypatch.setattr("scripts.upload_s3_backup.upload_lock", busy_lock)
     with patch("scripts.upload_s3_backup.s3_client") as mock_client:
-        code = s3_backup_main([str(sample_dump)])
+        code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
 
     assert code == EXIT_LOCK_BUSY
     mock_client.assert_not_called()
-    assert "S3_UPLOAD_SKIPPED_BUSY=1" in capsys.readouterr().out
+    assert "S3_RESULT LOCK_BUSY" in capsys.readouterr().out
 
 
 def test_main_reports_lock_acquisition_error(
@@ -1155,7 +1174,7 @@ def test_main_reports_lock_acquisition_error(
         raise PermissionError("sin permisos en /run/lock")
 
     monkeypatch.setattr("scripts.upload_s3_backup.upload_lock", broken_lock)
-    code = s3_backup_main([str(sample_dump)])
+    code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
 
     assert code == EXIT_UPLOAD
     assert "no se pudo adquirir el lock" in capsys.readouterr().err
@@ -1167,11 +1186,26 @@ def test_main_rechecks_marker_under_lock(
     """Si otra ejecución ya subió el dump, no se repite la subida."""
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    mark_uploaded(state_dir, sample_dump, sha256_file(sample_dump), remote_key_for(sample_dump))
+    local_sha = sha256_file(sample_dump)
+    sidecar_path = Path(f"{sample_dump}.sha256")
+    dump_size = sample_dump.stat().st_size
+    mark_uploaded(state_dir, sample_dump, local_sha, remote_key_for(sample_dump))
 
-    with patch("scripts.upload_s3_backup.s3_client") as mock_client:
-        code = s3_backup_main([str(sample_dump), "--state-dir", str(state_dir)])
+    def _head_ok(*args: object, **kwargs: object) -> dict[str, object]:
+        key = str(kwargs["Key"])
+        if key.endswith(".sha256"):
+            return {"ContentLength": sidecar_path.stat().st_size}
+        return {"ContentLength": dump_size, "Metadata": {"sha256": local_sha}}
 
-    assert code == EXIT_OK
-    mock_client.assert_not_called()
-    assert "S3_UPLOAD_SKIPPED_DONE" in capsys.readouterr().out
+    with patch("scripts.upload_s3_backup.s3_client") as mock_s3_client_factory:
+        mock_client = MagicMock()
+        mock_client.head_object.side_effect = _head_ok
+        mock_s3_client_factory.return_value = mock_client
+        code = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+
+    assert code == EXIT_ALREADY_OK
+    mock_client.upload_file.assert_not_called()
+    mock_client.download_file.assert_not_called()
+    assert "S3_RESULT ALREADY_OK" in capsys.readouterr().out
