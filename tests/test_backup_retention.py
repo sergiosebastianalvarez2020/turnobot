@@ -205,6 +205,39 @@ def snapshot(directory: Path) -> dict[str, tuple[int, str]]:
     }
 
 
+def set_old_mtime(directory: Path) -> None:
+    old_mtime = (NOW - timedelta(days=2)).replace(tzinfo=UTC).timestamp()
+    for path in directory.iterdir():
+        if path.is_file():
+            os.utime(path, (old_mtime, old_mtime))
+
+
+def group_representatives(names: list[str], key_fn: Callable[[datetime], Any]) -> set[str]:
+    return set(backup_retention._latest_by_group(names, key_fn))
+
+
+def seed_replacement_history(backups: Path, state: Path) -> list[str]:
+    for name in sorted(backup_retention.INITIAL_PROTECTED):
+        stamp = name.removeprefix("turnobot-pg-").removesuffix(".dump")
+        make_valid(backups, state, stamp)
+    stamps = [
+        "20261201-033055",
+        "20261215-033055",
+        "20270101-033055",
+        "20270115-033055",
+        "20270201-033055",
+        "20270215-033055",
+        "20270301-033055",
+        "20270315-033055",
+        "20270401-033055",
+        "20270501-033055",
+    ]
+    for stamp in stamps:
+        make_valid(backups, state, stamp)
+    set_old_mtime(backups)
+    return [dump_name(stamp) for stamp in stamps]
+
+
 def test_selects_three_daily_valid_backups(tmp_path: Path) -> None:
     backups = tmp_path / "backups"
     state = tmp_path / "state"
@@ -267,6 +300,102 @@ def test_avoids_duplicates_between_categories(tmp_path: Path) -> None:
 
     assert len(report["selection"]["retained"]) == len(set(report["selection"]["retained"]))
     assert len(report["keep"]) == len(set(report["keep"]))
+
+
+def test_initial_protection_ends_when_replacement_set_is_valid(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    seed_replacement_history(backups, state)
+
+    report = report_for(backups, state)
+    selection = report["selection"]
+
+    assert selection["replacement_ready"] is True
+    assert report["transitional_protection_active"] is False
+    assert not set(report["protected"]) & backup_retention.INITIAL_PROTECTED
+    assert set(report["delete_candidates"]) & backup_retention.INITIAL_PROTECTED
+    assert dump_name("20270501-033055") in report["keep"]
+    assert dump_name("20270501-033055") not in report["delete_candidates"]
+    assert len(selection["retained"]) == backup_retention.MAX_RECOVERY_POINTS
+
+
+def test_rotation_selects_distinct_categories_after_november_2026(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    replacement = seed_replacement_history(backups, state)
+
+    report = report_for(backups, state)
+    selection = report["selection"]
+    categories = (selection["daily"], selection["weekly"], selection["monthly"])
+    after_november = datetime(2026, 11, 30, 23, 59, 59)
+
+    assert set(replacement) >= set(selection["retained"])
+    for names in categories:
+        assert all(
+            (timestamp := backup_retention.parse_dump_timestamp(name)) is not None
+            and timestamp > after_november
+            for name in names
+        )
+    assert not set(selection["daily"]) & set(selection["weekly"])
+    assert not set(selection["daily"]) & set(selection["monthly"])
+    assert not set(selection["weekly"]) & set(selection["monthly"])
+    assert len(set(selection["retained"])) == backup_retention.MAX_RECOVERY_POINTS
+
+
+def test_missing_weekly_or_monthly_point_preserves_existing_coverage(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    stamps = [
+        "20261201-033055",
+        "20261208-033055",
+        "20261215-033055",
+        "20261222-033055",
+        "20261229-033055",
+    ]
+    for stamp in stamps:
+        make_valid(backups, state, stamp)
+    set_old_mtime(backups)
+    names = [dump_name(stamp) for stamp in stamps]
+
+    report = report_for(backups, state)
+    week_reps = group_representatives(names, lambda value: value.isocalendar()[:2])
+    month_reps = group_representatives(names, lambda value: (value.year, value.month))
+    preserved = (
+        set(report["keep"]) | set(report["protected_valid"]) | set(report["protected_invalid"])
+    )
+
+    assert "monthly_second_point_missing" in report["selection"]["missing"]
+    assert week_reps <= preserved
+    assert month_reps <= preserved
+    assert not set(report["delete_candidates"]) & (week_reps | month_reps)
+
+
+def test_protected_valid_and_invalid_are_classified_explicitly(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    valid = make_valid(backups, state, "20261201-033055")
+    invalid = make_valid(backups, state, "20261202-033055", content=b"")
+    protected = frozenset({valid, invalid})
+
+    report = report_for(backups, state, protected=protected)
+    records = report["records"]
+
+    assert records[valid]["classification"] == "PROTECTED_VALID"
+    assert records[invalid]["classification"] == "PROTECTED_INVALID"
+    assert valid in report["protected_valid"]
+    assert valid in report["keep"]
+    assert invalid in report["protected_invalid"]
+    assert invalid not in report["keep"]
+    assert invalid not in report["delete_candidates"]
+    assert records[invalid]["recoverable"] is False
 
 
 def test_insufficient_month_history_reports_missing_second_point(tmp_path: Path) -> None:
@@ -433,6 +562,7 @@ def test_lock_busy_prevents_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         yield
 
     monkeypatch.setattr(backup_retention, "retention_lock", busy_lock)
+    provider = all_verified_provider()
 
     with pytest.raises(backup_retention.LockBusy):
         backup_retention.apply_manifest(
@@ -440,9 +570,127 @@ def test_lock_busy_prevents_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
         )
     assert (backups / name).exists()
+
+
+def test_retention_lock_fails_closed_without_os_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_import(name: str, package: str | None = None) -> Any:
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+
+    with pytest.raises(backup_retention.LockBusy, match="bloqueo|lock"):
+        with backup_retention.retention_lock(str(tmp_path / "retention.lock")):
+            pass
+
+
+def test_retention_lock_uses_windows_backend_when_fcntl_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state: dict[str, bool] = {"locked": False}
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def locking(self, fd: int, mode: int, nbytes: int) -> None:
+            del fd, nbytes
+            if mode == self.LK_NBLCK:
+                if state["locked"]:
+                    raise OSError("lock ocupado")
+                state["locked"] = True
+            else:
+                state["locked"] = False
+
+    backend = FakeMsvcrt()
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "fcntl":
+            raise ImportError("fcntl no disponible")
+        if name == "msvcrt":
+            return backend
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+    lock_path = str(tmp_path / "retention.lock")
+
+    with backup_retention.retention_lock(lock_path):
+        assert state["locked"] is True
+        with pytest.raises(backup_retention.LockBusy, match="ocupado|lock"):
+            with backup_retention.retention_lock(lock_path):
+                pass
+    assert state["locked"] is False
+
+
+def test_retention_lock_preserves_lockbusy_when_unlock_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state: dict[str, bool] = {"locked": False}
+    unlock_calls: dict[str, int] = {"count": 0}
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def locking(self, fd: int, mode: int, nbytes: int) -> None:
+            del fd, nbytes
+            if mode == self.LK_NBLCK:
+                if state["locked"]:
+                    raise OSError("lock ocupado")
+                state["locked"] = True
+                return
+            unlock_calls["count"] += 1
+            if unlock_calls["count"] == 1:
+                raise OSError("unlock inválido")
+            state["locked"] = False
+
+    backend = FakeMsvcrt()
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "fcntl":
+            raise ImportError("fcntl no disponible")
+        if name == "msvcrt":
+            return backend
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+    lock_path = str(tmp_path / "retention.lock")
+
+    with backup_retention.retention_lock(lock_path):
+        with pytest.raises(backup_retention.LockBusy, match="ocupado|lock"):
+            with backup_retention.retention_lock(lock_path):
+                pass
+
+    assert unlock_calls["count"] == 1
+
+
+def test_apply_fails_closed_without_lock_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    provider = all_verified_provider()
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+
+    with pytest.raises(backup_retention.LockBusy, match="bloqueo|lock"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=provider,
+            now=NOW,
+        )
+    assert (backups / candidate).exists()
 
 
 def test_manifest_tampered_rejected(tmp_path: Path) -> None:
@@ -492,8 +740,9 @@ def test_apply_deletes_only_exact_manifest_entry(
     )
 
     assert result["deleted"] == [candidate]
+    assert result["sidecar_deleted"] == [f"{candidate}.sha256"]
     assert not (backups / candidate).exists()
-    assert (backups / f"{candidate}.sha256").exists()
+    assert not (backups / f"{candidate}.sha256").exists()
     assert (state / f"{candidate}.uploaded").exists()
     assert (backups / dump_name("20261125-033055")).exists()
 
@@ -509,7 +758,8 @@ def test_initial_protected_points_always_kept(tmp_path: Path) -> None:
     report = report_for(backups, state)
 
     assert protected in backup_retention.INITIAL_PROTECTED
-    assert report["records"][protected]["classification"] == "KEEP"
+    assert report["records"][protected]["classification"] == "PROTECTED_VALID"
+    assert protected in report["protected_valid"]
 
 
 def test_dry_run_does_not_modify_files(tmp_path: Path) -> None:
@@ -672,8 +922,10 @@ def test_protected_points_kept_when_history_missing(tmp_path: Path) -> None:
 
     report = report_for(backups, state)
 
-    assert all(name in report["keep"] for name in protected)
-    assert report["delete_candidates"] == []
+    assert all(name in report["protected_invalid"] for name in protected)
+    assert all(name not in report["keep"] for name in protected)
+    assert all(name not in report["delete_candidates"] for name in protected)
+    assert all((backups / name).exists() for name in protected)
 
 
 def test_investigation_categories_are_structured(tmp_path: Path) -> None:
@@ -733,9 +985,10 @@ def test_expired_manifest_rejected(tmp_path: Path) -> None:
     backups, state, _ = prepare_apply_case(tmp_path)
     report = report_for(backups, state)
     manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    later = NOW + timedelta(hours=1)
 
     with pytest.raises(ValueError, match="expirado"):
-        backup_retention.load_manifest(manifest, now=NOW + timedelta(hours=1))
+        backup_retention.load_manifest(manifest, now=later)
 
 
 def test_manifest_without_signature_rejected(tmp_path: Path) -> None:
@@ -779,6 +1032,7 @@ def test_apply_rejects_unsafe_names(tmp_path: Path, bad_name: str) -> None:
     backups.mkdir()
     state.mkdir()
     manifest = write_delete_manifest(tmp_path / "manifest.json", backups, state, [bad_name])
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="manifiesto|ruta|nombre"):
         backup_retention.apply_manifest(
@@ -786,7 +1040,7 @@ def test_apply_rejects_unsafe_names(tmp_path: Path, bad_name: str) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
 
@@ -805,6 +1059,7 @@ def test_apply_rejects_symlink_candidate(tmp_path: Path) -> None:
     except OSError as exc:
         pytest.skip(f"symlinks no disponibles: {exc}")
     manifest = write_delete_manifest(tmp_path / "manifest.json", backups, state, [name])
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="simbólico|regular"):
         backup_retention.apply_manifest(
@@ -812,7 +1067,7 @@ def test_apply_rejects_symlink_candidate(tmp_path: Path) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert link.exists()
@@ -831,6 +1086,7 @@ def test_apply_rejects_content_changed_after_preflight(
         yield
 
     monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="checksum|tamaño|cambió"):
         backup_retention.apply_manifest(
@@ -838,7 +1094,7 @@ def test_apply_rejects_content_changed_after_preflight(
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert (backups / candidate).exists()
@@ -858,6 +1114,7 @@ def test_apply_rejects_mtime_changed_after_preflight(
         yield
 
     monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="mtime|cambió"):
         backup_retention.apply_manifest(
@@ -865,7 +1122,7 @@ def test_apply_rejects_mtime_changed_after_preflight(
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert (backups / candidate).exists()
@@ -929,6 +1186,137 @@ def test_apply_manifest_excludes_markers_sidecars_and_s3(tmp_path: Path) -> None
         not name.endswith(".sha256") and not name.endswith(".uploaded") for name in delete_names
     )
     assert "s3://" not in json.dumps(document["payload"]["delete"])
+    sidecar_names = [item["name"] for item in document["payload"]["sidecar_cleanup"]]
+    assert sidecar_names == [f"{candidate}.sha256"]
+    assert all(name.endswith(".dump.sha256") for name in sidecar_names)
+
+
+def test_apply_cleans_manifest_sidecar_and_keeps_upload_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+
+    @contextmanager
+    def unlocked_lock(path: str | None = None) -> Iterator[None]:
+        yield
+
+    monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+
+    result = backup_retention.apply_manifest(
+        manifest,
+        backups_dir=backups,
+        state_dir=state,
+        pg_restore_runner=ok_runner,
+        remote_evidence=all_verified_provider(),
+        now=NOW,
+    )
+
+    assert result["sidecar_deleted"] == [f"{candidate}.sha256"]
+    assert not (backups / candidate).exists()
+    assert not (backups / f"{candidate}.sha256").exists()
+    assert (state / f"{candidate}.uploaded").exists()
+
+
+def test_apply_rejects_sidecar_changed_after_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    sidecar = backups / f"{candidate}.sha256"
+    sidecar.write_text("0" * 64 + f"  {candidate}\n", encoding="utf-8")
+
+    @contextmanager
+    def unlocked_lock(path: str | None = None) -> Iterator[None]:
+        yield
+
+    monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+    provider = all_verified_provider()
+
+    with pytest.raises(ValueError, match="sidecar|checksum|cambió"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=provider,
+            now=NOW,
+        )
+    assert (backups / candidate).exists()
+    assert sidecar.exists()
+
+
+def test_apply_revalidates_candidate_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    original_plan = backup_retention.plan
+    calls: dict[str, int] = {"count": 0}
+
+    def plan_then_mutate(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            (backups / candidate).write_bytes(CUSTOM_MAGIC + b"z" * 4096)
+        return original_plan(*args, **kwargs)
+
+    @contextmanager
+    def unlocked_lock(path: str | None = None) -> Iterator[None]:
+        yield
+
+    monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+    monkeypatch.setattr(backup_retention, "plan", plan_then_mutate)
+    provider = all_verified_provider()
+
+    with pytest.raises(ValueError, match="candidato|cambió|checksum"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=provider,
+            now=NOW,
+        )
+    assert (backups / candidate).exists()
+    assert calls["count"] >= 2
+
+
+def test_apply_revalidates_candidate_after_sidecar_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    original_validate = backup_retention._validate_sidecar_entry
+    calls: dict[str, int] = {"count": 0}
+
+    def validate_then_mutate(expected_backups: Path, item: dict[str, Any]) -> Path:
+        calls["count"] += 1
+        result = original_validate(expected_backups, item)
+        if calls["count"] == 2:
+            (backups / candidate).write_bytes(CUSTOM_MAGIC + b"z" * 4096)
+        return result
+
+    @contextmanager
+    def unlocked_lock(path: str | None = None) -> Iterator[None]:
+        yield
+
+    monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
+    monkeypatch.setattr(backup_retention, "_validate_sidecar_entry", validate_then_mutate)
+
+    with pytest.raises(ValueError, match="contenido|cambió|checksum"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=all_verified_provider(),
+            now=NOW,
+        )
+    assert (backups / candidate).exists()
 
 
 def test_apply_rejects_manifest_for_another_backups_dir(tmp_path: Path) -> None:
@@ -938,6 +1326,7 @@ def test_apply_rejects_manifest_for_another_backups_dir(tmp_path: Path) -> None:
     manifest = write_delete_manifest(
         tmp_path / "manifest.json", backups, state, [candidate], backups_dir=other
     )
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="backups_dir|manifiesto"):
         backup_retention.apply_manifest(
@@ -945,7 +1334,7 @@ def test_apply_rejects_manifest_for_another_backups_dir(tmp_path: Path) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert (backups / candidate).exists()
@@ -1370,6 +1759,7 @@ def test_apply_rejects_non_list_delete(tmp_path: Path) -> None:
     }
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(sign_payload(payload)), encoding="utf-8")
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="delete debe ser una lista"):
         backup_retention.apply_manifest(
@@ -1377,7 +1767,7 @@ def test_apply_rejects_non_list_delete(tmp_path: Path) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
 
@@ -1399,6 +1789,7 @@ def test_apply_rejects_manifest_entry_not_in_preflight(
         return report
 
     monkeypatch.setattr(backup_retention, "plan", plan_without_candidate)
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="no existe en preflight"):
         backup_retention.apply_manifest(
@@ -1406,7 +1797,7 @@ def test_apply_rejects_manifest_entry_not_in_preflight(
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
 
@@ -1516,9 +1907,7 @@ def test_main_apply_with_remote_verify(
     backups, state, candidate = prepare_apply_case(tmp_path)
     report = report_for(backups, state)
     manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
-    monkeypatch.setattr(
-        backup_retention, "s3_remote_evidence_provider", lambda: verified_provider({candidate})
-    )
+    monkeypatch.setattr(backup_retention, "s3_remote_evidence_provider", all_verified_provider)
 
     code = backup_retention.main(
         [
@@ -1670,6 +2059,7 @@ def test_apply_honors_manifest_protected(tmp_path: Path) -> None:
         mtime=dump.stat().st_mtime,
         protected=[candidate],
     )
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="candidato protegido"):
         backup_retention.apply_manifest(
@@ -1677,7 +2067,7 @@ def test_apply_honors_manifest_protected(tmp_path: Path) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert dump.exists()
@@ -1753,6 +2143,7 @@ def test_apply_rejects_duplicate_delete_entries(tmp_path: Path) -> None:
         size=dump.stat().st_size,
         mtime=dump.stat().st_mtime,
     )
+    provider = all_verified_provider()
 
     with pytest.raises(ValueError, match="duplicadas"):
         backup_retention.apply_manifest(
@@ -1760,7 +2151,7 @@ def test_apply_rejects_duplicate_delete_entries(tmp_path: Path) -> None:
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=provider,
             now=NOW,
         )
     assert dump.exists()
@@ -1835,7 +2226,7 @@ def test_apply_forwards_signed_protected_to_plan(
         now=NOW,
     )
 
-    assert captured["protected"] == backup_retention.INITIAL_PROTECTED | {extra_protected}
+    assert captured["protected"] == frozenset({extra_protected})
 
 
 def test_main_remote_verify_reports_provider_runtime_error(

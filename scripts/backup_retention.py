@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -118,6 +119,7 @@ except NameError:
 PROJECT_ROOT = MODULE_PATH.parents[1]
 DEFAULT_BACKUPS_DIR = PROJECT_ROOT / "backups_pg"
 DEFAULT_LOCK_PATH = Path("/run/lock/turnobot-backup-retention.lock")
+DEFAULT_WINDOWS_LOCK_PATH = Path(tempfile.gettempdir()) / "turnobot-backup-retention.lock"
 CUSTOM_MAGIC = b"PGDMP"
 MAX_RECOVERY_POINTS = 7
 DAILY_KEEP = 3
@@ -132,6 +134,7 @@ REGION = "us-east-2"
 MANIFEST_KEY_ENV = "TURNOBOT_RETENTION_MANIFEST_KEY"
 MANIFEST_TTL_SECONDS = 900
 CANONICAL_DUMP_RE = re.compile(r"^turnobot-pg-[0-9]{8}-[0-9]{6}\.dump$")
+CANONICAL_SIDECAR_RE = re.compile(r"^turnobot-pg-[0-9]{8}-[0-9]{6}\.dump\.sha256$")
 
 INVESTIGATION_NO_SIDECAR = "NO_VALID_SIDECAR"
 INVESTIGATION_NO_REMOTE = "NO_VERIFIED_REMOTE_COPY"
@@ -163,6 +166,9 @@ INITIAL_PROTECTED = frozenset(
         "turnobot-pg-20261129-033055.dump",
     }
 )
+
+CLASSIFICATION_PROTECTED_VALID = "PROTECTED_VALID"
+CLASSIFICATION_PROTECTED_INVALID = "PROTECTED_INVALID"
 
 EXIT_OK = 0
 EXIT_PLAN_FAILED = 1
@@ -237,11 +243,23 @@ def _record_base(path: Path, kind: str) -> dict[str, Any]:
         "symlink": False,
         "recent": False,
         "protected": False,
+        "recoverable": False,
         "classification": "PRESERVED",
         "investigation_category": None,
         "reasons": [],
         "mtime": mtime,
     }
+
+
+def _record_is_recoverable(record: dict[str, Any]) -> bool:
+    return (
+        record.get("kind") == "DUMP"
+        and record.get("canonical") is True
+        and record.get("regular") is True
+        and record.get("symlink") is False
+        and record.get("format") == "CUSTOM"
+        and record.get("integrity_ok") is True
+    )
 
 
 def _canonical_json(value: Any) -> str:
@@ -511,12 +529,16 @@ def _inspect_dump(
     pg_restore_runner: PgRestoreRunner,
     lock_busy: bool,
     remote_evidence: RemoteEvidenceProvider | None = None,
+    transitional: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     record = _record_base(path, "DUMP")
     timestamp = parse_dump_timestamp(path.name)
     category: str | None = None
     record["canonical"] = True
     record["protected"] = path.name in protected
+    record["protection_reason"] = (
+        "TRANSITIONAL" if path.name in transitional else "MANIFEST" if record["protected"] else None
+    )
     record["timestamp"] = timestamp.isoformat() if timestamp is not None else None
     record["symlink"] = path.is_symlink()
     record["regular"] = path.is_file() and not path.is_symlink()
@@ -527,8 +549,8 @@ def _inspect_dump(
         record["integrity_reason"] = "SYMLINK_REJECTED"
         record["reasons"] = ["SYMLINK_REJECTED"]
         if record["protected"]:
-            record["classification"] = "KEEP"
-            record["investigation_category"] = None
+            record["classification"] = CLASSIFICATION_PROTECTED_INVALID
+            record["investigation_category"] = INVESTIGATION_OTHER
         else:
             record["classification"] = "INVESTIGATE"
             record["investigation_category"] = INVESTIGATION_OTHER
@@ -547,8 +569,8 @@ def _inspect_dump(
         record["integrity_reason"] = reason
         record["reasons"] = [reason]
         if record["protected"]:
-            record["classification"] = "KEEP"
-            record["investigation_category"] = None
+            record["classification"] = CLASSIFICATION_PROTECTED_INVALID
+            record["investigation_category"] = category or INVESTIGATION_OTHER
         else:
             record["classification"] = "INVESTIGATE"
             record["investigation_category"] = category
@@ -562,8 +584,8 @@ def _inspect_dump(
         record["integrity_reason"] = "SHA256_FAILED"
         record["reasons"] = ["SHA256_FAILED"]
         if record["protected"]:
-            record["classification"] = "KEEP"
-            record["investigation_category"] = None
+            record["classification"] = CLASSIFICATION_PROTECTED_INVALID
+            record["investigation_category"] = INVESTIGATION_OTHER
         else:
             record["classification"] = "INVESTIGATE"
             record["investigation_category"] = INVESTIGATION_OTHER
@@ -619,7 +641,7 @@ def _inspect_dump(
 
     reasons: list[str] = []
     if record["protected"]:
-        reasons.append("INITIAL_PROTECTED")
+        reasons.append(str(record["protection_reason"] or "PROTECTED"))
     if not integrity_ok:
         reasons.append(integrity_reason)
     if not sidecar_valid:
@@ -634,8 +656,12 @@ def _inspect_dump(
         reasons.append("LOCK_BUSY")
 
     if record["protected"]:
-        record["classification"] = "KEEP"
-        category = None
+        if _record_is_recoverable(record):
+            record["classification"] = CLASSIFICATION_PROTECTED_VALID
+            category = None
+        else:
+            record["classification"] = CLASSIFICATION_PROTECTED_INVALID
+            category = category or INVESTIGATION_OTHER
     elif record["recent"] or lock_busy:
         record["classification"] = "INVESTIGATE"
         category = category or INVESTIGATION_OTHER
@@ -654,7 +680,33 @@ def _inspect_dump(
 
     record["investigation_category"] = category
     record["reasons"] = reasons
+    record["recoverable"] = record["classification"] in ("KEEP", CLASSIFICATION_PROTECTED_VALID)
     return record
+
+
+def _apply_protection_to_records(
+    records: dict[str, dict[str, Any]], protected: frozenset[str], transitional: frozenset[str]
+) -> None:
+    for name in protected:
+        record = records.get(name)
+        if record is None or record.get("kind") != "DUMP":
+            continue
+        reason = "TRANSITIONAL" if name in transitional else "MANIFEST"
+        record["protected"] = True
+        record["protection_reason"] = reason
+        reasons = list(record.get("reasons") or [])
+        if reason not in reasons:
+            reasons.append(reason)
+        record["reasons"] = reasons
+        if _record_is_recoverable(record):
+            record["classification"] = CLASSIFICATION_PROTECTED_VALID
+            record["investigation_category"] = None
+            record["recoverable"] = True
+        else:
+            record["classification"] = CLASSIFICATION_PROTECTED_INVALID
+            if record.get("investigation_category") is None:
+                record["investigation_category"] = INVESTIGATION_OTHER
+            record["recoverable"] = False
 
 
 def _latest_by_group(names: list[str], key_fn: Callable[[dt.datetime], Any]) -> list[str]:
@@ -671,62 +723,146 @@ def _latest_by_group(names: list[str], key_fn: Callable[[dt.datetime], Any]) -> 
     return [name for _, name in ordered]
 
 
-def select_retention(
-    records: dict[str, dict[str, Any]],
-    now: dt.datetime | None = None,
-    protected: frozenset[str] = INITIAL_PROTECTED,
-    max_points: int = MAX_RECOVERY_POINTS,
-) -> dict[str, Any]:
-    del now
+def _usable_record_names(
+    records: dict[str, dict[str, Any]], *, exclude: frozenset[str] = frozenset()
+) -> list[str]:
     usable: list[str] = []
     for name, record in records.items():
-        if record.get("kind") != "DUMP":
+        if name in exclude or record.get("kind") != "DUMP":
             continue
         if not record.get("canonical") or not record.get("regular"):
+            continue
+        if record.get("symlink") is True:
             continue
         if record.get("format") != "CUSTOM" or not record.get("integrity_ok"):
             continue
         if not record.get("sidecar_valid") or not record.get("marker_valid"):
             continue
+        if record.get("remote_evidence") is not True:
+            continue
         usable.append(name)
+    return usable
 
+
+def _select_points(usable: list[str]) -> dict[str, Any]:
     daily = _latest_by_group(usable, lambda ts: ts.date())[:DAILY_KEEP]
     weekly = _latest_by_group(usable, lambda ts: ts.isocalendar()[:2])[:WEEKLY_KEEP]
     monthly = _latest_by_group(usable, lambda ts: (ts.year, ts.month))[:MONTHLY_KEEP]
+    return {"daily": daily, "weekly": weekly, "monthly": monthly}
+
+
+def _select_disjoint_points(usable: list[str]) -> dict[str, Any]:
+    independent = _select_points(usable)
+    daily = independent["daily"]
+    used = set(daily)
+    weekly_pool = [name for name in usable if name not in used]
+    weekly = _latest_by_group(weekly_pool, lambda ts: ts.isocalendar()[:2])[:WEEKLY_KEEP]
+    used.update(weekly)
+    monthly_pool = [name for name in usable if name not in used]
+    monthly = _latest_by_group(monthly_pool, lambda ts: (ts.year, ts.month))[:MONTHLY_KEEP]
+    complete = (
+        len(daily) == DAILY_KEEP and len(weekly) == WEEKLY_KEEP and len(monthly) == MONTHLY_KEEP
+    )
+    points = {"daily": daily, "weekly": weekly, "monthly": monthly} if complete else independent
+    missing_weekly = len(independent["weekly"]) < WEEKLY_KEEP
+    missing_monthly = len(independent["monthly"]) < MONTHLY_KEEP
+    coverage_guard = (
+        list(
+            dict.fromkeys(
+                _latest_by_group(usable, lambda ts: ts.isocalendar()[:2])
+                + _latest_by_group(usable, lambda ts: (ts.year, ts.month))
+            )
+        )
+        if missing_weekly or missing_monthly
+        else []
+    )
+    return {
+        "daily": points["daily"],
+        "weekly": points["weekly"],
+        "monthly": points["monthly"],
+        "coverage_guard": coverage_guard,
+        "missing_weekly": missing_weekly,
+        "missing_monthly": missing_monthly,
+        "disjoint": complete,
+    }
+
+
+def _replacement_ready(records: dict[str, dict[str, Any]]) -> bool:
+    usable = _usable_record_names(records, exclude=INITIAL_PROTECTED)
+    points = _select_disjoint_points(usable)
+    return bool(points["disjoint"])
+
+
+def resolve_protected(
+    records: dict[str, dict[str, Any]], protected: frozenset[str] = frozenset()
+) -> tuple[frozenset[str], frozenset[str], bool]:
+    ready = _replacement_ready(records)
+    explicit = frozenset(name for name in protected if name in records)
+    transitional = frozenset() if ready else INITIAL_PROTECTED & frozenset(records)
+    return explicit | transitional, transitional, ready
+
+
+def select_retention(
+    records: dict[str, dict[str, Any]],
+    now: dt.datetime | None = None,
+    protected: frozenset[str] = frozenset(),
+    max_points: int = MAX_RECOVERY_POINTS,
+) -> dict[str, Any]:
+    del now
+    points = _select_disjoint_points(_usable_record_names(records))
+    daily = points["daily"]
+    weekly = points["weekly"]
+    monthly = points["monthly"]
+    coverage_guard = points["coverage_guard"]
 
     missing: list[str] = []
-    if len(set(weekly)) < WEEKLY_KEEP:
+    if points["missing_weekly"]:
         missing.append("weekly_second_point_missing")
-    if len(set(monthly)) < MONTHLY_KEEP:
+    if points["missing_monthly"]:
         missing.append("monthly_second_point_missing")
 
-    order: list[str] = []
-    seen: set[str] = set()
     protected_present = sorted(name for name in protected if name in records)
-    for name in protected_present + daily + weekly + monthly:
-        if name not in seen:
-            seen.add(name)
+    order: list[str] = []
+    for name in [*protected_present, *daily, *weekly, *monthly, *coverage_guard]:
+        if name not in order:
             order.append(name)
 
     capped = False
     if len(order) > max_points:
         capped = True
+
+        def priority(name: str) -> int:
+            if name in protected_present:
+                return 0
+            if name in coverage_guard:
+                return 1
+            if name in daily:
+                return 2
+            if name in weekly:
+                return 3
+            return 4
+
+        def timestamp_value(name: str) -> float:
+            timestamp = parse_dump_timestamp(name)
+            return timestamp.timestamp() if timestamp is not None else float("-inf")
+
         rest = sorted(
             (name for name in order if name not in protected_present),
-            key=lambda name: parse_dump_timestamp(name) or dt.datetime.min,
-            reverse=True,
+            key=lambda name: (priority(name), -timestamp_value(name)),
         )
-        order = list(protected_present) + rest[: max(0, max_points - len(protected_present))]
+        order = [*protected_present, *rest[: max(0, max_points - len(protected_present))]]
         order = list(dict.fromkeys(order))
 
     return {
         "daily": daily,
         "weekly": weekly,
         "monthly": monthly,
+        "coverage_guard": coverage_guard,
         "retained": order,
         "missing": missing,
         "capped": capped,
         "protected_present": protected_present,
+        "replacement_ready": _replacement_ready(records),
     }
 
 
@@ -735,7 +871,7 @@ def plan(
     state_dir: Path | str = DEFAULT_STATE_DIR,
     now: dt.datetime | None = None,
     pg_restore_runner: PgRestoreRunner | None = None,
-    protected: frozenset[str] = INITIAL_PROTECTED,
+    protected: frozenset[str] = frozenset(),
     lock_busy: bool = False,
     remote_evidence: RemoteEvidenceProvider | None = None,
 ) -> dict[str, Any]:
@@ -760,7 +896,7 @@ def plan(
             continue
         if parse_dump_timestamp(name) is not None:
             records[name] = _inspect_dump(
-                path, state, current, protected, runner, lock_busy, remote_evidence
+                path, state, current, frozenset(), runner, lock_busy, remote_evidence
             )
             continue
         record = _record_base(path, "FILE")
@@ -769,7 +905,9 @@ def plan(
             record["investigation_category"] = INVESTIGATION_NON_CANONICAL
         records[name] = record
 
-    selection = select_retention(records, current, protected)
+    effective_protected, transitional, replacement_ready = resolve_protected(records, protected)
+    _apply_protection_to_records(records, effective_protected, transitional)
+    selection = select_retention(records, current, effective_protected)
     retained = set(selection["retained"])
     keep: list[str] = []
     delete_candidates: list[str] = []
@@ -813,16 +951,23 @@ def plan(
             preserved.append(name)
             continue
         remote_unverified = "REMOTE_EVIDENCE_NOT_VERIFIED" in record.get("reasons", [])
-        if name in retained and not record["recent"] and not lock_busy and not remote_unverified:
+        if (
+            name in retained
+            and not record["protected"]
+            and not record["recent"]
+            and not lock_busy
+            and not remote_unverified
+        ):
             record["classification"] = "KEEP"
             record["investigation_category"] = None
+            record["recoverable"] = True
             if "RETAINED_BY_POLICY" not in record["reasons"]:
                 record["reasons"].append("RETAINED_BY_POLICY")
         if record["classification"] == "DELETE_CANDIDATE_PENDING_POLICY":
             record["classification"] = "DELETE_CANDIDATE"
 
         classification = record["classification"]
-        if classification == "KEEP":
+        if classification in ("KEEP", CLASSIFICATION_PROTECTED_VALID):
             keep.append(name)
         elif classification == "DELETE_CANDIDATE":
             delete_candidates.append(name)
@@ -831,6 +976,16 @@ def plan(
         else:
             investigate.append(name)
 
+    protected_valid = sorted(
+        name
+        for name, record in records.items()
+        if record.get("classification") == CLASSIFICATION_PROTECTED_VALID
+    )
+    protected_invalid = sorted(
+        name
+        for name, record in records.items()
+        if record.get("classification") == CLASSIFICATION_PROTECTED_INVALID
+    )
     investigation_categories = {
         category: sum(
             1 for record in records.values() if record.get("investigation_category") == category
@@ -858,7 +1013,11 @@ def plan(
         "backups_dir": str(backups.resolve()),
         "state_dir": str(state.resolve()),
         "bucket": BUCKET,
-        "protected": sorted(protected),
+        "protected": sorted(effective_protected),
+        "transitional_protection_active": bool(transitional),
+        "replacement_ready": replacement_ready,
+        "protected_valid": protected_valid,
+        "protected_invalid": protected_invalid,
         "records": records,
         "selection": selection,
         "keep": sorted(keep),
@@ -878,6 +1037,26 @@ def _manifest_payload(manifest: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("manifiesto inválido: falta payload")
     return payload
+
+
+def _sidecar_cleanup_entries(report: dict[str, Any]) -> list[dict[str, Any]]:
+    backups = Path(report["backups_dir"])
+    entries: list[dict[str, Any]] = []
+    for name in report["delete_candidates"]:
+        sidecar_name = f"{name}.sha256"
+        sidecar = backups / sidecar_name
+        if sidecar.is_symlink() or not sidecar.is_file():
+            continue
+        stat = sidecar.stat()
+        entries.append(
+            {
+                "name": sidecar_name,
+                "size": stat.st_size,
+                "sha256": sha256_file(sidecar),
+                "mtime": stat.st_mtime,
+            }
+        )
+    return entries
 
 
 def build_manifest(
@@ -909,6 +1088,7 @@ def build_manifest(
             for name in report["delete_candidates"]
         ],
         "investigate": report["investigate"],
+        "sidecar_cleanup": _sidecar_cleanup_entries(report),
     }
     document = sign_manifest_document({"payload": payload}, key)
     manifest_path = Path(path)
@@ -946,6 +1126,8 @@ def load_manifest(
         raise ValueError("manifiesto inválido: firma no coincide")
     if payload.get("version") != 1:
         raise ValueError("manifiesto inválido: versión no soportada")
+    if not isinstance(payload.get("sidecar_cleanup", []), list):
+        raise ValueError("manifiesto inválido: sidecar_cleanup debe ser una lista")
     generated_at = payload.get("generated_at")
     expires_at = payload.get("expires_at")
     if not isinstance(generated_at, str):
@@ -970,27 +1152,73 @@ def load_manifest(
 
 @contextmanager
 def retention_lock(lock_path: str | None = None) -> Iterator[None]:
-    path = Path(lock_path or DEFAULT_LOCK_PATH)
+    default_path = DEFAULT_WINDOWS_LOCK_PATH if os.name == "nt" else DEFAULT_LOCK_PATH
+    path = Path(lock_path or default_path)
     try:
-        import fcntl
+        fcntl = importlib.import_module("fcntl")
     except ImportError:
-        yield
+        try:
+            msvcrt = importlib.import_module("msvcrt")
+        except ImportError as exc:
+            raise LockBusy("no hay backend de bloqueo disponible") from exc
+        try:
+            windows_handle = path.open("a+b")
+        except OSError as exc:
+            raise LockBusy(f"no se pudo abrir lock {path}: {exc}") from exc
+        acquired = False
+        try:
+            windows_handle.seek(0, os.SEEK_END)
+            if windows_handle.tell() == 0:
+                windows_handle.write(b"0")
+                windows_handle.flush()
+            try:
+                msvcrt.locking(windows_handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise LockBusy(f"lock ocupado: {path}") from exc
+            acquired = True
+            yield
+        finally:
+            if acquired:
+                try:
+                    msvcrt.locking(windows_handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+            windows_handle.close()
         return
     flock = getattr(fcntl, "flock")
     lock_ex = getattr(fcntl, "LOCK_EX")
     lock_nb = getattr(fcntl, "LOCK_NB")
     try:
-        handle = path.open("a+")
+        fcntl_handle = path.open("a+")
     except OSError as exc:
         raise LockBusy(f"no se pudo abrir lock {path}: {exc}") from exc
     try:
         try:
-            flock(handle.fileno(), lock_ex | lock_nb)
+            flock(fcntl_handle.fileno(), lock_ex | lock_nb)
         except BlockingIOError as exc:
             raise LockBusy(f"lock ocupado: {path}") from exc
         yield
     finally:
-        handle.close()
+        fcntl_handle.close()
+
+
+def _validate_sidecar_entry(expected_backups: Path, item: dict[str, Any]) -> Path:
+    name = str(item.get("name", ""))
+    if not CANONICAL_SIDECAR_RE.fullmatch(name):
+        raise ValueError(f"manifiesto inválido: sidecar inseguro: {name}")
+    sidecar = expected_backups / name
+    if sidecar.parent.resolve() != expected_backups:
+        raise ValueError(f"manifiesto inválido: ruta de sidecar fuera de backups_pg: {name}")
+    if sidecar.is_symlink() or not sidecar.is_file():
+        raise ValueError(f"manifiesto inválido: sidecar no regular: {name}")
+    stat = sidecar.stat()
+    if (
+        stat.st_size != item.get("size")
+        or stat.st_mtime != item.get("mtime")
+        or sha256_file(sidecar) != str(item.get("sha256", ""))
+    ):
+        raise ValueError(f"manifiesto inválido: checksum del sidecar cambió: {name}")
+    return sidecar
 
 
 def apply_manifest(
@@ -1023,7 +1251,7 @@ def apply_manifest(
     protected_items = payload.get("protected", [])
     if not isinstance(protected_items, list):
         raise ValueError("manifiesto inválido: protected debe ser una lista")
-    protected = INITIAL_PROTECTED | frozenset(str(item) for item in protected_items)
+    protected = frozenset(str(item) for item in protected_items)
     if any(not CANONICAL_DUMP_RE.fullmatch(name) for name in protected):
         raise ValueError("manifiesto inválido: protected contiene nombres inseguros")
     delete_names = {str(item.get("name", "")) for item in delete_items if isinstance(item, dict)}
@@ -1032,8 +1260,24 @@ def apply_manifest(
     if protected & delete_names:
         raise ValueError("manifiesto inválido: candidato protegido")
 
+    sidecar_items = payload.get("sidecar_cleanup", [])
+    if not isinstance(sidecar_items, list) or any(
+        not isinstance(item, dict) for item in sidecar_items
+    ):
+        raise ValueError("manifiesto inválido: sidecar_cleanup incorrecto")
+    sidecar_by_dump: dict[str, dict[str, Any]] = {}
+    for item in sidecar_items:
+        sidecar_name = str(item.get("name", ""))
+        if not CANONICAL_SIDECAR_RE.fullmatch(sidecar_name):
+            raise ValueError(f"manifiesto inválido: sidecar inseguro: {sidecar_name}")
+        dump_name = sidecar_name[: -len(".sha256")]
+        if dump_name not in delete_names:
+            raise ValueError(f"manifiesto inválido: sidecar sin candidato: {sidecar_name}")
+        sidecar_by_dump[dump_name] = item
+
     deleted: list[str] = []
-    validated: list[tuple[str, Path, dict[str, Any]]] = []
+    sidecar_deleted: list[str] = []
+    validated: list[tuple[str, Path, dict[str, Any], dict[str, Any] | None]] = []
     with retention_lock(lock_path):
         report = plan(
             expected_backups,
@@ -1064,6 +1308,9 @@ def apply_manifest(
                 raise ValueError(f"manifiesto inválido: checksum del candidato cambió: {name}")
             if record["mtime"] != item.get("mtime"):
                 raise ValueError(f"manifiesto inválido: mtime del candidato cambió: {name}")
+            sidecar_item = sidecar_by_dump.get(name)
+            if sidecar_item is not None:
+                _validate_sidecar_entry(expected_backups, sidecar_item)
             if name not in allowed:
                 details = record.get("remote_evidence_details") or {}
                 if (
@@ -1075,9 +1322,19 @@ def apply_manifest(
                         f"verificación remota falló para {name}: {details.get('error', 'no verificado')}"
                     )
                 raise ValueError(f"manifiesto inválido: {name} ya no es candidato válido")
-            validated.append((name, target, dict(item)))
+            validated.append((name, target, dict(item), sidecar_item))
 
-        for name, target, item in validated:
+        fresh_report = plan(
+            expected_backups,
+            expected_state,
+            now=now,
+            pg_restore_runner=runner,
+            protected=protected,
+            remote_evidence=remote_evidence,
+        )
+        fresh_allowed = set(fresh_report["delete_candidates"])
+
+        def validate_before_unlink(item: dict[str, Any], target: Path, name: str) -> None:
             if target.is_symlink() or not target.is_file():
                 raise ValueError(f"manifiesto inválido: candidato cambió antes de borrarlo: {name}")
             final_stat = target.stat()
@@ -1087,11 +1344,22 @@ def apply_manifest(
                 or sha256_file(target) != str(item.get("sha256", ""))
             ):
                 raise ValueError(f"manifiesto inválido: contenido del candidato cambió: {name}")
-        for name, target, _ in validated:
+
+        for name, target, item, sidecar_item in validated:
+            if name not in fresh_allowed:
+                raise ValueError(f"manifiesto inválido: {name} ya no es candidato válido")
+            validate_before_unlink(item, target, name)
+            if sidecar_item is not None:
+                _validate_sidecar_entry(expected_backups, sidecar_item)
+                validate_before_unlink(item, target, name)
             target.unlink()
             deleted.append(name)
+            if sidecar_item is not None:
+                sidecar = _validate_sidecar_entry(expected_backups, sidecar_item)
+                sidecar.unlink()
+                sidecar_deleted.append(str(sidecar_item["name"]))
 
-    return {"deleted": deleted, "manifest": str(manifest_path)}
+    return {"deleted": deleted, "sidecar_deleted": sidecar_deleted, "manifest": str(manifest_path)}
 
 
 def _runner_from_arg(value: str) -> PgRestoreRunner:
