@@ -308,7 +308,7 @@ def test_initial_protection_ends_when_replacement_set_is_valid(tmp_path: Path) -
     state = tmp_path / "state"
     backups.mkdir()
     state.mkdir()
-    seed_replacement_history(backups, state)
+    replacement = seed_replacement_history(backups, state)
 
     report = report_for(backups, state)
     selection = report["selection"]
@@ -319,7 +319,58 @@ def test_initial_protection_ends_when_replacement_set_is_valid(tmp_path: Path) -
     assert set(report["delete_candidates"]) & backup_retention.INITIAL_PROTECTED
     assert dump_name("20270501-033055") in report["keep"]
     assert dump_name("20270501-033055") not in report["delete_candidates"]
+    assert len(selection["daily"]) == backup_retention.DAILY_KEEP == 3
+    assert len(selection["weekly"]) == backup_retention.WEEKLY_KEEP == 2
+    assert len(selection["monthly"]) == backup_retention.MONTHLY_KEEP == 2
+    categories = [set(selection[key]) for key in ("daily", "weekly", "monthly")]
+    assert sum(map(len, categories)) == len(set.union(*categories)) == 7
     assert len(selection["retained"]) == backup_retention.MAX_RECOVERY_POINTS
+    assert all(report["records"][name]["remote_evidence"] is True for name in replacement)
+
+
+def test_initial_protection_stays_active_without_remote_verification(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    replacement = seed_replacement_history(backups, state)
+
+    report = report_for(backups, state, remote_evidence=None)
+
+    assert report["replacement_ready"] is False
+    assert report["transitional_protection_active"] is True
+    assert set(backup_retention.INITIAL_PROTECTED) <= set(report["protected"])
+    assert set(backup_retention.INITIAL_PROTECTED) <= set(report["protected_valid"])
+    assert all(
+        report["records"][name]["format"] == "CUSTOM"
+        and report["records"][name]["sidecar_valid"] is True
+        and report["records"][name]["marker_valid"] is True
+        and report["records"][name]["remote_evidence"] is False
+        for name in replacement
+    )
+    assert not set(replacement) & set(report["selection"]["retained"])
+
+
+def test_initial_protection_stays_active_when_remote_verification_fails(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    replacement = seed_replacement_history(backups, state)
+
+    report = report_for(backups, state, remote_evidence=verified_provider(set(), verified=False))
+
+    assert report["replacement_ready"] is False
+    assert report["transitional_protection_active"] is True
+    assert set(backup_retention.INITIAL_PROTECTED) <= set(report["protected"])
+    assert all(report["records"][name]["remote_evidence"] is False for name in replacement)
+    assert all(
+        report["records"][name]["investigation_category"]
+        == backup_retention.INVESTIGATION_NO_REMOTE
+        for name in replacement
+    )
+    assert not set(replacement) & set(report["selection"]["retained"])
+    assert report["delete_candidates"] == []
 
 
 def test_invalid_initial_protection_does_not_consume_recovery_slots(tmp_path: Path) -> None:
@@ -2513,3 +2564,138 @@ def test_inspect_dump_skips_oversized_marker_validator(
 
     assert record["marker_valid"] is False
     assert calls == []
+
+
+def test_valid_local_backup_without_remote_provider_is_not_delete_candidate(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    name = make_valid(backups, state, "20261001-033055")
+    set_old_mtime(backups)
+    before = snapshot(backups)
+
+    report = report_for(backups, state, remote_evidence=None)
+    record = report["records"][name]
+
+    assert record["marker_valid"] is True
+    assert record["sidecar_valid"] is True
+    assert record["remote_evidence"] is False
+    assert record["classification"] == "INVESTIGATE"
+    assert record["investigation_category"] == backup_retention.INVESTIGATION_NO_REMOTE
+    assert "REMOTE_EVIDENCE_NOT_VERIFIED" in record["reasons"]
+    assert report["delete_candidates"] == []
+    assert snapshot(backups) == before
+
+
+def test_apply_manifest_requires_remote_evidence_provider(tmp_path: Path) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+
+    with pytest.raises(ValueError, match="verificación remota activa"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=None,
+            now=NOW,
+        )
+
+    assert (backups / candidate).exists()
+
+
+@pytest.mark.parametrize(
+    "details",
+    [{"verified": False}, {"verified": False, "error": "Timeout"}, {}, {"verified": None}],
+)
+def test_apply_revalidates_remote_evidence_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, details: dict[str, Any]
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    original_plan = backup_retention.plan
+    calls: dict[str, int] = {"count": 0}
+
+    def plan_with_remote_change(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls["count"] += 1
+        if calls["count"] > 1:
+            kwargs["remote_evidence"] = lambda name, marker: dict(details)
+        return original_plan(*args, **kwargs)
+
+    monkeypatch.setattr(backup_retention, "plan", plan_with_remote_change)
+
+    with pytest.raises(backup_retention.RemoteVerificationError, match="verificación remota"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=all_verified_provider(),
+            now=NOW,
+        )
+
+    assert (backups / candidate).exists()
+    assert calls["count"] >= 2
+
+
+def test_apply_revalidates_remote_provider_exception_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    original_plan = backup_retention.plan
+
+    def plan_with_safe_provider(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["remote_evidence"] = all_verified_provider()
+        return original_plan(*args, **kwargs)
+
+    def failing_provider(name: str, marker: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("remote down")
+
+    monkeypatch.setattr(backup_retention, "plan", plan_with_safe_provider)
+
+    with pytest.raises(backup_retention.RemoteVerificationError, match="RuntimeError"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=failing_provider,
+            now=NOW,
+        )
+
+    assert (backups / candidate).exists()
+
+
+def test_apply_rejects_invalid_remote_evidence_shape_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    original_plan = backup_retention.plan
+
+    def plan_with_safe_provider(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        kwargs["remote_evidence"] = all_verified_provider()
+        return original_plan(*args, **kwargs)
+
+    def invalid_provider(name: str, marker: dict[str, Any]) -> Any:
+        return "error"
+
+    monkeypatch.setattr(backup_retention, "plan", plan_with_safe_provider)
+
+    with pytest.raises(backup_retention.RemoteVerificationError, match="evidencia remota inválida"):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=invalid_provider,
+            now=NOW,
+        )
+
+    assert (backups / candidate).exists()

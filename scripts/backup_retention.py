@@ -263,6 +263,17 @@ def _record_is_recoverable(record: dict[str, Any]) -> bool:
     )
 
 
+def _remote_verification_failure(record: dict[str, Any]) -> str | None:
+    if record.get("remote_evidence") is True:
+        return None
+    details = record.get("remote_evidence_details")
+    if not isinstance(details, dict):
+        return None
+    if details.get("verified") is True and not details.get("error"):
+        return None
+    return str(details.get("error") or "no verificado")
+
+
 def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -611,13 +622,13 @@ def _inspect_dump(
         except OSError:
             marker_valid = False
     record["marker_valid"] = marker_valid
-    record["remote_evidence"] = record["marker_valid"] and sidecar_valid
+    record["remote_evidence"] = False
     if remote_evidence is not None and record["marker_valid"]:
         marker_record = parse_upload_marker(marker, path.name)
         record["uri"] = str(marker_record.get("uri", ""))
         record["expected_uri"] = str(marker_record.get("expected_uri", ""))
         evidence = remote_evidence(path.name, record) or {}
-        record["remote_evidence"] = bool(evidence.get("verified", False))
+        record["remote_evidence"] = evidence.get("verified") is True
         record["remote_evidence_details"] = evidence
 
     try:
@@ -635,7 +646,7 @@ def _inspect_dump(
         category = INVESTIGATION_NO_SIDECAR
     elif not record["marker_valid"]:
         category = INVESTIGATION_NO_REMOTE
-    elif remote_evidence is not None and not record["remote_evidence"]:
+    elif not record["remote_evidence"]:
         category = INVESTIGATION_NO_REMOTE
     elif not integrity_ok or backup_format != "CUSTOM":
         category = INVESTIGATION_OTHER
@@ -649,7 +660,7 @@ def _inspect_dump(
         reasons.append("SIDECAR_INVALID_OR_MISSING")
     if not record["marker_valid"]:
         reasons.append("NO_VALID_LOCAL_UPLOAD_MARKER")
-    if remote_evidence is not None and not record["remote_evidence"]:
+    if not record["remote_evidence"]:
         reasons.append("REMOTE_EVIDENCE_NOT_VERIFIED")
     if record["recent"]:
         reasons.append("RECENT_FILE")
@@ -671,7 +682,7 @@ def _inspect_dump(
         or not integrity_ok
         or not sidecar_valid
         or not record["marker_valid"]
-        or (remote_evidence is not None and not record["remote_evidence"])
+        or not record["remote_evidence"]
     ):
         record["classification"] = "INVESTIGATE"
         category = category or INVESTIGATION_OTHER
@@ -927,7 +938,7 @@ def plan(
             marker_record = parse_upload_marker(marker, dump_name)
             if remote_evidence is not None and marker_record["marker_valid"]:
                 evidence = remote_evidence(dump_name, marker_record) or {}
-                marker_record["remote_evidence"] = bool(evidence.get("verified", False))
+                marker_record["remote_evidence"] = evidence.get("verified") is True
                 marker_record["remote_evidence_details"] = evidence
                 if marker_record["remote_evidence"]:
                     marker_record["classification"] = INVESTIGATION_REMOTE_MARKER
@@ -1326,14 +1337,10 @@ def apply_manifest(
             if sidecar_item is not None:
                 _validate_sidecar_entry(expected_backups, sidecar_item)
             if name not in allowed:
-                details = record.get("remote_evidence_details") or {}
-                if (
-                    record.get("remote_evidence") is False
-                    or details.get("verified") is False
-                    or details.get("error")
-                ):
+                failure = _remote_verification_failure(record)
+                if failure is not None:
                     raise RemoteVerificationError(
-                        f"verificación remota falló para {name}: {details.get('error', 'no verificado')}"
+                        f"verificación remota falló para {name}: {failure}"
                     )
                 raise ValueError(f"manifiesto inválido: {name} ya no es candidato válido")
             validated.append((name, target, dict(item), sidecar_item))
@@ -1361,8 +1368,33 @@ def apply_manifest(
 
         for name, target, item, sidecar_item in validated:
             if name not in fresh_allowed:
+                fresh_record = fresh_report["records"].get(name) or {}
+                failure = _remote_verification_failure(fresh_record)
+                if failure is not None:
+                    raise RemoteVerificationError(
+                        f"verificación remota falló para {name}: {failure}"
+                    )
                 raise ValueError(f"manifiesto inválido: {name} ya no es candidato válido")
             validate_before_unlink(item, target, name)
+            fresh_record = fresh_report["records"][name]
+            try:
+                evidence = remote_evidence(name, fresh_record) or {}
+            except Exception as exc:
+                raise RemoteVerificationError(
+                    f"verificación remota falló para {name}: {exc.__class__.__name__}"
+                ) from exc
+            if not isinstance(evidence, dict):
+                raise RemoteVerificationError(
+                    f"verificación remota falló para {name}: evidencia remota inválida"
+                )
+            remote_record = {
+                **fresh_record,
+                "remote_evidence": evidence.get("verified") is True,
+                "remote_evidence_details": evidence,
+            }
+            failure = _remote_verification_failure(remote_record)
+            if failure is not None:
+                raise RemoteVerificationError(f"verificación remota falló para {name}: {failure}")
             if sidecar_item is not None:
                 _validate_sidecar_entry(expected_backups, sidecar_item)
                 validate_before_unlink(item, target, name)
