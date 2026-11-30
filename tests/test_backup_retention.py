@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -319,6 +320,74 @@ def test_initial_protection_ends_when_replacement_set_is_valid(tmp_path: Path) -
     assert dump_name("20270501-033055") in report["keep"]
     assert dump_name("20270501-033055") not in report["delete_candidates"]
     assert len(selection["retained"]) == backup_retention.MAX_RECOVERY_POINTS
+
+
+def test_invalid_initial_protection_does_not_consume_recovery_slots(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    initial = sorted(backup_retention.INITIAL_PROTECTED)
+    for name in initial:
+        stamp = name.removeprefix("turnobot-pg-").removesuffix(".dump")
+        write_dump(backups, stamp, content=b"")
+    alternatives = [
+        make_valid(backups, state, stamp)
+        for stamp in ("20261201-033055", "20261208-033055", "20261215-033055", "20261222-033055")
+    ]
+    set_old_mtime(backups)
+    before = snapshot(backups)
+
+    report = report_for(backups, state, remote_evidence=all_verified_provider())
+
+    assert report["replacement_ready"] is False
+    assert report["transitional_protection_active"] is True
+    assert set(report["protected_invalid"]) == set(initial)
+    assert not set(report["selection"]["protected_present"]) & set(initial)
+    assert not set(report["delete_candidates"]) & set(alternatives)
+    assert set(alternatives) <= set(report["keep"])
+    assert snapshot(backups) == before
+
+
+def test_unverified_initial_protection_does_not_consume_recovery_slots(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    initial = sorted(
+        make_valid(
+            backups,
+            state,
+            name.removeprefix("turnobot-pg-").removesuffix(".dump"),
+            sidecar=False,
+            marker=False,
+        )
+        for name in backup_retention.INITIAL_PROTECTED
+    )
+    alternatives = [
+        make_valid(backups, state, stamp)
+        for stamp in (
+            "20261201-033055",
+            "20261208-033055",
+            "20261215-033055",
+            "20270105-033055",
+            "20270202-033055",
+            "20270302-033055",
+        )
+    ]
+    set_old_mtime(backups)
+    before = snapshot(backups)
+
+    report = report_for(backups, state)
+
+    assert report["replacement_ready"] is False
+    assert report["transitional_protection_active"] is True
+    assert set(report["protected_valid"]) == set(initial)
+    assert report["selection"]["protected_present"] == []
+    assert not set(initial) & set(report["delete_candidates"])
+    assert set(alternatives) & set(report["keep"])
+    assert set(alternatives) & set(report["delete_candidates"]) != set(alternatives)
+    assert snapshot(backups) == before
 
 
 def test_rotation_selects_distinct_categories_after_november_2026(tmp_path: Path) -> None:
@@ -666,6 +735,163 @@ def test_retention_lock_preserves_lockbusy_when_unlock_fails(
                 pass
 
     assert unlock_calls["count"] == 1
+
+
+def test_retention_lock_uses_fixed_byte_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state: dict[str, bool] = {"locked": False}
+    positions: list[int] = []
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def locking(self, fd: int, mode: int, nbytes: int) -> None:
+            del nbytes
+            positions.append(os.lseek(fd, 0, os.SEEK_CUR))
+            if mode == self.LK_NBLCK:
+                if state["locked"]:
+                    raise OSError("lock ocupado")
+                state["locked"] = True
+            else:
+                state["locked"] = False
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "fcntl":
+            raise ImportError("fcntl no disponible")
+        if name == "msvcrt":
+            return FakeMsvcrt()
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+
+    with backup_retention.retention_lock(str(tmp_path / "retention.lock")):
+        pass
+
+    assert positions == [backup_retention.LOCK_BYTE_OFFSET, backup_retention.LOCK_BYTE_OFFSET]
+
+
+def test_windows_lock_concurrent_empty_file_initialization_uses_same_byte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_path = tmp_path / "retention.lock"
+    barrier = threading.Barrier(2)
+    release_barrier = threading.Barrier(2)
+    guard = threading.Lock()
+    locked = {"value": False}
+    positions: list[int] = []
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def locking(self, fd: int, mode: int, nbytes: int) -> None:
+            del nbytes
+            with guard:
+                positions.append(os.lseek(fd, 0, os.SEEK_CUR))
+            if mode == self.LK_NBLCK:
+                barrier.wait(timeout=10)
+                with guard:
+                    acquired = not locked["value"]
+                    if acquired:
+                        locked["value"] = True
+                release_barrier.wait(timeout=10)
+                if not acquired:
+                    raise OSError("lock ocupado")
+            else:
+                with guard:
+                    locked["value"] = False
+
+    backend = FakeMsvcrt()
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "fcntl":
+            raise ImportError("fcntl no disponible")
+        if name == "msvcrt":
+            return backend
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+
+    def attempt() -> None:
+        try:
+            with backup_retention.retention_lock(str(lock_path)):
+                results.append("ok")
+        except backup_retention.LockBusy:
+            results.append("busy")
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+
+    assert not any(thread.is_alive() for thread in threads)
+    assert not errors
+    assert sorted(results) == ["busy", "ok"]
+    assert positions
+    assert all(position == backup_retention.LOCK_BYTE_OFFSET for position in positions)
+    assert lock_path.read_bytes()[:1] == b"0"
+
+
+def test_windows_lock_initialization_failure_is_lockbusy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locking_calls: list[int] = []
+
+    class FakeMsvcrt:
+        LK_NBLCK = 1
+        LK_UNLCK = 2
+
+        def locking(self, fd: int, mode: int, nbytes: int) -> None:
+            del fd, mode, nbytes
+            locking_calls.append(1)
+
+    class FailingHandle:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+            del offset, whence
+            raise OSError("seek falló")
+
+        def close(self) -> None:
+            self.closed = True
+
+    handle = FailingHandle()
+
+    class FailingLockPath:
+        def __init__(self, value: str | Path) -> None:
+            self.value = value
+
+        def open(self, mode: str) -> FailingHandle:
+            del mode
+            return handle
+
+        def __str__(self) -> str:
+            return str(self.value)
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "fcntl":
+            raise ImportError("fcntl no disponible")
+        if name == "msvcrt":
+            return FakeMsvcrt()
+        raise ImportError(name)
+
+    monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
+    monkeypatch.setattr(backup_retention, "Path", FailingLockPath)
+
+    with pytest.raises(backup_retention.LockBusy, match="inicializar"):
+        with backup_retention.retention_lock(str(tmp_path / "retention.lock")):
+            pytest.fail("no debería adquirir el lock")
+
+    assert not locking_calls
+    assert handle.closed
 
 
 def test_apply_fails_closed_without_lock_backend(

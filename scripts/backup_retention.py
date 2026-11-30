@@ -120,6 +120,7 @@ PROJECT_ROOT = MODULE_PATH.parents[1]
 DEFAULT_BACKUPS_DIR = PROJECT_ROOT / "backups_pg"
 DEFAULT_LOCK_PATH = Path("/run/lock/turnobot-backup-retention.lock")
 DEFAULT_WINDOWS_LOCK_PATH = Path(tempfile.gettempdir()) / "turnobot-backup-retention.lock"
+LOCK_BYTE_OFFSET = 0
 CUSTOM_MAGIC = b"PGDMP"
 MAX_RECOVERY_POINTS = 7
 DAILY_KEEP = 3
@@ -809,7 +810,9 @@ def select_retention(
     max_points: int = MAX_RECOVERY_POINTS,
 ) -> dict[str, Any]:
     del now
-    points = _select_disjoint_points(_usable_record_names(records))
+    usable = _usable_record_names(records)
+    usable_names = set(usable)
+    points = _select_disjoint_points(usable)
     daily = points["daily"]
     weekly = points["weekly"]
     monthly = points["monthly"]
@@ -821,7 +824,7 @@ def select_retention(
     if points["missing_monthly"]:
         missing.append("monthly_second_point_missing")
 
-    protected_present = sorted(name for name in protected if name in records)
+    protected_present = sorted(name for name in protected if name in usable_names)
     order: list[str] = []
     for name in [*protected_present, *daily, *weekly, *monthly, *coverage_guard]:
         if name not in order:
@@ -1167,10 +1170,14 @@ def retention_lock(lock_path: str | None = None) -> Iterator[None]:
             raise LockBusy(f"no se pudo abrir lock {path}: {exc}") from exc
         acquired = False
         try:
-            windows_handle.seek(0, os.SEEK_END)
-            if windows_handle.tell() == 0:
-                windows_handle.write(b"0")
-                windows_handle.flush()
+            try:
+                windows_handle.seek(0)
+                if windows_handle.read(1) == b"":
+                    windows_handle.write(b"0")
+                    windows_handle.flush()
+                windows_handle.seek(LOCK_BYTE_OFFSET)
+            except OSError as exc:
+                raise LockBusy(f"no se pudo inicializar lock {path}: {exc}") from exc
             try:
                 msvcrt.locking(windows_handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
@@ -1178,12 +1185,19 @@ def retention_lock(lock_path: str | None = None) -> Iterator[None]:
             acquired = True
             yield
         finally:
-            if acquired:
-                try:
-                    msvcrt.locking(windows_handle.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-            windows_handle.close()
+            try:
+                if acquired:
+                    try:
+                        windows_handle.seek(LOCK_BYTE_OFFSET)
+                    except OSError:
+                        pass
+                    else:
+                        try:
+                            msvcrt.locking(windows_handle.fileno(), msvcrt.LK_UNLCK, 1)
+                        except OSError:
+                            pass
+            finally:
+                windows_handle.close()
         return
     flock = getattr(fcntl, "flock")
     lock_ex = getattr(fcntl, "LOCK_EX")
