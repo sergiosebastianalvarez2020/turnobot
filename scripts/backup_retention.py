@@ -190,6 +190,22 @@ class RemoteVerificationError(RuntimeError):
     pass
 
 
+def _call_remote_evidence(
+    provider: RemoteEvidenceProvider | None, name: str, record: dict[str, Any]
+) -> dict[str, Any]:
+    if provider is None:
+        raise RemoteVerificationError("proveedor remoto no disponible")
+    try:
+        evidence = provider(name, record)
+    except Exception as exc:
+        raise RemoteVerificationError(f"proveedor remoto falló ({exc.__class__.__name__})") from exc
+    if not isinstance(evidence, dict):
+        raise RemoteVerificationError("evidencia remota inválida (se esperaba un diccionario)")
+    if evidence.get("verified") is not True:
+        raise RemoteVerificationError("evidencia remota no verificada")
+    return evidence
+
+
 def parse_dump_timestamp(name: str) -> dt.datetime | None:
     if CANONICAL_DUMP_RE.fullmatch(name) is None:
         return None
@@ -627,9 +643,13 @@ def _inspect_dump(
         marker_record = parse_upload_marker(marker, path.name)
         record["uri"] = str(marker_record.get("uri", ""))
         record["expected_uri"] = str(marker_record.get("expected_uri", ""))
-        evidence = remote_evidence(path.name, record) or {}
-        record["remote_evidence"] = evidence.get("verified") is True
-        record["remote_evidence_details"] = evidence
+        try:
+            evidence = _call_remote_evidence(remote_evidence, path.name, record)
+        except RemoteVerificationError as exc:
+            record["remote_evidence_details"] = {"verified": False, "error": str(exc)}
+        else:
+            record["remote_evidence"] = True
+            record["remote_evidence_details"] = evidence
 
     try:
         mtime = dt.datetime.fromtimestamp(record["mtime"], dt.UTC).replace(tzinfo=None)
@@ -937,10 +957,16 @@ def plan(
                 continue
             marker_record = parse_upload_marker(marker, dump_name)
             if remote_evidence is not None and marker_record["marker_valid"]:
-                evidence = remote_evidence(dump_name, marker_record) or {}
-                marker_record["remote_evidence"] = evidence.get("verified") is True
-                marker_record["remote_evidence_details"] = evidence
-                if marker_record["remote_evidence"]:
+                try:
+                    evidence = _call_remote_evidence(remote_evidence, dump_name, marker_record)
+                except RemoteVerificationError as exc:
+                    marker_record["remote_evidence_details"] = {
+                        "verified": False,
+                        "error": str(exc),
+                    }
+                else:
+                    marker_record["remote_evidence"] = True
+                    marker_record["remote_evidence_details"] = evidence
                     marker_record["classification"] = INVESTIGATION_REMOTE_MARKER
                     marker_record["investigation_category"] = INVESTIGATION_REMOTE_MARKER
                     marker_record["reasons"] = ["REMOTE_DUMP_AND_SIDECAR_VERIFIED"]
@@ -1377,19 +1403,10 @@ def apply_manifest(
                 raise ValueError(f"manifiesto inválido: {name} ya no es candidato válido")
             validate_before_unlink(item, target, name)
             fresh_record = fresh_report["records"][name]
-            try:
-                evidence = remote_evidence(name, fresh_record) or {}
-            except Exception as exc:
-                raise RemoteVerificationError(
-                    f"verificación remota falló para {name}: {exc.__class__.__name__}"
-                ) from exc
-            if not isinstance(evidence, dict):
-                raise RemoteVerificationError(
-                    f"verificación remota falló para {name}: evidencia remota inválida"
-                )
+            evidence = _call_remote_evidence(remote_evidence, name, fresh_record)
             remote_record = {
                 **fresh_record,
-                "remote_evidence": evidence.get("verified") is True,
+                "remote_evidence": True,
                 "remote_evidence_details": evidence,
             }
             failure = _remote_verification_failure(remote_record)

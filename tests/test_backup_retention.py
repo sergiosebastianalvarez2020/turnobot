@@ -2699,3 +2699,106 @@ def test_apply_rejects_invalid_remote_evidence_shape_before_unlink(
         )
 
     assert (backups / candidate).exists()
+
+
+@pytest.mark.parametrize(
+    "response", [None, "invalid", [], {}, {"verified": None}, {"verified": False}]
+)
+def test_plan_invalid_first_remote_response_blocks_deletion(tmp_path: Path, response: Any) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+
+    def invalid_provider(name: str, record: dict[str, Any]) -> Any:
+        return response
+
+    report = backup_retention.plan(
+        backups, state, now=NOW, pg_restore_runner=ok_runner, remote_evidence=invalid_provider
+    )
+    record = report["records"][candidate]
+
+    assert record["classification"] == "INVESTIGATE"
+    assert record["investigation_category"] == backup_retention.INVESTIGATION_NO_REMOTE
+    assert record["remote_evidence"] is False
+    assert candidate not in report["delete_candidates"]
+
+
+def test_plan_first_remote_exception_is_controlled_and_safe(tmp_path: Path) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+
+    def failing_provider(name: str, record: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("credentials=do-not-log")
+
+    report = backup_retention.plan(
+        backups, state, now=NOW, pg_restore_runner=ok_runner, remote_evidence=failing_provider
+    )
+    record = report["records"][candidate]
+
+    assert record["classification"] == "INVESTIGATE"
+    assert record["investigation_category"] == backup_retention.INVESTIGATION_NO_REMOTE
+    assert record["remote_evidence"] is False
+    assert "RuntimeError" in record["remote_evidence_details"]["error"]
+    assert "do-not-log" not in json.dumps(report)
+    assert candidate not in report["delete_candidates"]
+
+
+@pytest.mark.parametrize("failure", ["exception", "invalid"])
+def test_orphan_marker_remote_failure_is_investigated(tmp_path: Path, failure: str) -> None:
+    backups = tmp_path / "backups"
+    state = tmp_path / "state"
+    backups.mkdir()
+    state.mkdir()
+    name = write_orphan_marker(state, "20261118-061126")
+
+    def provider(dump_name: str, record: dict[str, Any]) -> Any:
+        if failure == "exception":
+            raise RuntimeError("remote unavailable")
+        return None
+
+    report = backup_retention.plan(
+        backups, state, now=NOW, pg_restore_runner=ok_runner, remote_evidence=provider
+    )
+    record = report["records"][name]
+    assert record["classification"] == "INVESTIGATE"
+    assert record["investigation_category"] == backup_retention.INVESTIGATION_NO_REMOTE
+    assert record["remote_evidence"] is False
+    assert name in report["orphan_markers"]
+    assert name not in report["remote_markers_without_local_copy"]
+
+
+@pytest.mark.parametrize("bad_response", ["exception", None, "invalid", []])
+def test_apply_rejects_remote_provider_failure_from_first_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_response: Any
+) -> None:
+    backups, state, candidate = prepare_apply_case(tmp_path)
+    report = report_for(backups, state)
+    manifest = backup_retention.build_manifest(report, tmp_path / "manifest.json", now=NOW)
+    unlink_calls: list[Path] = []
+    original_unlink = Path.unlink
+
+    def tracked_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+        unlink_calls.append(path)
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", tracked_unlink)
+    calls = 0
+
+    def provider(name: str, record: dict[str, Any]) -> Any:
+        nonlocal calls
+        calls += 1
+        if bad_response == "exception":
+            raise RuntimeError("remote down")
+        return bad_response
+
+    with pytest.raises(backup_retention.RemoteVerificationError):
+        backup_retention.apply_manifest(
+            manifest,
+            backups_dir=backups,
+            state_dir=state,
+            pg_restore_runner=ok_runner,
+            remote_evidence=provider,
+            now=NOW,
+        )
+
+    assert calls > 0
+    assert unlink_calls == []
+    assert (backups / candidate).exists()
+    assert Path(f"{backups / candidate}.sha256").exists()
