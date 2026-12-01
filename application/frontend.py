@@ -23,6 +23,12 @@ MAX_HISTORY_CONTENT_LENGTH = 2_000
 def build_public_frontend_config(settings=None):
     """Construye el contrato público del frontend sin exponer autoridad tenant."""
     settings = settings or {}
+    try:
+        visual_identity = settings["visual_identity"]
+    except (KeyError, IndexError, TypeError):
+        visual_identity = {}
+    if not isinstance(visual_identity, dict):
+        visual_identity = {}
 
     def value(key, default):
         try:
@@ -37,6 +43,25 @@ def build_public_frontend_config(settings=None):
         except (KeyError, IndexError, TypeError):
             current = None
         return current
+
+    def media_url(key):
+        current = raw(key)
+        if current is None:
+            current = visual_identity.get(key, "")
+        value = str(current or "").strip()
+        if value.startswith("/media/") or value.startswith(("http://", "https://")):
+            return rewrite_external_logo_url(value) or ""
+        return ""
+
+    try:
+        overlay_opacity = float(raw("header_overlay_opacity"))
+    except (TypeError, ValueError):
+        try:
+            overlay_opacity = float(visual_identity.get("header_overlay_opacity", 0.55))
+        except (TypeError, ValueError):
+            overlay_opacity = 0.55
+    if not 0.0 <= overlay_opacity <= 1.0:
+        overlay_opacity = 0.55
 
     primary = normalize_hex(raw("primary_color"), DEFAULT_PRIMARY)
     secondary = normalize_hex(raw("secondary_color"), DEFAULT_SECONDARY)
@@ -59,7 +84,11 @@ def build_public_frontend_config(settings=None):
             "notifications_enabled": bool(value("notifications_enabled", 0)),
         },
         "branding": {
-            "logo_url": rewrite_external_logo_url(value("logo_url", "")) or "",
+            "logo_url": media_url("logo_url"),
+            "favicon_url": media_url("favicon_url"),
+            "cover_image_url": media_url("cover_image_url"),
+            "header_bg_image_url": media_url("header_bg_image_url"),
+            "header_overlay_opacity": overlay_opacity,
             "primary_color": primary,
             "secondary_color": secondary,
         },

@@ -67,7 +67,422 @@
         return raw ? raw.toUpperCase() : "";
     }
 
+    function initMediaEditor(editor) {
+        var cards = Array.prototype.slice.call(
+            editor.querySelectorAll("[data-vi-media-field]")
+        );
+        if (!cards.length) {
+            return;
+        }
+
+        var dialog = editor.querySelector("[data-vi-crop-dialog]");
+        var canvas = editor.querySelector("[data-vi-crop-canvas]");
+        var zoom = editor.querySelector("[data-vi-zoom]");
+        var title = editor.querySelector("[data-vi-crop-title]");
+        var error = editor.querySelector("[data-vi-crop-error]");
+        var confirmButton = editor.querySelector("[data-vi-crop-confirm]");
+        var cancelButton = editor.querySelector("[data-vi-crop-cancel]");
+        var context = canvas ? canvas.getContext("2d") : null;
+        var activeCard = null;
+        var sourceImage = null;
+        var dragging = false;
+        var lastPointer = null;
+        var offsetX = 0;
+        var offsetY = 0;
+        var maxOffsetX = 0;
+        var maxOffsetY = 0;
+        var fitScale = 1;
+
+        function externalPreviewUrl(value) {
+            if (/^https?:\/\//i.test(value || "")) {
+                return "/media/external?url=" + encodeURIComponent(value);
+            }
+            return value || "";
+        }
+
+        function setPreviewImage(image, value) {
+            if (!image) {
+                return;
+            }
+            var source = externalPreviewUrl(value);
+            image.hidden = !source;
+            if (source) {
+                image.onerror = function () {
+                    image.hidden = true;
+                };
+                image.onload = function () {
+                    image.hidden = false;
+                };
+                image.src = source;
+            } else {
+                image.removeAttribute("src");
+            }
+        }
+
+        function updatePreviewForKey(key, value) {
+            if (key === "logo_url") {
+                setPreviewImage(editor.querySelector("[data-vi-preview-logo]"), value);
+            } else if (key === "cover_image_url") {
+                setPreviewImage(editor.querySelector("[data-vi-preview-cover]"), value);
+                var cover = editor.querySelector("[data-vi-preview-cover-wrap]");
+                if (cover) {
+                    cover.hidden = !value;
+                }
+            } else if (key === "header_bg_image_url") {
+                var header = editor.querySelector("[data-vi-preview-header]");
+                setPreviewImage(header, value);
+                if (header) {
+                    header.parentNode.classList.toggle(
+                        "has-background-image",
+                        Boolean(value)
+                    );
+                }
+            }
+        }
+
+        function updateCurrentImage(card, value) {
+            var current = card.querySelector("[data-vi-current-image]");
+            var empty = card.querySelector("[data-vi-image-empty]");
+            var choose = card.querySelector("[data-vi-choose]");
+            var remove = card.querySelector("[data-vi-delete]");
+            setPreviewImage(current, value);
+            if (empty) {
+                empty.hidden = Boolean(value);
+            }
+            if (choose) {
+                choose.textContent = value ? "Cambiar imagen" : "Subir imagen";
+            }
+            if (remove) {
+                remove.disabled =
+                    !value || card.getAttribute("data-vi-locked") === "true";
+            }
+            var key = card.getAttribute("data-key");
+            updatePreviewForKey(key, value);
+        }
+
+        function setButtonsBusy(card, busy) {
+            var locked = card.getAttribute("data-vi-locked") === "true";
+            var hasValue = Boolean(card.querySelector("[data-vi-url]").value.trim());
+            card.querySelectorAll("button").forEach(function (button) {
+                if (busy) {
+                    button.disabled = true;
+                } else if (button.hasAttribute("data-vi-delete")) {
+                    button.disabled = locked || !hasValue;
+                } else {
+                    button.disabled = locked;
+                }
+            });
+        }
+
+        function setStatus(card, message, state) {
+            var status = card.querySelector("[data-vi-status]");
+            if (status) {
+                status.textContent = message || "";
+                if (state) {
+                    status.setAttribute("data-state", state);
+                } else {
+                    status.removeAttribute("data-state");
+                }
+            }
+        }
+
+        function constrainOffset() {
+            offsetX = Math.max(-maxOffsetX, Math.min(maxOffsetX, offsetX));
+            offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, offsetY));
+        }
+
+        function drawCrop() {
+            if (!context || !sourceImage || !canvas) {
+                return;
+            }
+            var scale = fitScale * Number(zoom.value || 1);
+            var width = sourceImage.naturalWidth * scale;
+            var height = sourceImage.naturalHeight * scale;
+            maxOffsetX = Math.max(0, (width - canvas.width) / 2);
+            maxOffsetY = Math.max(0, (height - canvas.height) / 2);
+            constrainOffset();
+            context.clearRect(0, 0, canvas.width, canvas.height);
+            context.drawImage(
+                sourceImage,
+                (canvas.width - width) / 2 + offsetX,
+                (canvas.height - height) / 2 + offsetY,
+                width,
+                height
+            );
+        }
+
+        function releaseSourceImage() {
+            sourceImage = null;
+            activeCard = null;
+        }
+
+        function closeCrop() {
+            if (dialog && dialog.open) {
+                dialog.close();
+            } else if (dialog) {
+                dialog.removeAttribute("open");
+            }
+            releaseSourceImage();
+        }
+
+        function beginCrop(card, file) {
+            var cropError = error;
+            var extension = String(file.name || "")
+                .split(".")
+                .pop()
+                .toLowerCase();
+            if (["png", "jpg", "jpeg", "webp", "ico", "gif"].indexOf(extension) === -1) {
+                setStatus(
+                    card,
+                    "Formato no permitido. Usá PNG, JPG, WEBP, ICO o GIF.",
+                    "error"
+                );
+                return;
+            }
+            var limit = Number(card.getAttribute("data-max-bytes") || 0);
+            if (limit && file.size > limit) {
+                setStatus(
+                    card,
+                    "El archivo supera el límite de " +
+                        card.querySelector(".vi-media-limit").textContent.replace("Máximo ", "") +
+                        ".",
+                    "error"
+                );
+                return;
+            }
+            if (!context || !dialog || typeof dialog.showModal !== "function") {
+                setStatus(card, "Este navegador no permite abrir el editor de imágenes.", "error");
+                return;
+            }
+
+            activeCard = card;
+            sourceImage = new Image();
+            sourceImage.onload = function () {
+                var aspect = card.getAttribute("data-aspect");
+                if (aspect === "square") {
+                    canvas.width = 64;
+                    canvas.height = 64;
+                } else if (aspect === "wide") {
+                    canvas.width = 1280;
+                    canvas.height = 720;
+                } else {
+                    var sourceAspect = sourceImage.naturalWidth / sourceImage.naturalHeight;
+                    if (sourceAspect >= 1) {
+                        canvas.width = 1000;
+                        canvas.height = Math.max(1, Math.round(1000 / sourceAspect));
+                    } else {
+                        canvas.height = 1000;
+                        canvas.width = Math.max(1, Math.round(1000 * sourceAspect));
+                    }
+                }
+                fitScale = Math.max(
+                    canvas.width / sourceImage.naturalWidth,
+                    canvas.height / sourceImage.naturalHeight
+                );
+                offsetX = 0;
+                offsetY = 0;
+                zoom.value = "1";
+                title.textContent = "Editar " + card.getAttribute("aria-label");
+                cropError.textContent = "";
+                drawCrop();
+                dialog.showModal();
+            };
+            sourceImage.onerror = function () {
+                setStatus(card, "No se pudo leer la imagen. Probá con otro archivo.", "error");
+                releaseSourceImage();
+            };
+            var reader = new FileReader();
+            reader.onload = function () {
+                if (typeof reader.result === "string") {
+                    sourceImage.src = reader.result;
+                }
+            };
+            reader.onerror = function () {
+                setStatus(card, "No se pudo leer la imagen. Probá con otro archivo.", "error");
+                releaseSourceImage();
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function sendImage(card, blob, filename) {
+            var progress = card.querySelector("[data-vi-progress]");
+            var formData = new FormData();
+            var xhr = new XMLHttpRequest();
+            formData.append("csrf_token", card.getAttribute("data-csrf"));
+            formData.append("image", blob, filename);
+            setButtonsBusy(card, true);
+            progress.hidden = false;
+            progress.value = 0;
+            setStatus(card, "Subiendo imagen…");
+            xhr.open("POST", card.getAttribute("data-upload-url"), true);
+            xhr.setRequestHeader("Accept", "application/json");
+            xhr.timeout = 120000;
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable) {
+                    progress.value = Math.round((event.loaded / event.total) * 100);
+                }
+            };
+            xhr.onload = function () {
+                var response;
+                try {
+                    response = JSON.parse(xhr.responseText);
+                } catch (_parseError) {
+                    response = null;
+                }
+                progress.hidden = true;
+                setButtonsBusy(card, false);
+                if (xhr.status >= 200 && xhr.status < 300 && response && response.success) {
+                    var urlInput = card.querySelector("[data-vi-url]");
+                    urlInput.value = response.url;
+                    updateCurrentImage(card, response.url);
+                    setStatus(card, response.warning || "Imagen guardada.", response.warning ? "" : "success");
+                    return;
+                }
+                var message =
+                    response && response.error
+                        ? response.error
+                        : "No se pudo subir la imagen (HTTP " + xhr.status + ").";
+                setStatus(card, message, "error");
+            };
+            xhr.onerror = function () {
+                progress.hidden = true;
+                setButtonsBusy(card, false);
+                setStatus(card, "Error de conexión al subir la imagen.", "error");
+            };
+            xhr.ontimeout = function () {
+                progress.hidden = true;
+                setButtonsBusy(card, false);
+                setStatus(card, "La carga tardó demasiado. Intentá nuevamente.", "error");
+            };
+            xhr.send(formData);
+        }
+
+        function deleteImage(card) {
+            var formData = new FormData();
+            var xhr = new XMLHttpRequest();
+            formData.append("csrf_token", card.getAttribute("data-csrf"));
+            formData.append("action", "delete");
+            setButtonsBusy(card, true);
+            setStatus(card, "Eliminando imagen…");
+            xhr.open("POST", card.getAttribute("data-upload-url"), true);
+            xhr.setRequestHeader("Accept", "application/json");
+            xhr.onload = function () {
+                var response;
+                try {
+                    response = JSON.parse(xhr.responseText);
+                } catch (_parseError) {
+                    response = null;
+                }
+                setButtonsBusy(card, false);
+                if (xhr.status >= 200 && xhr.status < 300 && response && response.success) {
+                    card.querySelector("[data-vi-url]").value = "";
+                    updateCurrentImage(card, "");
+                    setStatus(card, response.warning || "Imagen eliminada.", "success");
+                    return;
+                }
+                setStatus(
+                    card,
+                    (response && response.error) || "No se pudo eliminar la imagen.",
+                    "error"
+                );
+            };
+            xhr.onerror = function () {
+                setButtonsBusy(card, false);
+                setStatus(card, "Error de conexión al eliminar la imagen.", "error");
+            };
+            xhr.send(formData);
+        }
+
+        cards.forEach(function (card) {
+            var fileInput = card.querySelector("[data-vi-file-input]");
+            var urlInput = card.querySelector("[data-vi-url]");
+            card.querySelector("[data-vi-choose]").addEventListener("click", function () {
+                fileInput.click();
+            });
+            card.querySelector("[data-vi-delete]").addEventListener("click", function () {
+                deleteImage(card);
+            });
+            fileInput.addEventListener("change", function () {
+                if (fileInput.files && fileInput.files[0]) {
+                    beginCrop(card, fileInput.files[0]);
+                }
+                fileInput.value = "";
+            });
+            urlInput.addEventListener("input", function () {
+                updateCurrentImage(card, urlInput.value.trim());
+            });
+            updateCurrentImage(card, urlInput.value.trim());
+        });
+
+        zoom.addEventListener("input", drawCrop);
+        canvas.addEventListener("pointerdown", function (event) {
+            if (!sourceImage) {
+                return;
+            }
+            dragging = true;
+            canvas.setPointerCapture(event.pointerId);
+            var rect = canvas.getBoundingClientRect();
+            lastPointer = {
+                x: (event.clientX - rect.left) * (canvas.width / rect.width),
+                y: (event.clientY - rect.top) * (canvas.height / rect.height),
+            };
+        });
+        canvas.addEventListener("pointermove", function (event) {
+            if (!dragging || !lastPointer) {
+                return;
+            }
+            var rect = canvas.getBoundingClientRect();
+            var point = {
+                x: (event.clientX - rect.left) * (canvas.width / rect.width),
+                y: (event.clientY - rect.top) * (canvas.height / rect.height),
+            };
+            offsetX += point.x - lastPointer.x;
+            offsetY += point.y - lastPointer.y;
+            lastPointer = point;
+            drawCrop();
+        });
+        ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (name) {
+            canvas.addEventListener(name, function () {
+                dragging = false;
+                lastPointer = null;
+            });
+        });
+        cancelButton.addEventListener("click", closeCrop);
+        dialog.addEventListener("close", releaseSourceImage);
+        confirmButton.addEventListener("click", function () {
+            if (!activeCard || !sourceImage) {
+                return;
+            }
+            var card = activeCard;
+            var type = card.getAttribute("data-aspect") === "wide" ? "image/jpeg" : "image/png";
+            var filename = type === "image/jpeg" ? "edited.jpg" : "edited.png";
+            var output = canvas;
+            if (type === "image/jpeg") {
+                output = document.createElement("canvas");
+                output.width = canvas.width;
+                output.height = canvas.height;
+                var outputContext = output.getContext("2d");
+                outputContext.fillStyle = "#FFFFFF";
+                outputContext.fillRect(0, 0, output.width, output.height);
+                outputContext.drawImage(canvas, 0, 0);
+            }
+            output.toBlob(
+                function (blob) {
+                    if (!blob) {
+                        error.textContent = "No se pudo preparar la imagen editada.";
+                        return;
+                    }
+                    closeCrop();
+                    sendImage(card, blob, filename);
+                },
+                type,
+                0.9
+            );
+        });
+    }
+
     function initEditor(editor) {
+        initMediaEditor(editor);
         var colorFields = Array.prototype.slice.call(
             editor.querySelectorAll("[data-vi-color-field]")
         );
@@ -108,6 +523,10 @@
             });
             if (fontSelect) {
                 values.font_family = fontSelect.value;
+            }
+            var overlayInput = editor.querySelector("[data-vi-overlay]");
+            if (overlayInput) {
+                values.header_overlay_opacity = overlayInput.value;
             }
             return values;
         }
@@ -196,6 +615,12 @@
                         "--vi-font",
                         '"' + safeFont + '", system-ui, sans-serif'
                     );
+                }
+                var header = editor.querySelector("[data-vi-preview-header]");
+                if (header) {
+                    var overlay = Number(values.header_overlay_opacity);
+                    overlay = Number.isFinite(overlay) ? Math.max(0, Math.min(1, overlay)) : 0.55;
+                    header.parentNode.style.setProperty("--vi-overlay-opacity", String(overlay));
                 }
             }
             updateContrast(values);
@@ -315,6 +740,13 @@
             fontSelect.addEventListener("change", function () {
                 updatePreview(fieldValues());
                 clearPresetNote();
+            });
+        }
+
+        var overlayInput = editor.querySelector("[data-vi-overlay]");
+        if (overlayInput) {
+            overlayInput.addEventListener("input", function () {
+                updatePreview(fieldValues());
             });
         }
 

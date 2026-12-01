@@ -103,6 +103,38 @@ class TestFrontendConfigPalette(unittest.TestCase):
         config = build_public_frontend_config({"logo_url": "/media/business_1/logo.png"})
         self.assertEqual(config["branding"]["logo_url"], "/media/business_1/logo.png")
 
+    def test_config_exposes_visual_identity_media_and_overlay(self):
+        config = build_public_frontend_config(
+            {
+                "visual_identity": {
+                    "favicon_url": "/media/business_1/favicon.ico",
+                    "cover_image_url": "/media/business_1/cover.jpg",
+                    "header_bg_image_url": "/media/business_1/header.webp",
+                    "header_overlay_opacity": 0.35,
+                }
+            }
+        )
+
+        self.assertEqual(config["branding"]["favicon_url"], "/media/business_1/favicon.ico")
+        self.assertEqual(config["branding"]["cover_image_url"], "/media/business_1/cover.jpg")
+        self.assertEqual(config["branding"]["header_bg_image_url"], "/media/business_1/header.webp")
+        self.assertEqual(config["branding"]["header_overlay_opacity"], 0.35)
+
+    def test_config_uses_draft_media_values_over_saved_visual_identity(self):
+        config = build_public_frontend_config(
+            {
+                "visual_identity": {
+                    "cover_image_url": "/media/business_1/saved.jpg",
+                    "header_overlay_opacity": 0.8,
+                },
+                "cover_image_url": "",
+                "header_overlay_opacity": 0.0,
+            }
+        )
+
+        self.assertEqual(config["branding"]["cover_image_url"], "")
+        self.assertEqual(config["branding"]["header_overlay_opacity"], 0.0)
+
 
 class TestRewriteExternalLogo(unittest.TestCase):
     def test_none_and_empty(self):

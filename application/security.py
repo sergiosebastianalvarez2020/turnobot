@@ -140,6 +140,13 @@ def add_security_headers(response):
 
 def _reject_oversized_requests():
     max_length = current_app.config.get("MAX_CONTENT_LENGTH")
+    if request.endpoint == "admin_visual_identity_media":
+        from application.media import UPLOAD_LIMITS
+
+        field_name = (request.view_args or {}).get("field")
+        if field_name in UPLOAD_LIMITS:
+            max_length = UPLOAD_LIMITS[field_name] + 64 * 1024
+            request.max_content_length = max_length
     if max_length and (request.content_length or 0) > max_length:
         abort(413)
 

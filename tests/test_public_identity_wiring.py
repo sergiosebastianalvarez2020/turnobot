@@ -65,6 +65,28 @@ class TestPublicPagesIdentity(unittest.TestCase):
         self.assertIn("--bg: #FFF8F0", resp.text)
         self.assertIn("--primary-hover:", resp.text)
 
+    def test_landing_renderiza_favicon_portada_y_fondo_de_cabecera(self):
+        result = vi.save_identity(
+            self.business_id,
+            {
+                "favicon_url": f"/media/business_{self.business_id}/favicon.ico",
+                "cover_image_url": f"/media/business_{self.business_id}/cover.jpg",
+                "header_bg_image_url": f"/media/business_{self.business_id}/header.webp",
+                "header_overlay_opacity": 0.35,
+            },
+        )
+        self.assertTrue(result["success"], result)
+
+        resp = self._slug_client_get("")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn(
+            f'<link rel="icon" href="/media/business_{self.business_id}/favicon.ico">', resp.text
+        )
+        self.assertIn(f'src="/media/business_{self.business_id}/cover.jpg"', resp.text)
+        self.assertIn(f'src="/media/business_{self.business_id}/header.webp"', resp.text)
+        self.assertIn("--header-overlay-opacity: 0.35", resp.text)
+
     def test_wizard_refleja_identidad_completa(self):
         self._identity()
         resp = self._slug_client_get("/reservar")

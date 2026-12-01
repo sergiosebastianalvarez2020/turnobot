@@ -12,6 +12,39 @@ vacía, malformada o usa un esquema distinto de PostgreSQL, el arranque falla
 con un error explícito; nunca hay fallback silencioso a SQLite. En desarrollo
 y tests, SQLite solo se habilita mediante `DB_BACKEND=sqlite` explícito.
 
+## Imágenes de identidad visual
+
+Las imágenes se guardan fuera del repositorio mediante `TURNOBOT_MEDIA_DIR`.
+En AWS EC2, configurar esa variable en el entorno de `turnobot.service` con una
+ruta de un volumen EBS persistente; la ruta recomendada es
+`/var/lib/turnobot/media`. Antes de iniciar la aplicación, crear el directorio
+y conceder acceso de escritura al usuario del servicio (actualmente `ubuntu`):
+
+```bash
+sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/turnobot/media
+```
+
+Por ejemplo, un override systemd puede definir:
+
+```ini
+[Service]
+Environment=TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
+```
+
+Luego de cualquier cambio de configuración, el operador debe recargar systemd y
+reiniciar el servicio según el procedimiento normal de despliegue. No se debe
+confiar en la ruta por defecto (`~/.turnobot/media`) para una sustitución de
+instancia o recuperación: es persistente solo mientras se conserve el volumen
+de esa instancia. Los backups de PostgreSQL y el envío de dumps a S3 no incluyen
+este directorio; definir y verificar por separado una política de backup y
+restauración de media. La configuración actualmente activa en AWS no se puede
+confirmar desde este repositorio.
+
+Las cargas conservan los topes por campo: logo 512 KB, favicon 64 KB y portada
+y fondo de cabecera 2 MB cada uno. El máximo global de 512 KB sigue vigente
+para el resto de rutas; el endpoint autenticado de imágenes permite solo el
+tamaño del campo solicitado más 64 KB para la envoltura multipart.
+
 ## Migraciones PostgreSQL
 
 El arranque solo aplica `migrations_pg/001_initial_schema.sql` a una base vacía.

@@ -534,12 +534,10 @@
 
                     <h4 class="settings-subheading">Identidad visual</h4>
 
-                    <label class="settings-wide">
-                        Logo (URL)
-                        <input type="url" name="logo_url" value="{{ business_settings['logo_url'] if business_settings else '' }}" placeholder="https://ejemplo.com/logo.png">
-                    </label>
-                    <p class="settings-hint">
-                        URL de la imagen del logo. Se muestra en el sitio público y en los emails.
+                    <input type="hidden" name="logo_url" value="{{ visual_config.logo_url }}">
+                    <p class="settings-hint settings-wide">
+                        El logo se administra desde <a href="#identidad">Identidad visual</a>,
+                        donde podés cargar y editar la imagen.
                     </p>
 
                     <input type="hidden" name="primary_color"
@@ -585,12 +583,12 @@
                     'button_bg_color': 'Fondo de botón',
                     'button_text_color': 'Texto de botón'
                 } %}
-                {% set identidad_media_labels = {
-                    'logo_url': 'Logo (URL o /media/...)',
-                    'favicon_url': 'Favicon (URL o /media/...)',
-                    'cover_image_url': 'Imagen de portada (URL o /media/...)',
-                    'header_bg_image_url': 'Fondo de cabecera (URL o /media/...)'
-                } %}
+                {% set identidad_media_fields = [
+                    {'field': 'logo', 'key': 'logo_url', 'label': 'Logo', 'limit': '512 KB', 'bytes': 524288, 'aspect': 'preserve'},
+                    {'field': 'favicon', 'key': 'favicon_url', 'label': 'Favicon', 'limit': '64 KB', 'bytes': 65536, 'aspect': 'square'},
+                    {'field': 'cover', 'key': 'cover_image_url', 'label': 'Imagen de portada', 'limit': '2 MB', 'bytes': 2097152, 'aspect': 'wide'},
+                    {'field': 'header_bg', 'key': 'header_bg_image_url', 'label': 'Fondo de cabecera', 'limit': '2 MB', 'bytes': 2097152, 'aspect': 'wide'}
+                ] %}
 
                 <div class="vi-editor" data-vi-editor>
 
@@ -741,21 +739,92 @@
                                 Opacidad de overlay (0–1)
                                 <input type="number" name="header_overlay_opacity" min="0" max="1" step="0.05"
                                        value="{{ visual_config.header_overlay_opacity }}"
+                                       data-vi-overlay
                                        {% if 'header_overlay_opacity' in visual_locked %}disabled{% endif %}>
                             </label>
                         </div>
 
                         <h4 class="vi-heading">Imágenes</h4>
                         <div class="vi-media-grid">
-                            {% for key, label in identidad_media_labels.items() %}
-                            <label class="vi-field">
-                                {{ label }}
-                                <input type="text" name="{{ key }}" value="{{ visual_config[key] }}"
-                                       placeholder="/media/... o https://..."
-                                       {% if key in visual_locked %}disabled{% endif %}>
-                            </label>
+                            {% for media in identidad_media_fields %}
+                            <section class="vi-media-card"
+                                     data-vi-media-field="{{ media.field }}"
+                                     data-key="{{ media.key }}"
+                                     data-aspect="{{ media.aspect }}"
+                                     data-max-bytes="{{ media.bytes }}"
+                                     data-vi-locked="{{ 'true' if media.key in visual_locked else 'false' }}"
+                                     data-upload-url="{{ admin_prefix or '' }}/admin/identidad/media/{{ media.field }}"
+                                     data-csrf="{{ csrf_token() }}"
+                                     aria-label="{{ media.label }}">
+                                <div class="vi-media-heading">
+                                    <h5>{{ media.label }}</h5>
+                                    <span class="vi-media-limit">Máximo {{ media.limit }}</span>
+                                </div>
+                                <div class="vi-media-current">
+                                    <img data-vi-current-image
+                                         alt="{{ media.label }} actual"
+                                         {% if visual_config[media.key].startswith('/media/') %}
+                                         src="{{ visual_config[media.key] }}"
+                                         {% else %}hidden{% endif %}>
+                                    <span data-vi-image-empty
+                                          {% if visual_config[media.key] %}hidden{% endif %}>
+                                        Sin imagen cargada
+                                    </span>
+                                </div>
+                                <input type="file" data-vi-file-input
+                                       accept="image/*,.ico"
+                                       aria-label="Elegir {{ media.label }}"
+                                       {% if media.key in visual_locked %}disabled{% endif %} hidden>
+                                <div class="vi-media-actions">
+                                    <button type="button" class="vi-button vi-button--primary"
+                                            data-vi-choose
+                                            {% if media.key in visual_locked %}disabled{% endif %}>
+                                        {% if visual_config[media.key] %}Cambiar imagen{% else %}Subir imagen{% endif %}
+                                    </button>
+                                    <button type="button" class="vi-button" data-vi-delete
+                                            {% if not visual_config[media.key] or media.key in visual_locked %}disabled{% endif %}>
+                                        Eliminar
+                                    </button>
+                                </div>
+                                <progress class="vi-upload-progress" data-vi-progress
+                                          max="100" value="0" hidden></progress>
+                                <p class="vi-media-status" data-vi-status role="status"
+                                   aria-live="polite"></p>
+                                <details class="vi-media-advanced">
+                                    <summary>Opción avanzada: usar una URL</summary>
+                                    <label class="vi-field">
+                                        URL externa o ruta de media
+                                        <input type="text" name="{{ media.key }}"
+                                               data-vi-url
+                                               value="{{ visual_config[media.key] }}"
+                                               placeholder="/media/... o https://..."
+                                               autocomplete="url"
+                                               {% if media.key in visual_locked %}disabled{% endif %}>
+                                    </label>
+                                </details>
+                            </section>
                             {% endfor %}
                         </div>
+                        <dialog class="vi-crop-dialog" data-vi-crop-dialog
+                                aria-labelledby="vi-crop-title">
+                            <div class="vi-crop-content">
+                                <h4 id="vi-crop-title" data-vi-crop-title>Editar imagen</h4>
+                                <p class="vi-help">Arrastrá la imagen para encuadrarla y usá el control para acercar o alejar.</p>
+                                <canvas class="vi-crop-canvas" data-vi-crop-canvas
+                                        aria-label="Previsualización del recorte"></canvas>
+                                <label class="vi-field vi-zoom-control">
+                                    Zoom
+                                    <input type="range" min="1" max="3" step="0.05"
+                                           value="1" data-vi-zoom>
+                                </label>
+                                <p class="vi-media-status" data-vi-crop-error role="alert"></p>
+                                <div class="vi-actions">
+                                    <button type="button" class="vi-button" data-vi-crop-cancel>Cancelar</button>
+                                    <button type="button" class="vi-button vi-button--primary"
+                                            data-vi-crop-confirm>Usar imagen</button>
+                                </div>
+                            </div>
+                        </dialog>
                         <p class="vi-help">
                             El contraste texto/fondo y botón/etiqueta se verifica contra WCAG ≥ 4.5:1 al guardar.
                         </p>
@@ -777,8 +846,27 @@
                              aria-label="Vista previa de botones, encabezados, fondos, tarjetas y textos"
                              style="--vi-primary: {{ visual_config.primary_color }}; --vi-secondary: {{ visual_config.secondary_color }}; --vi-bg: {{ visual_config.page_background_color }}; --vi-surface: {{ visual_palette.surface }}; --vi-text: {{ visual_config.page_text_color }}; --vi-button-bg: {{ visual_config.button_bg_color }}; --vi-button-text: {{ visual_config.button_text_color }}; --vi-on-primary: {{ visual_palette.on_primary }}; --vi-on-secondary: {{ visual_palette.on_secondary }}; --vi-font: '{{ visual_config.font_family }}', system-ui, sans-serif;">
                             <div class="vi-preview-top">
-                                <span class="vi-preview-brand">{{ business_name }}</span>
+                                <span class="vi-preview-brand">
+                                    <img class="vi-preview-logo" data-vi-preview-logo
+                                         alt="" aria-hidden="true"
+                                         {% if visual_config.logo_url.startswith('/media/') %}
+                                         src="{{ visual_config.logo_url }}"
+                                         {% else %}hidden{% endif %}>
+                                    {{ business_name }}
+                                </span>
+                                <img class="vi-preview-top-image" data-vi-preview-header
+                                     alt="" aria-hidden="true"
+                                     {% if visual_config.header_bg_image_url.startswith('/media/') %}
+                                     src="{{ visual_config.header_bg_image_url }}"
+                                     {% else %}hidden{% endif %}>
                                 <span class="vi-preview-pill">Reserva online</span>
+                            </div>
+                            <div class="vi-preview-cover" data-vi-preview-cover-wrap
+                                 {% if not visual_config.cover_image_url %}hidden{% endif %}>
+                                <img data-vi-preview-cover alt="" aria-hidden="true"
+                                     {% if visual_config.cover_image_url.startswith('/media/') %}
+                                     src="{{ visual_config.cover_image_url }}"
+                                     {% else %}hidden{% endif %}>
                             </div>
                             <div class="vi-preview-body">
                                 <h5 class="vi-preview-title">Reservá tu próximo turno</h5>
