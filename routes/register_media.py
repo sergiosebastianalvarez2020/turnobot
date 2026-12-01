@@ -6,7 +6,7 @@ from routes.media import serve_business_media, serve_external_image
 def register(app):
     """Registra las rutas de media."""
     app.add_url_rule(
-        "/media/business_<path:filename>",
+        "/media/<path:filename>",
         endpoint="media_business",
         view_func=serve_business_media,
         methods=["GET"],

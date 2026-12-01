@@ -7,6 +7,7 @@ Markers:
     no_pg: test independiente de PostgreSQL (no requiere base de datos).
 """
 
+import io
 import os
 import socket
 import subprocess
@@ -16,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 RESOLUTIONS = [
@@ -346,6 +348,7 @@ def _start_flask_app():
             "PUBLIC_BASE_URL": "http://127.0.0.1",
             "TRUSTED_PROXY_COUNT": "0",
             "LOG_DIR": str(temp_root / "logs"),
+            "TURNOBOT_MEDIA_DIR": str(temp_root / "media"),
             "ADMIN_TEST_EMAIL": TEST_ADMIN_EMAIL,
             "ADMIN_TEST_PASSWORD": TEST_ADMIN_PASSWORD,
             "TURNOBOT_VISUAL_PROJECT_ROOT": str(project_root),
@@ -562,6 +565,102 @@ def test_admin_responsive_visual(axe_scan, axe_asset_available):
             browser.close()
     finally:
         # Stop the subprocess before deleting its disposable database directory.
+        try:
+            if flask_proc.poll() is None:
+                flask_proc.terminate()
+            try:
+                flask_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                flask_proc.kill()
+                flask_proc.wait(timeout=5)
+        finally:
+            app_temp_dir.cleanup()
+
+
+@pytest.mark.no_pg
+def test_visual_identity_image_editor_mobile_desktop():
+    """Exercise upload, crop/zoom preview, and delete at mobile and desktop sizes."""
+    flask_proc, app_temp_dir, base_url = _start_flask_app()
+    image_buffer = io.BytesIO()
+    Image.new("RGB", (300, 100), "#4C1D95").save(image_buffer, format="PNG")
+    image_bytes = image_buffer.getvalue()
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            _login_if_needed(page, base_url)
+            page.goto(f"{base_url}/admin#identidad")
+            page.wait_for_load_state("networkidle", timeout=15000)
+
+            for name, width, height, expected_columns in (
+                ("mobile", 390, 844, 1),
+                ("desktop", 1280, 900, 2),
+            ):
+                page.set_viewport_size({"width": width, "height": height})
+                card = page.locator('[data-vi-media-field="logo"]')
+                card.scroll_into_view_if_needed()
+                expect(card.locator("[data-vi-choose]")).to_be_visible()
+                columns = page.locator(".vi-media-grid").evaluate(
+                    "(element) => getComputedStyle(element).gridTemplateColumns.split(' ').length"
+                )
+                assert columns == expected_columns, (
+                    f"{name}: expected {expected_columns} media columns, got {columns}"
+                )
+                box = card.bounding_box()
+                assert box and box["x"] + box["width"] <= width + 1, (
+                    f"{name}: image controls exceed viewport width"
+                )
+
+                card.locator("[data-vi-file-input]").set_input_files(
+                    {"name": "logo-test.png", "mimeType": "image/png", "buffer": image_bytes}
+                )
+                dialog = page.locator("[data-vi-crop-dialog]")
+                expect(dialog).to_be_visible()
+                canvas = page.locator("[data-vi-crop-canvas]")
+                assert canvas.evaluate("(element) => [element.width, element.height]") == [
+                    1000,
+                    333,
+                ]
+                page.locator("[data-vi-zoom]").evaluate(
+                    "(element) => { element.value = '1.5'; element.dispatchEvent(new Event('input', {bubbles: true})); }"
+                )
+                canvas_box = canvas.bounding_box()
+                assert canvas_box
+                page.mouse.move(
+                    canvas_box["x"] + canvas_box["width"] / 2,
+                    canvas_box["y"] + canvas_box["height"] / 2,
+                )
+                page.mouse.down()
+                page.mouse.move(
+                    canvas_box["x"] + canvas_box["width"] / 2 + 12,
+                    canvas_box["y"] + canvas_box["height"] / 2 + 8,
+                )
+                page.mouse.up()
+                page.locator("[data-vi-crop-confirm]").click()
+                expect(card.locator("[data-vi-status]")).to_contain_text(
+                    "Imagen guardada.", timeout=15000
+                )
+                page.wait_for_function(
+                    """() => {
+                      const image = document.querySelector(
+                        '[data-vi-media-field="logo"] [data-vi-current-image]'
+                      );
+                      return image && !image.hidden && image.complete && image.naturalWidth > 0;
+                    }"""
+                )
+
+                card.locator("[data-vi-delete]").click()
+                expect(card.locator("[data-vi-status]")).to_contain_text(
+                    "Imagen eliminada.", timeout=15000
+                )
+                expect(card.locator("[data-vi-image-empty]")).to_be_visible()
+                assert not page.evaluate(
+                    "() => document.documentElement.scrollWidth > window.innerWidth + 1"
+                ), f"{name}: image controls cause horizontal page overflow"
+
+            browser.close()
+    finally:
         try:
             if flask_proc.poll() is None:
                 flask_proc.terminate()

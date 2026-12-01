@@ -21,6 +21,9 @@
 
     <title>{{ public_frontend_config.business.name }} | {{ public_frontend_config.business.type }}</title>
 
+    {% if public_frontend_config.branding.favicon_url %}
+    <link rel="icon" href="{{ public_frontend_config.branding.favicon_url }}">
+    {% endif %}
 
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -49,7 +52,7 @@
 
     data-api-prefix="{{ api_prefix|e }}"
 
-    style="--primary: {{ theme.get('primary', '#1463FF')|e }}; --primary-dark: {{ theme.get('primary_dark', '#0757E8')|e }}; --primary-hover: {{ theme.get('primary_hover', '#0757E8')|e }}; --primary-light: {{ theme.get('primary_light', '#3B82F6')|e }}; --primary-rgb: {{ theme.get('primary_rgb', '20, 99, 255')|e }}; --primary-deep: {{ theme.get('secondary', '#0B1B3A')|e }}; --bg: {{ theme.get('background', '#EAF4FF')|e }}; --surface: {{ theme.get('surface', '#FFFFFF')|e }}; --text: {{ theme.get('text', '#102A56')|e }}; --text-secondary: {{ theme.get('text_secondary', '#4A6590')|e }}; --border: {{ theme.get('border', '#C9DDF8')|e }}; --blue-border: {{ theme.get('blue_border', '#C9DDF8')|e }}; --font-family: '{{ safe_font|e }}';"
+    style="--primary: {{ theme.get('primary', '#1463FF')|e }}; --primary-dark: {{ theme.get('primary_dark', '#0757E8')|e }}; --primary-hover: {{ theme.get('primary_hover', '#0757E8')|e }}; --primary-light: {{ theme.get('primary_light', '#3B82F6')|e }}; --primary-rgb: {{ theme.get('primary_rgb', '20, 99, 255')|e }}; --primary-deep: {{ theme.get('secondary', '#0B1B3A')|e }}; --bg: {{ theme.get('background', '#EAF4FF')|e }}; --surface: {{ theme.get('surface', '#FFFFFF')|e }}; --text: {{ theme.get('text', '#102A56')|e }}; --text-secondary: {{ theme.get('text_secondary', '#4A6590')|e }}; --border: {{ theme.get('border', '#C9DDF8')|e }}; --blue-border: {{ theme.get('blue_border', '#C9DDF8')|e }}; --font-family: '{{ safe_font|e }}'; --header-overlay-opacity: {{ public_frontend_config.branding.header_overlay_opacity }};"
 
 >
 
@@ -61,7 +64,13 @@
 
     <main class="app-shell" id="app-shell">
 
-        <header class="chat-header">
+        <header class="chat-header{% if public_frontend_config.branding.header_bg_image_url %} has-background-image{% endif %}">
+
+            {% if public_frontend_config.branding.header_bg_image_url %}
+            <img class="chat-header-background"
+                 src="{{ public_frontend_config.branding.header_bg_image_url }}"
+                 alt="" aria-hidden="true">
+            {% endif %}
 
             <div class="brand">
 
@@ -114,6 +123,13 @@
 
 
         <section id="chat" class="chat" tabindex="0" aria-label="Conversación con {{ public_frontend_config.business.name }}" aria-live="polite">
+
+            {% if public_frontend_config.branding.cover_image_url %}
+            <div class="business-cover">
+                <img src="{{ public_frontend_config.branding.cover_image_url }}"
+                     alt="" aria-hidden="true">
+            </div>
+            {% endif %}
 
             <div class="welcome">
 

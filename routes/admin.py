@@ -6,6 +6,7 @@ registran vía app.add_url_rule() en routes/__init__.py preservando
 los endpoint names globales (admin, admin_save_service, etc.).
 """
 
+import logging
 import math
 import re
 import secrets
@@ -15,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from flask import abort, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import generate_password_hash
 
+from application.media import delete_business_image, save_business_image, validate_image_file
 from application.requests import _human_reschedule_error
 from application.security import _is_json_request, _json_error
 from application.theme_colors import contrast_pairs, palette_summary
@@ -77,6 +79,15 @@ from services.knowledge import (
     update_knowledge_scoped,
 )
 from services.notifications import smtp_configured
+
+logger = logging.getLogger(__name__)
+
+_VISUAL_IMAGE_FIELDS = {
+    "logo": ("logo_url", "logo"),
+    "favicon": ("favicon_url", "favicon"),
+    "cover": ("cover_image_url", "cover"),
+    "header_bg": ("header_bg_image_url", "header_bg"),
+}
 
 # ============================================================
 # ADMIN HELPERS
@@ -560,6 +571,96 @@ def admin_visual_identity_save(slug=None):
             _admin_url(identidad_error=f"No se pudo guardar la identidad visual ({reason}).")
         )
     return redirect(_admin_url(identidad_message="La identidad visual se guardó correctamente."))
+
+
+def admin_visual_identity_media(field, slug=None):
+    """Carga o elimina media de la identidad del negocio actual."""
+    denied = _require_admin_membership()
+    if denied:
+        return denied
+    if not valid_csrf_token(request.form.get("csrf_token")):
+        return (
+            jsonify(
+                success=False, error="La sesión venció. Actualizá la página e intentá otra vez."
+            ),
+            400,
+        )
+
+    field_config = _VISUAL_IMAGE_FIELDS.get(field)
+    business_id = get_current_business_id()
+    if field_config is None or business_id is None:
+        abort(404)
+    config_key, storage_field = field_config
+
+    current_config, locked = visual_identity.load_identity(business_id)
+    if config_key in locked:
+        return jsonify(success=False, error="Esta imagen está bloqueada por el Super Admin."), 403
+
+    previous_url = current_config.get(config_key, "")
+    deleting = request.form.get("action") == "delete"
+    new_url = ""
+    if not deleting:
+        image = request.files.get("image")
+        _extension, validation_error = validate_image_file(image, storage_field)
+        if validation_error:
+            return jsonify(success=False, error=validation_error), 400
+        try:
+            new_url = save_business_image(business_id, image, storage_field)
+        except OSError:
+            logger.exception(
+                "No se pudo almacenar imagen de identidad (business=%s, field=%s)",
+                business_id,
+                storage_field,
+            )
+            return (
+                jsonify(success=False, error="No se pudo guardar la imagen. Intentá nuevamente."),
+                500,
+            )
+        if not new_url:
+            return (
+                jsonify(
+                    success=False,
+                    error="No se pudo preparar la imagen. Revisá que no supere el límite del campo.",
+                ),
+                400,
+            )
+
+    result = visual_identity.save_identity(business_id, {config_key: new_url}, enforce_locks=True)
+    if not result["success"]:
+        if new_url:
+            try:
+                if not delete_business_image(business_id, new_url):
+                    logger.warning("Upload no persistido retenido en disco: %s", new_url)
+            except OSError:
+                logger.exception("No se pudo limpiar una imagen no persistida: %s", new_url)
+        return (
+            jsonify(
+                success=False,
+                error="No se pudo actualizar la identidad visual. La imagen anterior se conservó.",
+            ),
+            500,
+        )
+
+    warning = ""
+    if previous_url and previous_url != new_url:
+        try:
+            removed = delete_business_image(business_id, previous_url)
+            if previous_url.startswith(f"/media/business_{business_id}/") and not removed:
+                logger.warning(
+                    "No se pudo limpiar imagen anterior (business=%s, field=%s)",
+                    business_id,
+                    storage_field,
+                )
+                warning = "La imagen anterior no se pudo limpiar automáticamente."
+        except OSError:
+            logger.exception(
+                "No se pudo limpiar imagen reemplazada (business=%s, field=%s)",
+                business_id,
+                storage_field,
+            )
+            warning = "La imagen anterior no se pudo limpiar automáticamente."
+
+    return jsonify(success=True, url=new_url, warning=warning)
 
 
 def admin_visual_identity_preset(slug=None):

@@ -13,11 +13,14 @@ import os
 import re
 import socket
 import uuid
+import warnings
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
 import urllib3
+from PIL import Image, UnidentifiedImageError
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
@@ -45,6 +48,22 @@ _MAGIC_SIGNATURES = {
     "gif": (b"GIF87a", b"GIF89a"),
     "webp": (b"RIFF",),  # + 'WEBP' en bytes 8..12 (verificado abajo)
     "ico": (b"\x00\x00\x01\x00",),
+}
+_PIL_FORMATS = {
+    "png": {"PNG"},
+    "jpg": {"JPEG"},
+    "jpeg": {"JPEG"},
+    "webp": {"WEBP"},
+    "ico": {"ICO"},
+    "gif": {"GIF"},
+}
+_MIME_TYPES = {
+    "png": {"image/png"},
+    "jpg": {"image/jpeg"},
+    "jpeg": {"image/jpeg"},
+    "webp": {"image/webp"},
+    "ico": {"image/x-icon", "image/vnd.microsoft.icon"},
+    "gif": {"image/gif"},
 }
 
 # Límites por tipo de archivo (bytes). El límite global de la app NO se amplía.
@@ -79,9 +98,13 @@ def get_media_dir() -> Path:
 def business_media_dir(business_id: int) -> Path:
     """Subdirectorio de media de un negocio (aislamiento por tenant)."""
     safe_id = int(business_id)
-    path = get_media_dir() / f"business_{safe_id}"
+    base = get_media_dir().resolve()
+    path = base / f"business_{safe_id}"
     path.mkdir(parents=True, exist_ok=True)
-    return path
+    resolved = path.resolve()
+    if resolved.parent != base:
+        raise OSError("El directorio de media del negocio no es seguro.")
+    return resolved
 
 
 def allowed_extensions() -> set[str]:
@@ -104,6 +127,10 @@ def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str 
     if ext not in _ALLOWED_IMAGE_TYPES:
         return None, f"Formato no permitido. Usá: {', '.join(sorted(allowed_extensions()))}."
 
+    mimetype = (getattr(file_storage, "mimetype", "") or "").lower()
+    if mimetype and mimetype != "application/octet-stream" and mimetype not in _MIME_TYPES[ext]:
+        return None, "El tipo MIME del archivo no coincide con su extensión."
+
     # Límite de tamaño específico por tipo (no se amplía el global de la app).
     limit = UPLOAD_LIMITS[field_name]
     file_storage.stream.seek(0, os.SEEK_END)
@@ -125,6 +152,27 @@ def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str 
     if not ok:
         return None, "El contenido del archivo no coincide con la extensión."
 
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            file_storage.stream.seek(0)
+            with Image.open(file_storage.stream) as image:
+                if image.format not in _PIL_FORMATS[ext]:
+                    return None, "El formato real de la imagen no coincide con su extensión."
+                image.verify()
+            file_storage.stream.seek(0)
+            with Image.open(file_storage.stream) as image:
+                image.load()
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        UnidentifiedImageError,
+    ):
+        return None, "La imagen está dañada o no se puede procesar."
+    finally:
+        file_storage.stream.seek(0)
+
     return ext, None
 
 
@@ -142,10 +190,61 @@ def save_business_image(business_id: int, file_storage, field_name: str) -> str 
         return None
 
     directory = business_media_dir(business_id)
-    name = f"{field_name}_{uuid.uuid4().hex}.{ext}"
+    if field_name == "favicon":
+        name = f"{field_name}_{uuid.uuid4().hex}.ico"
+        image_buffer = BytesIO()
+        file_storage.stream.seek(0)
+        with Image.open(file_storage.stream) as image:
+            favicon = image.convert("RGBA")
+            favicon.thumbnail((64, 64), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            canvas.alpha_composite(favicon, ((64 - favicon.width) // 2, (64 - favicon.height) // 2))
+            canvas.save(image_buffer, format="ICO", sizes=[(16, 16), (32, 32), (48, 48)])
+        image_buffer.seek(0)
+        if image_buffer.getbuffer().nbytes > UPLOAD_LIMITS[field_name]:
+            return None
+        content = image_buffer
+    else:
+        name = f"{field_name}_{uuid.uuid4().hex}.{ext}"
+        file_storage.stream.seek(0)
+        content = file_storage.stream
+
     destination = directory / name
-    file_storage.save(str(destination))
+    temporary = directory / f".{uuid.uuid4().hex}.tmp"
+    try:
+        with temporary.open("xb") as output:
+            while True:
+                chunk = content.read(64 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+        temporary.replace(destination)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("No se pudo limpiar upload temporal: %s", temporary.name)
+        raise
     return f"/media/business_{int(business_id)}/{name}"
+
+
+def delete_business_image(business_id: int, media_url: str) -> bool:
+    """Elimina solo un archivo generado dentro del directorio del negocio."""
+    match = re.fullmatch(
+        rf"/media/business_{int(business_id)}/"
+        r"(?:logo|favicon|cover|header_bg)_[a-f0-9]{32}\."
+        r"(?:png|jpg|jpeg|webp|ico|gif)",
+        str(media_url or ""),
+    )
+    if not match:
+        return False
+
+    directory = business_media_dir(business_id)
+    target = directory / Path(media_url).name
+    if target.resolve().parent != directory or not target.is_file():
+        return False
+    target.unlink()
+    return True
 
 
 def _ip_address_is_forbidden(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

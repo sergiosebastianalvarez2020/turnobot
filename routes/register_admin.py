@@ -39,6 +39,7 @@ from routes.admin import (
     admin_usuarios_cambiar_rol,
     admin_usuarios_invitar,
     admin_usuarios_revocar,
+    admin_visual_identity_media,
     admin_visual_identity_preset,
     admin_visual_identity_preview,
     admin_visual_identity_preview_frame,
@@ -104,6 +105,18 @@ def register(app):
         "/b/<slug>/admin/identidad/guardar",
         endpoint="admin_visual_identity_save",
         view_func=admin_visual_identity_save,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/admin/identidad/media/<field>",
+        endpoint="admin_visual_identity_media",
+        view_func=admin_visual_identity_media,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/admin/identidad/media/<field>",
+        endpoint="admin_visual_identity_media",
+        view_func=admin_visual_identity_media,
         methods=["POST"],
     )
     app.add_url_rule(

@@ -103,8 +103,8 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 161)
-        self.assertEqual(len(endpoints), 123)
+        self.assertEqual(len(rules), 163)
+        self.assertEqual(len(endpoints), 124)
 
         for endpoint in (
             "health",
@@ -118,6 +118,7 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
             "registro",
             "admin",
             "admin_slug",
+            "admin_visual_identity_media",
             "admin_metricas",
             "superadmin_panel",
             "api_reservar",
