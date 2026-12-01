@@ -1,4 +1,5 @@
 .env
+.env.bak
 venv/
 __pycache__/
 *.py[cod]
@@ -30,3 +31,10 @@ tests/visual/results/
 .claude/
 .kilo/
 .opencode/
+
+# Backups y datos locales (no versionar)
+backups_pg/
+backups_local/
+state/
+*.coverage*
+coverage.xml
