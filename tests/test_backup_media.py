@@ -112,6 +112,7 @@ class MockS3Client:
     def __init__(self) -> None:
         self.objects: dict[tuple[str, str], tuple[bytes, dict[str, str]]] = {}
         self.upload_calls: list[str] = []
+        self.content_types: dict[str, str] = {}
         self.download_calls: list[str] = []
         self.head_calls: list[str] = []
         self.upload_failures = 0
@@ -123,6 +124,7 @@ class MockS3Client:
         self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any], Config: Any
     ) -> None:
         self.upload_calls.append(key)
+        self.content_types[key] = ExtraArgs["ContentType"]
         if self.upload_failures:
             self.upload_failures -= 1
             raise EndpointConnectionError(endpoint_url="https://s3.mock.invalid")
@@ -169,6 +171,7 @@ class RecoverySetFailureS3Client(MockS3Client):
         self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any], Config: Any
     ) -> None:
         self.upload_calls.append(key)
+        self.content_types[key] = ExtraArgs["ContentType"]
         fail_before_store = (
             (self.failure_point == "file_upload" and not key.endswith(".sha256"))
             or (self.failure_point == "sidecar_upload" and key.endswith(".sha256"))
@@ -428,6 +431,7 @@ def test_media_locks_reject_pending_restore_journal(tmp_path: Path) -> None:
 def test_is_safe_member_name() -> None:
     """Debe validar nombres de archivo seguros y rechazar inseguros."""
     assert is_safe_member_name("business_1/logo_abcd.png") is True
+    assert is_safe_member_name("business_1/Logo-Main_1.PnG") is True
     assert is_safe_member_name("business_999/cover_xyz.jpg") is True
     assert is_safe_member_name("../escape.png") is False
     assert is_safe_member_name("/absolute/path.png") is False
@@ -494,6 +498,38 @@ def test_collect_media_files_rejects_directory_symlinks(tmp_path: Path) -> None:
         collect_media_files(media_dir)
 
 
+def test_collect_media_files_rejects_symlinked_media_root(tmp_path: Path) -> None:
+    actual_media_dir = tmp_path / "actual-media"
+    actual_media_dir.mkdir()
+    media_link = tmp_path / "media-link"
+    _create_symlink_or_skip(actual_media_dir, media_link, is_directory=True)
+
+    with pytest.raises(ValueError, match="directorio raíz de media"):
+        collect_media_files(media_link)
+
+
+@pytest.mark.parametrize(
+    ("entry_name", "is_directory", "message"),
+    [
+        ("unexpected.txt", False, "Entrada inesperada en el directorio"),
+        ("not_a_business", True, "Directorio de negocio inesperado"),
+    ],
+)
+def test_collect_media_files_rejects_unexpected_root_entries(
+    tmp_path: Path, entry_name: str, is_directory: bool, message: str
+) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    unexpected_entry = media_dir / entry_name
+    if is_directory:
+        unexpected_entry.mkdir()
+    else:
+        unexpected_entry.write_text("unexpected", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        collect_media_files(media_dir)
+
+
 def test_collect_media_files_rejects_special_files(tmp_path: Path) -> None:
     if not hasattr(os, "mkfifo"):
         pytest.skip("Windows no expone mkfifo; ejecutar este caso en Linux")
@@ -513,6 +549,41 @@ def test_collect_media_files_rejects_unexpected_extensions(tmp_path: Path) -> No
     (business_dir / "logo.svg").write_text("<svg/>", encoding="utf-8")
 
     with pytest.raises(ValueError, match="extensión no permitida"):
+        collect_media_files(media_dir)
+
+
+def test_collect_media_files_rejects_file_over_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_dir = tmp_path / "media"
+    business_dir = media_dir / "business_1"
+    business_dir.mkdir(parents=True)
+    image_path = business_dir / "logo.png"
+    make_png(image_path)
+    monkeypatch.setattr(backup_media_script, "MAX_FILE_BYTES", image_path.stat().st_size - 1)
+
+    with pytest.raises(ValueError, match="Tamaño no permitido"):
+        collect_media_files(media_dir)
+
+
+def test_collect_media_files_rejects_excess_file_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_dir = make_valid_backup_dir(tmp_path, num_files=1)
+    monkeypatch.setattr(backup_media_script, "MAX_FILE_COUNT", 1)
+
+    with pytest.raises(ValueError, match="cantidad máxima de archivos"):
+        collect_media_files(media_dir)
+
+
+def test_collect_media_files_rejects_excess_total_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_dir = make_valid_backup_dir(tmp_path, num_files=1)
+    total_size = sum(path.stat().st_size for path in media_dir.rglob("*.png"))
+    monkeypatch.setattr(backup_media_script, "MAX_TOTAL_BYTES", total_size - 1)
+
+    with pytest.raises(ValueError, match="tamaño total máximo"):
         collect_media_files(media_dir)
 
 
@@ -573,6 +644,38 @@ def test_create_tarball_fails_if_source_is_deleted_after_collection(tmp_path: Pa
 
     with pytest.raises(ValueError, match="No se pudo leer|cambió"):
         create_tarball(media_dir, files, manifest, tmp_path / "staging")
+
+
+@pytest.mark.parametrize(
+    ("limit_name", "limit_value", "message"),
+    [
+        ("MAX_FILE_BYTES", 0, "tamaño no permitido"),
+        ("MAX_FILE_COUNT", 0, "cantidad máxima"),
+        ("MAX_TOTAL_BYTES", 0, "tamaño total máximo"),
+    ],
+)
+def test_create_tarball_rejects_files_over_configured_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit_name: str, limit_value: int, message: str
+) -> None:
+    media_dir = make_valid_backup_dir(tmp_path, num_files=1)
+    files = collect_media_files(media_dir)
+    monkeypatch.setattr(backup_media_script, limit_name, limit_value)
+
+    with pytest.raises(ValueError, match=message):
+        create_tarball(media_dir, files, build_manifest(files), tmp_path / "staging")
+
+
+def test_create_tarball_rejects_oversized_manifest_and_cleans_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    monkeypatch.setattr(backup_media_script, "MAX_FILE_BYTES", 10)
+
+    with pytest.raises(ValueError, match="manifiesto excede el tamaño máximo"):
+        create_tarball(media_dir, [], {"payload": "x" * 100}, tmp_path / "staging")
+
+    assert not list((tmp_path / "staging").iterdir())
 
 
 def test_backup_media_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1717,6 +1820,11 @@ def test_backup_recovery_set_pairs_verified_artifacts_after_releasing_lock(
     assert not stub_client.upload_calls[1].endswith(".sha256")
     assert stub_client.upload_calls[2].endswith(".sha256")
     assert stub_client.upload_calls[3].endswith(".sha256")
+    assert all(
+        stub_client.content_types[key] == recovery_set_script.SIDECAR_CONTENT_TYPE
+        for key in stub_client.upload_calls
+        if key.endswith(".sha256")
+    )
 
     bucket = recovery_set_script.upload_s3_backup.BUCKET
     remote_manifest_key = manifest["manifest_remote_key"]

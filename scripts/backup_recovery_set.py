@@ -22,6 +22,7 @@ from scripts import backup_postgresql, upload_s3_backup, verify_backup_postgresq
 EXIT_OK = 0
 EXIT_UNVERIFIED = 1
 EXIT_FAILED = 2
+SIDECAR_CONTENT_TYPE = "text/plain"
 
 
 def _atomic_json(path: Path, document: dict[str, Any]) -> None:
@@ -150,7 +151,7 @@ def _verify_uploaded_manifest(
         "application/json",
     )
     upload_s3_backup.upload_object(
-        client, sidecar_path, sidecar_key, {"sha256": checksum}, "text/plain"
+        client, sidecar_path, sidecar_key, {"sha256": checksum}, SIDECAR_CONTENT_TYPE
     )
 
     _verify_remote_file(client, manifest_path, remote_key, checksum, checksum)
@@ -226,7 +227,7 @@ def _upload_recovery_artifacts(
             artifact.sidecar_path,
             f"{artifact.key}.sha256",
             {"sha256": artifact.sha256},
-            "text/plain",
+            SIDECAR_CONTENT_TYPE,
         )
 
     result: dict[str, dict[str, str]] = {}
@@ -261,7 +262,7 @@ def _publish_completion_marker(
         sidecar_path = _write_remote_sidecar(local_path, marker_sha, Path(remote_key).name)
         sidecar_sha = _sha256_file(sidecar_path)
         upload_s3_backup.upload_object(
-            client, sidecar_path, sidecar_key, {"sha256": marker_sha}, "text/plain"
+            client, sidecar_path, sidecar_key, {"sha256": marker_sha}, SIDECAR_CONTENT_TYPE
         )
         _verify_remote_file(client, sidecar_path, sidecar_key, sidecar_sha, marker_sha)
 
