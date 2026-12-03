@@ -350,6 +350,23 @@ def test_lock_open_failure_is_explicit(tmp_path: Path, monkeypatch: pytest.Monke
     assert "lock" in str(error.value).lower() or "directorio" in str(error.value).lower()
 
 
+def test_lock_rejects_a_symlinked_lock_file(tmp_path: Path) -> None:
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    lock_path = media_lock_path(media_root)
+    target = tmp_path / "target"
+    target.write_text("unchanged", encoding="utf-8")
+    try:
+        lock_path.symlink_to(target)
+    except OSError:
+        pytest.skip("el entorno no permite crear symlinks")
+
+    with pytest.raises(MediaLockError, match="symlink"):
+        with exclusive_media_lock(media_root):
+            pytest.fail("el lock no debe seguir un symlink")
+    assert target.read_text(encoding="utf-8") == "unchanged"
+
+
 def test_lock_timeout_configuration_rejects_nonpositive_and_nonfinite_values(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +379,15 @@ def test_lock_timeout_configuration_rejects_nonpositive_and_nonfinite_values(
     with pytest.raises(MediaLockError, match="finito"):
         with exclusive_media_lock(tmp_path / "media"):
             pytest.fail("un timeout inválido no debe adquirir el lock")
+
+
+def test_lock_timeout_configuration_rejects_non_numeric_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS", "not-a-number")
+    with pytest.raises(MediaLockError, match="Timeout de lock inválido"):
+        with shared_media_write_lock(tmp_path / "media"):
+            pytest.fail("un timeout no numérico no debe adquirir el lock")
 
 
 def test_lock_file_is_persistent_and_not_replaced(tmp_path: Path) -> None:
@@ -871,6 +897,38 @@ def test_exception_releases_shared_and_exclusive_locks(tmp_path: Path) -> None:
             raise RuntimeError("simulated backup failure")
 
     with shared_media_write_lock(media_dir):
+        pass
+
+
+def test_exclusive_lock_times_out_waiting_for_local_writer(tmp_path: Path) -> None:
+    media_dir = tmp_path / "media"
+    attempted = threading.Event()
+    acquired = threading.Event()
+    finished = threading.Event()
+    errors: list[MediaLockError] = []
+
+    def contend_for_exclusive_lock() -> None:
+        attempted.set()
+        try:
+            with exclusive_media_lock(media_dir, timeout_seconds=0.1):
+                acquired.set()
+        except MediaLockError as exc:
+            errors.append(exc)
+        finally:
+            finished.set()
+
+    with exclusive_media_lock(media_dir):
+        thread = threading.Thread(target=contend_for_exclusive_lock)
+        thread.start()
+        assert attempted.wait(2)
+        assert finished.wait(2)
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert not acquired.is_set()
+    assert len(errors) == 1
+    assert "Timeout" in str(errors[0])
+    with exclusive_media_lock(media_dir, timeout_seconds=1):
         pass
 
 
