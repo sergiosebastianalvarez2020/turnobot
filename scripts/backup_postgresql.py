@@ -188,7 +188,7 @@ def prepare_s3_handoff(dump_path: Path) -> None:
     print(f"S3_HANDOFF_READY {run_id} {pointer_path}", flush=True)
 
 
-def backup_database(destination: str | Path | None = None) -> Path:
+def backup_database(destination: str | Path | None = None, *, prepare_upload: bool = True) -> Path:
     """Crea un backup PostgreSQL valido con pg_dump y comprime el artefacto."""
     url = get_database_url()
     backup_dir = Path(destination) if destination else DEFAULT_BACKUPS_DIR
@@ -199,32 +199,59 @@ def backup_database(destination: str | Path | None = None) -> Path:
 
     timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     target = backup_dir / f"turnobot-pg-{timestamp}.dump"
-    env = build_pg_env(url)
-    cmd = build_pg_dump_command(url, target)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    try:
+        descriptor = os.open(target, flags, 0o666)
+    except FileExistsError as exc:
+        raise FileExistsError(
+            f"Ya existe un backup PostgreSQL con el identificador {target.name}; "
+            "se rechaza sobrescribirlo"
+        ) from exc
+    try:
+        reservation_stat = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
 
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        stderr = (result.stderr or result.stdout or "pg_dump falló").strip()
-        raise RuntimeError(f"pg_dump falló: {stderr}")
+    try:
+        env = build_pg_env(url)
+        cmd = build_pg_dump_command(url, target)
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            stderr = (result.stderr or result.stdout or "pg_dump falló").strip()
+            raise RuntimeError(f"pg_dump falló: {stderr}")
 
-    if not target.exists():
-        raise FileNotFoundError(f"No se generó el backup: {target}")
+        if not target.exists():
+            raise FileNotFoundError(f"No se generó el backup: {target}")
 
-    file_size = target.stat().st_size
-    if file_size < MIN_BACKUP_BYTES:
-        raise RuntimeError(
-            f"El backup parece demasiado pequeño para ser válido ({file_size} bytes): {target}"
-        )
+        file_size = target.stat().st_size
+        if file_size < MIN_BACKUP_BYTES:
+            raise RuntimeError(
+                f"El backup parece demasiado pequeño para ser válido ({file_size} bytes): {target}"
+            )
+    except BaseException:
+        try:
+            current_stat = target.lstat()
+            if (
+                current_stat.st_dev == reservation_stat.st_dev
+                and current_stat.st_ino == reservation_stat.st_ino
+            ):
+                target.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
     print(f"Backup creado: {target}")
     print(f"Tamaño: {file_size} bytes ({file_size / 1024:.1f} KB)")
     print(f"Base: {Path(urlparse(url).path).name or 'postgres'}")
     print("Formato: custom (pg_dump -Fc)")
 
-    try:
-        prepare_s3_handoff(target)
-    except Exception as exc:
-        print(f"WARNING: handoff S3 no disponible: {exc}", file=sys.stderr, flush=True)
+    if prepare_upload:
+        try:
+            prepare_s3_handoff(target)
+        except Exception as exc:
+            print(f"WARNING: handoff S3 no disponible: {exc}", file=sys.stderr, flush=True)
     return target
 
 

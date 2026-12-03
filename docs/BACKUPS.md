@@ -85,6 +85,168 @@ python scripts/verify_backup_postgresql.py backups_pg/turnobot-pg-YYYYMMDD-HHMMS
 python scripts/verify_backup_postgresql.py
 ```
 
+## Punto de Recuperación PostgreSQL + Media
+
+Los backups diarios de PostgreSQL y los backups independientes de media no
+constituyen por sí solos un punto de recuperación coordinado. Una identidad
+visual puede cambiar entre ambos horarios, por lo que no se deben emparejar solo
+por fecha o por tener timestamps cercanos.
+
+Para crear un conjunto coordinado, ejecutar como el mismo usuario del servicio y
+con `/etc/turnobot.env` compartido por Waitress y los jobs. En AWS, las variables
+canónicas son:
+
+```dotenv
+TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
+TURNOBOT_MEDIA_LOCK_PATH=/var/lib/turnobot/.media.lock
+```
+
+```bash
+sudo systemctl start turnobot-backup-recovery-set.service
+```
+
+El script mantiene el lock exclusivo común mientras crea y verifica localmente
+el dump PostgreSQL y el tarball de media. Las escrituras que cambian la
+configuración visual o sus referencias multimedia esperan durante esa captura;
+las lecturas públicas siguen disponibles. `save_locked_options` solo actualiza
+`locked_options` y `updated_at`, no cambia URLs, rutas ni archivos, por lo que no
+necesita el lock de media. La subida/verificación remota ocurre después de soltar
+el lock.
+
+El manifiesto local `backups_pg/recovery_sets/recovery-set-*.json` vincula
+nombres, SHA-256 y claves remotas de ambos artefactos. El publicador sube primero
+los dos archivos, luego sus sidecars; descarga y valida sus hashes antes de
+publicar el manifiesto remoto en estado `pending` y su sidecar. Al final publica
+un marcador de completitud independiente, junto con un sidecar previamente
+subido y verificado. Solo ese marcador `status=complete`, cuyo hash coincide con
+su sidecar y que referencia el manifiesto y los artefactos verificados, confirma
+un conjunto remoto recuperable. El manifiesto remoto permanece `pending`; el
+`remote_status=verified` del manifiesto local se escribe después de leer y
+verificar el marcador remoto.
+
+Un fallo de subida no elimina los artefactos locales ni publica un manifiesto de
+conjunto remoto como verificado. El manifiesto local registra el fallo y el
+staging multimedia se conserva. Si la respuesta de S3 se pierde después de que
+el marcador pudo haberse almacenado, el proceso puede informar fallo aunque el
+marcador exista; en ese caso el marcador solo es aceptable tras verificar su
+sidecar y todos los hashes que referencia. No considerar un conjunto listo para
+recuperación remota basándose solo en un manifiesto: debe verificarse la cadena
+completa del marcador.
+
+Los identificadores de conjunto contienen un UUID completo. Los dumps
+PostgreSQL y las claves S3 existentes no se sobrescriben: el creador reserva el
+nombre local con creación exclusiva y el publicador falla si alguna clave remota
+ya existe. La API boto3 instalada no expone una escritura condicional `If-None-Match`,
+por lo que la comprobación remota no es una transacción distribuida; los UUID
+únicos y la reserva local evitan las colisiones accidentales ordinarias, y una
+colisión observada se aborta sin sobreescritura.
+
+El servicio y los scripts deben cargar el mismo `/etc/turnobot.env`; las unidades
+de AWS propuestas asignan `User=ubuntu` y `Group=ubuntu`. La restauración manual
+usa además `/etc/turnobot-media-restore.env` para indicar
+`TURNOBOT_MEDIA_RESTORE_TARBALL` y ejecuta
+`turnobot-media-restore.service`. Mantener ese archivo operativo sin secretos.
+
+El lock canónico es `/var/lib/turnobot/.media.lock`, hermano de `media/` y
+externo al checkout. Si se omite `TURNOBOT_MEDIA_LOCK_PATH`, el único lock se
+deriva determinísticamente de `TURNOBOT_MEDIA_DIR`; no hay fallback diferente
+por proceso. Las rutas relativas se resuelven desde la raíz del checkout. Un
+valor configurado que no coincida con la ruta canónica, un
+directorio de media distinto, permisos insuficientes o un archivo no regular
+producen un error explícito y abortan la operación. Linux usa `flock`; Windows
+usa `LockFileEx` para admitir lectores compartidos reales. La coordinación aplica
+a procesos de una misma máquina y filesystem con locks compatibles; no ofrece
+garantías distribuidas entre hosts ni sobre filesystems de red cuya semántica no
+esté verificada.
+
+El archivo auxiliar `.media.lock.gate` también debe permanecer junto al lock,
+con propietario `ubuntu:ubuntu` y modo `0600`; no borrarlo ni reemplazarlo
+mientras haya procesos activos.
+
+Timeouts de adquisición configurables:
+
+| Operación | Variable | Predeterminado | Alcance |
+|---|---|---:|---|
+| Escritura interactiva | `TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS` | 30 s | Espera máxima antes de fallar la petición |
+| Backup/restauración | `TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS` | 300 s | Espera máxima antes de fallar la tarea |
+
+El plazo se mide con reloj monotónico y funciona mediante `flock` en Linux y
+`LockFileEx` no bloqueante en Windows. No limita el tiempo de trabajo bajo lock.
+Las unidades propuestas reservan hasta 4 h para la captura y verificación
+conjuntas, y 3 h para el backup PostgreSQL o la restauración de media; esos
+límites incluyen la espera máxima de adquisición de 5 min. Se dimensionan a
+partir del backup PostgreSQL existente de hasta ~2 GB, el límite de media de
+~1 GB y la verificación remota adicional; no son una medición de rendimiento
+del host y deben revisarse con evidencia de operación. La unidad de aplicación
+reserva 2 min para iniciar y usa el límite interactivo de 30 s.
+
+### Recuperar un conjunto coordinado
+
+1. Seleccionar un marcador de completitud y verificar su sidecar y su SHA-256.
+   Descargar el manifiesto `pending` indicado por el marcador, verificar su
+   sidecar y hash, y luego descargar exactamente los dos objetos indicados,
+   validando los sidecars y SHA-256; no escoger cada backup por separado ni por
+   timestamps. No existe aún un comando automático que verifique toda esta
+   cadena remota.
+2. Verificar el dump con `python scripts/verify_backup_postgresql.py <dump>`.
+   Restaurarlo primero en una base PostgreSQL aislada y descartable y validar
+   allí el esquema y los datos.
+3. En una ventana de mantenimiento, indicar el tarball en
+   `/etc/turnobot-media-restore.env` y ejecutar
+   `sudo systemctl start turnobot-media-restore.service`. El servicio carga
+   también `/etc/turnobot.env` y corre como `ubuntu`; equivale a ejecutar
+   `restore_media_backup.py --tarball <media.tar.gz> --target-dir <TURNOBOT_MEDIA_DIR> --replace-existing`.
+   El script exige backup y sidecar válidos, conserva el árbol anterior como
+   rollback y mantiene un journal si la publicación se interrumpe.
+4. Aplicar el dump PostgreSQL validado como parte de la misma ventana de
+   mantenimiento. No reabrir tráfico entre la sustitución de media y la
+   restauración de la base: el intercambio del directorio y la restauración de
+   PostgreSQL no son una transacción atómica conjunta.
+5. Validar que las URLs de `business_visual_identity` correspondan a archivos
+   presentes y legibles en el árbol restaurado. Mantener el directorio
+   `rollback-*` hasta terminar las verificaciones; eliminarlo únicamente tras
+   confirmar el conjunto restaurado.
+
+La restauración de media no cambia PostgreSQL y la restauración de PostgreSQL
+no cambia media. Por tanto, nunca se debe ejecutar solo una mitad de un conjunto
+coordinado para reabrir el servicio. El lock no coordina otras aplicaciones o
+escrituras directas a PostgreSQL que no pasen por las rutas/servicios de
+TurnoBot; esas escrituras deben permanecer detenidas durante la captura y la
+recuperación.
+
+### Verificación de sidecars y retención coordinada (propuesta)
+
+`verify_media_backup.py` exige el sidecar por defecto, igual que la restauración.
+El único modo sin sidecar es explícito:
+`python scripts/verify_media_backup.py --tarball RUTA --local-archive-only`.
+Ese modo informa `verification_mode=local_archive_only` y el sidecar faltante;
+no valida un conjunto remoto recuperable y nunca se usa en restauración.
+
+La retención PostgreSQL existente conserva puntos locales 3/2/2 (máximo 7) y
+solo permite `--apply` con manifiesto HMAC y evidencia remota activa. No gestiona
+conjuntos PostgreSQL+media ni borra objetos de S3. Propuesta segura, aún no
+implementada:
+
+1. Seleccionar como puntos retenidos hasta 3 conjuntos completos diarios, 2
+   semanales ISO y 2 mensuales. Un punto es completo solo si su marcador y su
+   sidecar verifican manifiesto, sidecars y ambos artefactos.
+2. Aplicar retención al `set_id` como unidad: mantener o eliminar juntos dump,
+   tarball, sidecars, manifiesto y marcador. No emparejar por timestamp.
+3. No hacer elegibles para borrado los objetos huérfanos o conjuntos pendientes
+   por edad. Mantenerlos en una lista de revisión y exigir resolución manual;
+   los reintentos generan un nuevo UUID y no reutilizan ni sobrescriben claves.
+4. Conservar staging local fallido o de estado ambiguo hasta reconciliarlo con
+   S3 y el marcador. No existe limpieza automática por edad; alertar al operador
+   al umbral de disco operativo vigente y detener nuevas tareas si no hay espacio.
+5. Antes de integrar con la retención actual, extender el plan HMAC para
+   representar referencias desde conjuntos completos y demostrar que cada
+   artefacto conserva al menos una copia remota íntegra. Solo entonces diseñar
+   borrados remotos con doble comprobación y aprobación explícita.
+
+Hasta implementar y aprobar esa política, los conjuntos completos e
+incompletos pueden acumular objetos remotos y staging local. No configurar una
+regla lifecycle que los borre automáticamente.
+
 ### Remota (streaming SHA256)
 ```bash
 # Verificar dump específico en S3

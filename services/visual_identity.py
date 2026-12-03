@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 
+from application.media_lock import shared_media_write_lock
 from application.theme_colors import contrast_ratio, is_valid_hex
 from application.themes import (
     COLOR_KEYS,
@@ -241,6 +242,12 @@ def get_locked_options(business_id):
 
 
 def save_identity(business_id, config, *, actor=None, enforce_locks=True):
+    """Guarda la identidad visual bajo el lock compartido de media."""
+    with shared_media_write_lock():
+        return _save_identity_locked(business_id, config, actor=actor, enforce_locks=enforce_locks)
+
+
+def _save_identity_locked(business_id, config, *, actor=None, enforce_locks=True):
     """Guarda la config visual de un negocio (upsert transaccional).
 
     Valida, verifica contraste, aplica locks del Super Admin, persiste y
@@ -335,6 +342,14 @@ def save_locked_options(business_id, locked_options):
 
 
 def apply_preset(business_id, preset_name, *, actor=None, enforce_locks=True):
+    """Aplica un preset conservando media bajo el lock compartido."""
+    with shared_media_write_lock():
+        return _apply_preset_locked(
+            business_id, preset_name, actor=actor, enforce_locks=enforce_locks
+        )
+
+
+def _apply_preset_locked(business_id, preset_name, *, actor=None, enforce_locks=True):
     """Aplica un preset completo (con overrides de locks) y lo persiste."""
     from application.themes import get_preset
 

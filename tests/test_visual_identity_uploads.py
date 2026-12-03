@@ -2,6 +2,7 @@
 
 import io
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,9 @@ from PIL import Image
 from werkzeug.datastructures import FileStorage
 
 import app as application
+import routes.admin as admin_routes
 from application.media import business_media_dir, save_business_image
+from application.media_lock import exclusive_media_lock
 from database.database import get_connection
 from services import platform as platform_service
 from services import visual_identity
@@ -222,6 +225,47 @@ def test_replace_and_delete_remove_only_owned_files(media_admin):
     assert deleted.get_json()["url"] == ""
     assert visual_identity.load_identity(business_id)[0]["logo_url"] == ""
     assert not second_path.exists()
+
+
+def test_previous_image_is_deleted_under_lock_and_public_reads_remain_available(
+    media_admin, monkeypatch
+):
+    client, business_id, csrf, media_dir = media_admin
+    first_url = _upload(client, "logo", csrf, _png_bytes()).get_json()["url"]
+    first_path = business_media_dir(business_id) / Path(first_url).name
+    original_delete = admin_routes.delete_business_image
+    lock_attempted = threading.Event()
+    exclusive_acquired = threading.Event()
+    lock_thread = None
+    blocked_during_delete = []
+
+    def observe_delete(owner_id, url):
+        def acquire_exclusive():
+            lock_attempted.set()
+            with exclusive_media_lock(media_dir):
+                exclusive_acquired.set()
+
+        nonlocal lock_thread
+        lock_thread = threading.Thread(target=acquire_exclusive)
+        lock_thread.start()
+        assert lock_attempted.wait(2)
+        blocked_during_delete.append(not exclusive_acquired.wait(0.15))
+        return original_delete(owner_id, url)
+
+    monkeypatch.setattr("routes.admin.delete_business_image", observe_delete)
+    replacement = _upload(client, "logo", csrf, _png_bytes((96, 48)))
+
+    assert replacement.status_code == 200
+    assert blocked_during_delete == [True]
+    assert exclusive_acquired.wait(3)
+    assert lock_thread is not None
+    lock_thread.join(timeout=3)
+    assert not lock_thread.is_alive()
+    assert not first_path.exists()
+
+    current_url = replacement.get_json()["url"]
+    with exclusive_media_lock(media_dir):
+        assert client.get(current_url).status_code == 200
 
 
 def test_external_legacy_url_remains_supported(media_admin):

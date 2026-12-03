@@ -17,6 +17,7 @@ from flask import abort, g, jsonify, redirect, render_template, request, session
 from werkzeug.security import generate_password_hash
 
 from application.media import delete_business_image, save_business_image, validate_image_file
+from application.media_lock import shared_media_write_lock
 from application.requests import _human_reschedule_error
 from application.security import _is_json_request, _json_error
 from application.theme_colors import contrast_pairs, palette_summary
@@ -530,21 +531,22 @@ def admin_update_business_settings(slug=None):
         if " " in logo_url:
             return redirect(_admin_url(config_error="El logo no debe contener espacios."))
 
-    update_business_settings_scoped(
-        business_id,
-        business_name,
-        business_type,
-        business_initials,
-        business_description,
-        timezone,
-        notifications_enabled=notifications_enabled,
-        notification_email=notification_email,
-        slot_duration=slot_duration,
-        break_between_slots=break_between_slots,
-        logo_url=logo_url,
-        primary_color=primary_color,
-        secondary_color=secondary_color,
-    )
+    with shared_media_write_lock():
+        update_business_settings_scoped(
+            business_id,
+            business_name,
+            business_type,
+            business_initials,
+            business_description,
+            timezone,
+            notifications_enabled=notifications_enabled,
+            notification_email=notification_email,
+            slot_duration=slot_duration,
+            break_between_slots=break_between_slots,
+            logo_url=logo_url,
+            primary_color=primary_color,
+            secondary_color=secondary_color,
+        )
 
     return redirect(
         _admin_url(config_message="La configuración del negocio se guardó correctamente.")
@@ -578,6 +580,16 @@ def admin_visual_identity_media(field, slug=None):
     denied = _require_admin_membership()
     if denied:
         return denied
+    field_config = _VISUAL_IMAGE_FIELDS.get(field)
+    business_id = get_current_business_id()
+    if field_config is None or business_id is None:
+        abort(404)
+    with shared_media_write_lock():
+        return _admin_visual_identity_media_locked(field_config, business_id)
+
+
+def _admin_visual_identity_media_locked(field_config, business_id):
+    """Completa validación, escritura, persistencia y limpieza bajo un lock."""
     if not valid_csrf_token(request.form.get("csrf_token")):
         return (
             jsonify(
@@ -586,10 +598,6 @@ def admin_visual_identity_media(field, slug=None):
             400,
         )
 
-    field_config = _VISUAL_IMAGE_FIELDS.get(field)
-    business_id = get_current_business_id()
-    if field_config is None or business_id is None:
-        abort(404)
     config_key, storage_field = field_config
 
     current_config, locked = visual_identity.load_identity(business_id)
