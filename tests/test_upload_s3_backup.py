@@ -25,6 +25,7 @@ from botocore.exceptions import (  # type: ignore[import-untyped]
 )
 from botocore.exceptions import ConnectionError as BotocoreConnectionError
 
+from scripts import upload_s3_backup as upload_s3_backup_script
 from scripts.upload_s3_backup import (
     BUCKET,
     EXIT_ALREADY_OK,
@@ -75,9 +76,22 @@ def sample_dump(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def no_real_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Aísla main() del lock del sistema; el lock real se prueba por separado."""
+def no_real_lock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Aísla main() del lock del sistema y del estado de producción.
+
+    Redirige el ``--state-dir`` predeterminado a un directorio temporal exclusivo
+    de la prueba, de modo que ningún test lea o escriba marcadores reales.
+    """
+    state_dir = tmp_path / "cli-state"
     monkeypatch.setattr("scripts.upload_s3_backup.upload_lock", lambda *a, **k: nullcontext())
+    monkeypatch.setattr("scripts.upload_s3_backup.DEFAULT_STATE_DIR", state_dir)
+    return state_dir
+
+
+def test_no_real_lock_isolates_default_state_dir(no_real_lock: Path, tmp_path: Path) -> None:
+    """El fixture redirige el estado por defecto fuera de la ruta de producción."""
+    assert upload_s3_backup_script.DEFAULT_STATE_DIR == no_real_lock == tmp_path / "cli-state"
+    assert "/home/ubuntu" not in no_real_lock.as_posix()
 
 
 # ============================================================
@@ -1024,7 +1038,7 @@ def test_verify_remote_fails_on_hash_mismatch(sample_dump: Path):
 # ============================================================
 
 
-def test_main_cli_flow_success(sample_dump: Path, tmp_path: Path, no_real_lock: None):
+def test_main_cli_flow_success(sample_dump: Path, tmp_path: Path, no_real_lock: Path):
     """Flujo completo exitoso de main(), con marcador local aislado."""
     state_dir = tmp_path / "state"
     with (
@@ -1044,14 +1058,15 @@ def test_main_cli_flow_success(sample_dump: Path, tmp_path: Path, no_real_lock: 
         assert is_upload_done(state_dir, sample_dump) is True
 
 
-def test_main_cli_invalid_path(no_real_lock: None):
+def test_main_cli_invalid_path(no_real_lock: Path):
     """Retorna EXIT_FILE_INVALID ante un archivo inexistente."""
     exit_code = s3_backup_main(["--mode", "recover", "--dump", "archivo_inexistente.dump"])
     assert exit_code == EXIT_FILE_INVALID
 
 
-def test_main_cli_restore_fails(sample_dump: Path, no_real_lock: None):
+def test_main_cli_restore_fails(sample_dump: Path, tmp_path: Path, no_real_lock: Path):
     """Retorna EXIT_PG_RESTORE si pg_restore --list falla."""
+    assert upload_s3_backup_script.DEFAULT_STATE_DIR == no_real_lock == tmp_path / "cli-state"
     with (
         patch(
             "scripts.upload_s3_backup.run_pg_restore_list",
@@ -1065,9 +1080,13 @@ def test_main_cli_restore_fails(sample_dump: Path, no_real_lock: None):
         exit_code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
         assert exit_code == EXIT_PG_RESTORE
 
+    assert not (no_real_lock / f"{sample_dump.name}.uploaded").exists()
+    assert "/home/ubuntu" not in no_real_lock.as_posix()
 
-def test_main_cli_upload_fails(sample_dump: Path, no_real_lock: None):
+
+def test_main_cli_upload_fails(sample_dump: Path, tmp_path: Path, no_real_lock: Path):
     """Retorna EXIT_UPLOAD si la subida a S3 falla."""
+    assert upload_s3_backup_script.DEFAULT_STATE_DIR == no_real_lock == tmp_path / "cli-state"
     with (
         patch("scripts.upload_s3_backup.run_pg_restore_list"),
         patch("scripts.upload_s3_backup.s3_client") as mock_s3_client_factory,
@@ -1081,9 +1100,12 @@ def test_main_cli_upload_fails(sample_dump: Path, no_real_lock: None):
         exit_code = s3_backup_main(["--mode", "recover", "--dump", str(sample_dump)])
         assert exit_code == EXIT_UPLOAD
 
+    assert not (no_real_lock / f"{sample_dump.name}.uploaded").exists()
+    assert "/home/ubuntu" not in no_real_lock.as_posix()
+
 
 def test_main_cli_fails_if_marker_write_fails(
-    sample_dump: Path, tmp_path: Path, no_real_lock: None
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path
 ):
     """No reporta éxito si la verificación remota pasó pero el marcador local falla."""
     state_dir = tmp_path / "state"
@@ -1149,7 +1171,10 @@ def test_upload_lock_released_on_exception(tmp_path: Path):
 
 
 def test_main_returns_busy_without_upload(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sample_dump: Path
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sample_dump: Path,
+    no_real_lock: Path,
 ):
     """Lock ocupado: código 75, sin llamar a S3 y sin ocultarlo en el log."""
 
@@ -1166,7 +1191,10 @@ def test_main_returns_busy_without_upload(
 
 
 def test_main_reports_lock_acquisition_error(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sample_dump: Path
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sample_dump: Path,
+    no_real_lock: Path,
 ):
     """Error real al adquirir el lock: se reporta, no se disfraza de busy."""
 
@@ -1181,7 +1209,7 @@ def test_main_reports_lock_acquisition_error(
 
 
 def test_main_rechecks_marker_under_lock(
-    sample_dump: Path, tmp_path: Path, no_real_lock: None, capsys: pytest.CaptureFixture[str]
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path, capsys: pytest.CaptureFixture[str]
 ):
     """Si otra ejecución ya subió el dump, no se repite la subida."""
     state_dir = tmp_path / "state"

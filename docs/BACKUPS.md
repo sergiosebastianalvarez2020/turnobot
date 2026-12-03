@@ -113,6 +113,18 @@ las lecturas públicas siguen disponibles. `save_locked_options` solo actualiza
 necesita el lock de media. La subida/verificación remota ocurre después de soltar
 el lock.
 
+Si el directorio de media todavía no existe o está vacío, el conjunto coordinado
+genera y verifica un tarball con manifiesto y sidecar, `file_count=0` y
+`total_size=0`. El comando independiente `backup_media.py` conserva su resultado
+`EMPTY` y no crea un tarball cuando no hay archivos.
+
+El backup coordinado debe usar el mismo directorio de estado que los backups
+PostgreSQL y la retención: `/home/ubuntu/turnobot/state/s3_backup_uploads`. La
+unidad `turnobot-backup-recovery-set.service` pasa esa ruta explícitamente con
+`--state-dir`, aunque `TURNOBOT_MEDIA_DIR` apunte a otra ubicación, para que los
+marcadores `.uploaded` de PostgreSQL y los recovery sets sean los mismos y no se
+dupliquen en directorios distintos.
+
 El manifiesto local `backups_pg/recovery_sets/recovery-set-*.json` vincula
 nombres, SHA-256 y claves remotas de ambos artefactos. El publicador sube primero
 los dos archivos, luego sus sidecars; descarga y valida sus hashes antes de
@@ -124,14 +136,18 @@ un conjunto remoto recuperable. El manifiesto remoto permanece `pending`; el
 `remote_status=verified` del manifiesto local se escribe después de leer y
 verificar el marcador remoto.
 
-Un fallo de subida no elimina los artefactos locales ni publica un manifiesto de
+Un fallo de subida no elimina el dump PostgreSQL ni publica un manifiesto de
 conjunto remoto como verificado. El manifiesto local registra el fallo y el
-staging multimedia se conserva. Si la respuesta de S3 se pierde después de que
-el marcador pudo haberse almacenado, el proceso puede informar fallo aunque el
-marcador exista; en ese caso el marcador solo es aceptable tras verificar su
-sidecar y todos los hashes que referencia. No considerar un conjunto listo para
-recuperación remota basándose solo en un manifiesto: debe verificarse la cadena
-completa del marcador.
+staging multimedia se conserva. Si se pierde la respuesta de la subida final,
+el proceso descarga y verifica el marcador: si su sidecar y todos los hashes
+referenciados son correctos, reconcilia la operación como exitosa. Si no puede
+verificarlo, elimina únicamente el marcador y sidecar del identificador UUID
+reservado para esa ejecución y comprueba su ausencia antes de informar fallo.
+Esta limpieza compensatoria requiere `s3:DeleteObject` sobre el prefijo
+`recovery-sets/`; si no se puede confirmar, el error informa que la limpieza
+remota quedó pendiente. No considerar un conjunto listo para recuperación
+basándose solo en un manifiesto: debe verificarse la cadena completa del
+marcador.
 
 Los identificadores de conjunto contienen un UUID completo. Los dumps
 PostgreSQL y las claves S3 existentes no se sobrescriben: el creador reserva el

@@ -31,7 +31,9 @@ from PIL import Image
 
 import scripts.backup_media as backup_media_script
 import scripts.backup_postgresql as backup_postgresql_script
+import scripts.backup_retention as backup_retention_script
 import scripts.restore_media_backup as restore_media_script
+import scripts.upload_s3_backup as upload_s3_backup_script
 from application.media import get_media_dir as app_get_media_dir
 from application.media_lock import (
     MediaLockError,
@@ -158,6 +160,9 @@ class MockS3Client:
             body = body[:-1] + bytes([body[-1] ^ 1])
         Path(filename).write_bytes(body)
 
+    def delete_object(self, *, Bucket: str, Key: str) -> None:
+        self.objects.pop((Bucket, Key), None)
+
 
 class RecoverySetFailureS3Client(MockS3Client):
     def __init__(self, failure_point: str) -> None:
@@ -200,6 +205,8 @@ class RecoverySetFailureS3Client(MockS3Client):
             and ".complete.json" not in key
         ):
             raise RuntimeError(f"simulated download failure: {key}")
+        if self.failure_point == "completion_download" and key.endswith(".complete.json"):
+            raise RuntimeError(f"simulated completion marker download failure: {key}")
         body, _metadata = self.objects[(bucket, key)]
         if (
             self.failure_point == "hash"
@@ -846,10 +853,14 @@ def test_multipart_upload_failure_aborts_upload(
         stubber.assert_no_pending_responses()
 
 
-def test_backup_media_empty_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Debe manejar un directorio de media vacío."""
+@pytest.mark.parametrize("directory_exists", [False, True], ids=["missing", "empty"])
+def test_backup_media_empty_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_exists: bool
+) -> None:
+    """El comando independiente conserva EMPTY para directorios ausentes o vacíos."""
     media_dir = tmp_path / "media"
-    media_dir.mkdir()
+    if directory_exists:
+        media_dir.mkdir()
     monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
     result = backup_media(media_dir=str(media_dir), remote_verify=False)
     assert result["status"] == "EMPTY"
@@ -1842,10 +1853,16 @@ def test_backup_recovery_set_pairs_verified_artifacts_after_releasing_lock(
 
 
 def _run_recovery_set_with_test_client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: MockS3Client
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: MockS3Client,
+    media_dir: Path | None = None,
 ) -> dict[str, Any]:
-    media_dir = make_valid_backup_dir(tmp_path, num_files=1)
+    if media_dir is None:
+        media_dir = make_valid_backup_dir(tmp_path, num_files=1)
     pg_dir = tmp_path / "postgres"
+    pg_dir.mkdir(parents=True, exist_ok=True)
+    (pg_dir / "turnobot-pg-existing.dump").write_bytes(b"preserve existing dump")
     dump_path = pg_dir / "turnobot-pg-20261201-235000.dump"
 
     def fake_pg_backup(destination: Path, *, prepare_upload: bool) -> Path:
@@ -1867,6 +1884,72 @@ def _run_recovery_set_with_test_client(
     )
 
 
+@pytest.mark.parametrize("directory_exists", [False, True], ids=["missing", "empty"])
+def test_recovery_set_publishes_and_restores_empty_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory_exists: bool
+) -> None:
+    media_dir = tmp_path / "media"
+    if directory_exists:
+        media_dir.mkdir()
+    client = MockS3Client()
+
+    result = _run_recovery_set_with_test_client(tmp_path, monkeypatch, client, media_dir)
+
+    assert result["status"] == "OK"
+    manifest = result["manifest"]
+    assert manifest["remote_status"] == "verified"
+    assert manifest["media"]["file_count"] == 0
+    dump_path = tmp_path / "postgres" / "turnobot-pg-20261201-235000.dump"
+    assert dump_path.read_bytes() == b"postgres dump"
+    assert (tmp_path / "postgres" / "turnobot-pg-existing.dump").read_bytes() == (
+        b"preserve existing dump"
+    )
+
+    bucket = recovery_set_script.upload_s3_backup.BUCKET
+    media_key = manifest["media"]["remote_key"]
+    media_body = client.objects[(bucket, media_key)][0]
+    media_sidecar_body = client.objects[(bucket, f"{media_key}.sha256")][0]
+    media_tarball = tmp_path / Path(media_key).name
+    media_tarball.write_bytes(media_body)
+    media_sidecar = Path(f"{media_tarball}.sha256")
+    media_sidecar.write_bytes(media_sidecar_body)
+    verification = verify_backup(media_tarball, media_sidecar)
+    assert verification["status"] == "OK"
+    assert verification["file_count"] == 0
+    assert verification["tarball_sha256"] == manifest["media"]["sha256"]
+    empty_manifest = json.loads(read_tarball_member(media_tarball, "manifest.json"))
+    assert empty_manifest["file_count"] == 0
+    assert empty_manifest["total_size"] == 0
+    assert empty_manifest["files"] == {}
+
+    completion = json.loads(client.objects[(bucket, manifest["completion_marker_key"])][0])
+    assert completion["status"] == "complete"
+    assert completion["artifacts"]["media"]["sha256"] == manifest["media"]["sha256"]
+
+    target = tmp_path / "restored-media"
+    restored = restore_media(str(media_tarball), str(target))
+    assert restored["status"] == "OK"
+    assert restored["file_count"] == 0
+    assert restored["published_files"] == []
+    assert target.is_dir()
+    assert list(target.iterdir()) == []
+
+    existing_target = tmp_path / "existing-media"
+    previous_file = existing_target / "business_99" / "old.png"
+    previous_file.parent.mkdir(parents=True)
+    previous_file.write_bytes(b"previous media")
+    denied = restore_media(str(media_tarball), str(existing_target))
+    assert denied["status"] == "FAILED"
+    assert previous_file.read_bytes() == b"previous media"
+
+    replaced = restore_media(str(media_tarball), str(existing_target), replace_existing=True)
+    assert replaced["status"] == "OK"
+    assert list(existing_target.iterdir()) == []
+    assert Path(replaced["rollback_dir"]).joinpath("business_99/old.png").read_bytes() == (
+        b"previous media"
+    )
+
+
 @pytest.mark.parametrize(
     "failure_point",
     [
@@ -1877,6 +1960,7 @@ def _run_recovery_set_with_test_client(
         "download",
         "hash",
         "final_publish",
+        "completion_download",
     ],
 )
 def test_recovery_set_failures_never_publish_false_completion(
@@ -1888,6 +1972,12 @@ def test_recovery_set_failures_never_publish_false_completion(
     assert result["status"] == "FAILED"
     assert result["manifest"]["remote_status"] == "failed"
     assert not [key for _bucket, key in client.objects if key.endswith(".complete.json")]
+    assert (
+        tmp_path / "postgres" / "turnobot-pg-20261201-235000.dump"
+    ).read_bytes() == b"postgres dump"
+    assert (tmp_path / "postgres" / "turnobot-pg-existing.dump").read_bytes() == (
+        b"preserve existing dump"
+    )
     remote_set_manifests = [
         json.loads(body)
         for (_bucket, key), (body, _metadata) in client.objects.items()
@@ -1924,14 +2014,14 @@ def test_recovery_set_interruption_before_completion_leaves_only_pending_manifes
     assert not [key for _bucket, key in client.objects if key.endswith(".complete.json")]
 
 
-def test_recovery_set_lost_marker_response_leaves_a_valid_completion_record(
+def test_recovery_set_lost_marker_response_reconciles_verified_completion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = RecoverySetFailureS3Client("marker_after_store")
     result = _run_recovery_set_with_test_client(tmp_path, monkeypatch, client)
 
-    assert result["status"] == "FAILED"
-    assert result["manifest"]["remote_status"] == "failed"
+    assert result["status"] == "OK"
+    assert result["manifest"]["remote_status"] == "verified"
     bucket = recovery_set_script.upload_s3_backup.BUCKET
     marker_key = next(key for _bucket, key in client.objects if key.endswith(".complete.json"))
     marker_body = client.objects[(bucket, marker_key)][0]
@@ -2057,3 +2147,29 @@ def test_restore_rejects_parent_directory_as_destination(tmp_path: Path) -> None
 
     assert result["status"] == "FAILED"
     assert any("directorio de media nombrado" in error for error in result["errors"])
+
+
+SHARED_STATE_DIR = "/home/ubuntu/turnobot/state/s3_backup_uploads"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_coordinated_backup_shares_postgres_state_dir() -> None:
+    """La unidad coordinada debe usar el estado compartido de PostgreSQL y retención."""
+    recovery_unit = (
+        REPO_ROOT / "deploy/systemd-aws-proposal/turnobot-backup-recovery-set.service"
+    ).read_text(encoding="utf-8")
+    s3_unit = (REPO_ROOT / "deploy/systemd-aws-proposal/turnobot-backup-s3.service").read_text(
+        encoding="utf-8"
+    )
+
+    exec_start = next(line for line in recovery_unit.splitlines() if line.startswith("ExecStart="))
+    assert f"--state-dir {SHARED_STATE_DIR}" in exec_start
+    assert f"state={SHARED_STATE_DIR}" in s3_unit
+    assert upload_s3_backup_script.DEFAULT_STATE_DIR == Path(SHARED_STATE_DIR)
+    assert backup_retention_script.DEFAULT_STATE_DIR == Path(SHARED_STATE_DIR)
+
+
+def test_recovery_set_cli_accepts_state_dir(capsys: pytest.CaptureFixture[str]) -> None:
+    """El CLI del recovery set debe documentar y aceptar --state-dir."""
+    assert recovery_set_script.main(["--help"]) == recovery_set_script.EXIT_OK
+    assert "--state-dir" in capsys.readouterr().out
