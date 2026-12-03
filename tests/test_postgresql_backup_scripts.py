@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 from scripts import backup_postgresql, restore_postgresql, verify_backup_postgresql
@@ -49,3 +50,21 @@ def test_verify_backup_uses_restore_list_command():
     assert cmd[0] == "pg_restore"
     assert "--list" in cmd
     assert cmd[-1].replace("\\", "/").endswith("/turnobot-pg-20260930-010101.dump")
+
+
+def test_verify_backup_cli_accepts_absolute_path_in_subdirectory(tmp_path, monkeypatch, capsys):
+    backup = tmp_path / "predeploy-uuid" / "turnobot-pg-predeploy.dump"
+    backup.parent.mkdir()
+    backup.write_bytes(b"valid-format-placeholder")
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(verify_backup_postgresql.shutil, "which", lambda _name: "pg_restore")
+    monkeypatch.setattr(verify_backup_postgresql.subprocess, "run", fake_run)
+
+    assert verify_backup_postgresql.main([str(backup.resolve())]) == 0
+    assert commands[0][0] == ["pg_restore", "--list", str(backup.resolve())]
+    assert f"Backup: {backup.resolve()}" in capsys.readouterr().out

@@ -719,11 +719,13 @@ def cleanup_staging(staging_dir: Path, tarball_path: Path) -> None:
                     print(f"WARNING: no se pudo limpiar staging {tmp}: {exc}", file=sys.stderr)
 
 
-def _create_local_backup_locked(media_path: Path, staging_dir: Path) -> dict[str, Any]:
+def _create_local_backup_locked(
+    media_path: Path, staging_dir: Path, *, allow_empty: bool = False
+) -> dict[str, Any]:
     """Crea y verifica localmente un backup; el llamador debe poseer el lock exclusivo."""
     staging_dir.mkdir(parents=True, exist_ok=True)
     files = collect_media_files(media_path)
-    if not files:
+    if not files and not allow_empty:
         print("BACKUP_MEDIA: No hay archivos para respaldar", flush=True)
         return {"status": "EMPTY", "file_count": 0, "tarball_path": None, "exit_code": EXIT_EMPTY}
 

@@ -158,6 +158,19 @@ def _verify_uploaded_manifest(
     return {"sidecar_key": sidecar_key, "sidecar_sha256": sidecar_checksum}
 
 
+def _remove_unverified_completion_objects(client: Any, marker_key: str, sidecar_key: str) -> None:
+    """Retira y confirma la ausencia de marcadores incompletos de este conjunto."""
+    for key in (marker_key, sidecar_key):
+        upload_s3_backup.retry_call(
+            "delete-unverified-recovery-marker",
+            client.delete_object,
+            Bucket=upload_s3_backup.BUCKET,
+            Key=key,
+        )
+        if _head_remote_if_present(client, key) is not None:
+            raise RuntimeError(f"El objeto S3 no desapareció después de eliminarlo: {key}")
+
+
 @dataclass(frozen=True)
 class _RecoveryArtifact:
     name: str
@@ -251,14 +264,37 @@ def _publish_completion_marker(
             client, sidecar_path, sidecar_key, {"sha256": marker_sha}, "text/plain"
         )
         _verify_remote_file(client, sidecar_path, sidecar_key, sidecar_sha, marker_sha)
-        upload_s3_backup.upload_object(
-            client,
-            local_path,
-            remote_key,
-            {"sha256": marker_sha, "source": "turnobot-recovery-set-completion"},
-            "application/json",
-        )
-        _verify_remote_file(client, local_path, remote_key, marker_sha, marker_sha)
+
+        upload_error: Exception | None = None
+        try:
+            upload_s3_backup.upload_object(
+                client,
+                local_path,
+                remote_key,
+                {"sha256": marker_sha, "source": "turnobot-recovery-set-completion"},
+                "application/json",
+            )
+        except Exception as exc:
+            upload_error = exc
+
+        try:
+            _verify_remote_file(client, local_path, remote_key, marker_sha, marker_sha)
+        except Exception as verification_error:
+            try:
+                _remove_unverified_completion_objects(client, remote_key, sidecar_key)
+            except Exception as cleanup_error:
+                raise RuntimeError(
+                    "No se pudo verificar el marcador y tampoco se confirmó su limpieza "
+                    f"remota: {cleanup_error}"
+                ) from verification_error
+            if upload_error is not None:
+                raise RuntimeError(
+                    "Falló la subida y no se pudo verificar el marcador; se retiraron el "
+                    f"marcador y su sidecar: {verification_error}"
+                ) from upload_error
+            raise RuntimeError(
+                "El marcador remoto no pasó la verificación; se retiraron el marcador y su sidecar"
+            ) from verification_error
     finally:
         local_path.unlink(missing_ok=True)
         sidecar_path.unlink(missing_ok=True)
@@ -296,7 +332,9 @@ def backup_recovery_set(
         postgres_dump = backup_postgresql.backup_database(postgres_root, prepare_upload=False)
         verify_backup_postgresql.verify_backup(postgres_dump)
         postgres_sha = backup_postgresql.sha256_file(postgres_dump)
-        media_result = media_backup._create_local_backup_locked(media_root, staging_dir)
+        media_result = media_backup._create_local_backup_locked(
+            media_root, staging_dir, allow_empty=True
+        )
         if media_result["status"] != "LOCAL_VERIFIED":
             raise RuntimeError(
                 f"No se pudo crear el backup local de media: {media_result['status']}"
