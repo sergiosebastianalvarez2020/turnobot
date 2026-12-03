@@ -101,9 +101,43 @@ TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
 TURNOBOT_MEDIA_LOCK_PATH=/var/lib/turnobot/.media.lock
 ```
 
+La propuesta de almacenamiento mantiene media propia del negocio en
+/var/lib/turnobot/media y ubica la caché regenerable del proxy externo en
+/var/lib/turnobot/external-cache, fuera del árbol respaldado. La caché usa
+archivos temporales únicos, permisos 0600, fsync y os.replace atómico.
+No participa del lock exclusivo de captura: dicho lock coordina únicamente las
+escrituras y snapshots de archivos de negocio. No hace falta restaurar la caché
+junto con PostgreSQL; el proxy la vuelve a generar.
+
+Como propuesta para Linux, el propietario de /var/lib/turnobot, media/ y
+external-cache/ es ubuntu:ubuntu; usar modo 0750 para el directorio padre y
+media/, y 0700 para external-cache/. El lock /var/lib/turnobot/.media.lock y
+.media.lock.gate deben ser ubuntu:ubuntu con modo 0600. Estos permisos describen
+la preparación operativa pendiente; no indican que se hayan aplicado en
+producción.
+
+Una instalación anterior puede tener media/external/. El backup excluye solo
+una entrada llamada exactamente external y solo si es un directorio normal.
+Rechaza symlinks/reparse points, archivos con ese nombre y todo otro directorio
+inesperado. No migra ni elimina esa caché antigua; las imágenes business_<id>
+continúan incluyéndose y sus controles SHA-256/sidecar no cambian.
+
 ```bash
 sudo systemctl start turnobot-backup-recovery-set.service
 ```
+
+El recovery set es actualmente manual. La retención PostgreSQL 3/2/2 no es
+retención coordinada: siguen pendientes la frecuencia, la retención por
+set_id, la protección operativa y las alertas. No hay borrado automático de
+conjuntos completos y no se deben crear reglas Lifecycle ni limpiar objetos
+huérfanos/pendientes. No habilitar una carga real de imágenes hasta que exista
+una política de protección adecuada.
+
+La propuesta IAM revisada, la matriz de acciones S3 y el JSON válido están en
+deploy/systemd-aws-proposal/README.md y
+deploy/systemd-aws-proposal/turnobot-backup-s3-policy.proposal.json. Es una
+propuesta pendiente de aprobación y verificación; no describe permisos
+efectivos del instance role y no se aplicó en AWS.
 
 El script mantiene el lock exclusivo común mientras crea y verifica localmente
 el dump PostgreSQL y el tarball de media. Las escrituras que cambian la
@@ -162,6 +196,12 @@ de AWS propuestas asignan `User=ubuntu` y `Group=ubuntu`. La restauración manua
 usa además `/etc/turnobot-media-restore.env` para indicar
 `TURNOBOT_MEDIA_RESTORE_TARBALL` y ejecuta
 `turnobot-media-restore.service`. Mantener ese archivo operativo sin secretos.
+
+La configuración propuesta de Nginx requiere añadir client_max_body_size 4m;
+al bloque server correspondiente para admitir uploads dentro del límite de la
+aplicación. Es un cambio pendiente: debe revisarse en el host y validarse con
+nginx -t antes de cualquier activación. No se requiere un proxy_read_timeout
+120s fijo sin evidencia de que sea necesario.
 
 El lock canónico es `/var/lib/turnobot/.media.lock`, hermano de `media/` y
 externo al checkout. Si se omite `TURNOBOT_MEDIA_LOCK_PATH`, el único lock se

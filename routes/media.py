@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from io import BytesIO
 
 from flask import abort, send_file
 
@@ -16,8 +17,10 @@ from application.media import (
     external_image_cache_path,
     fetch_external_image,
     get_media_dir,
+    read_external_image_cache,
     rewrite_external_logo_url,  # noqa: F401  (re-export para tests/rutas)
     sniff_image_content_type,
+    write_external_image_cache,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,16 +61,31 @@ def serve_external_image():
     if not url:
         abort(400)
 
-    cache_path = external_image_cache_path(url)
-    if cache_path.is_file() and cache_path.stat().st_size > 0:
-        return send_file(cache_path, conditional=True, max_age=86400)
+    try:
+        cache_path = external_image_cache_path(url)
+        cached_data = read_external_image_cache(url)
+    except OSError:
+        logger.warning("No se pudo acceder a la caché externa de forma segura.")
+        abort(404)
+    if cached_data is not None:
+        return send_file(
+            BytesIO(cached_data),
+            mimetype=sniff_image_content_type(cached_data),
+            conditional=False,
+            max_age=86400,
+            download_name=cache_path.name,
+        )
 
     data, error = fetch_external_image(url)
     if error or data is None:
         logger.info("Proxy de imagen externa rechazado: %s", error)
         abort(404)
 
-    cache_path.write_bytes(data)
+    write_external_image_cache(url, data)
     return send_file(
-        cache_path, mimetype=sniff_image_content_type(data), conditional=True, max_age=86400
+        BytesIO(data),
+        mimetype=sniff_image_content_type(data),
+        conditional=False,
+        max_age=86400,
+        download_name=cache_path.name,
     )

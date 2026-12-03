@@ -6,10 +6,10 @@
 **Destino:** AWS EC2 `18.191.0.23` (`ubuntu`), proyecto `/home/ubuntu/turnobot`, venv
 `/home/ubuntu/turnobot/.venv312`.
 
-**Validación en CI:** El commit `4720b37` (rama `recovery/local-improvements-20261124`)
-pasa GitHub Actions #218 con Python 3.12 y PostgreSQL 16. **CI aprobado no significa
-integración en main ni despliegue en AWS.** La instalación en AWS requiere autorización
-explícita y ventana de cutover.
+**Evidencia de CI de la base de esta propuesta:** [GitHub Actions run 47155945336](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/47155945336),
+commit `f200b7d5d024b44bc5e3cf3ce35375ea6eab026d` (`main`). Esta evidencia corresponde
+solo a la base indicada, no a los cambios de esta rama. La instalación en AWS requiere
+autorización explícita y ventana de cutover.
 
 ## Contenido
 
@@ -43,6 +43,15 @@ archivo `/etc/turnobot-media-restore.env` contiene solo
 `TURNOBOT_MEDIA_RESTORE_TARBALL=/ruta/al/backup.tar.gz`, sin secretos. Las
 unidades de esta propuesta no se han instalado; cualquier cambio en EC2 requiere
 autorización explícita y una ventana de mantenimiento.
+
+La caché del proxy de imágenes externas es regenerable y vive en
+`/var/lib/turnobot/external-cache`, separada de `/var/lib/turnobot/media`.
+Crear el directorio como `ubuntu:ubuntu`, modo `0700`. La escritura usa un
+temporal único de modo `0600`, `fsync` y `os.replace`; cada request publica un
+archivo completo. Esta caché no forma parte del backup ni del lock exclusivo de
+captura de medios de negocio. Una instalación previa puede conservar
+`media/external/`: el recolector ignora solo ese directorio normal exacto y no
+lo migra ni lo borra. La caché no requiere restauración junto con PostgreSQL.
 
 Las rutas `/var/lib/turnobot/media` y `/var/lib/turnobot/.media.lock` son
 ubicaciones configuradas, no evidencia de un montaje dedicado. El inventario
@@ -255,85 +264,30 @@ Dos procesos concurrentes podrían:
 - **`flock` bloqueante (`-w`)**: Podría bloquear systemd indefinidamente; el lock no bloqueante delega la reentrada al timer de recuperación.
 - **`systemd-run`**: Más complejo de operar; la unidad estática es más auditable y versionable.
 
-## Permisos IAM requeridos (instancia EC2 vía instance profile)
+## Propuesta IAM para backups S3 (pendiente de aprobación y verificación)
 
-El script `scripts/upload_s3_backup.py` y el servicio `turnobot-backup-s3.service` corren
-bajo el instance profile de la EC2 `18.191.0.23`. **No se usan claves estáticas** (`~/.aws/`,
-variables de entorno `AWS_ACCESS_KEY_ID`, etc.).
+El archivo turnobot-backup-s3-policy.proposal.json es una propuesta para revisión. No se aplicó en AWS. La auditoría disponible no permitió leer el instance profile ni confirmar la policy efectiva, bucket policy, versioning, Object Lock o cifrado del bucket. Este documento no afirma que el rol actual tenga estos permisos.
 
-### Permisos mínimos (policy inline o managed policy adjunta al role de la instancia)
+El flujo PostgreSQL tradicional usa postgres/*. El backup independiente de media usa media/*. El recovery set coordinado escribe artefactos en ambos prefijos y manifiesto/marcador en recovery-sets/*.
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "TurnoBotBackupS3Upload",
-      "Effect": "Allow",
-      "Action": [
-        "s3:PutObject",
-        "s3:GetObject",
-        "s3:AbortMultipartUpload"
-      ],
-      "Resource": "arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an/postgres/*"
-    }
-  ]
-}
-```
+| Acción | postgres/* | media/* | recovery-sets/* |
+|---|---|---|---|
+| s3:PutObject | Sí: dump/sidecar y evidencia de reparación | Sí: tarball/sidecar | Sí: manifiesto, marcador y sidecars |
+| s3:GetObject | Sí: descarga para SHA-256 y pg_restore --list | Sí: descarga/verificación integral | Sí: descarga/verificación de manifiesto, marcador, sidecars y artefactos |
+| s3:AbortMultipartUpload | Sí: upload_file puede usar multipart | Sí: tarball puede usar multipart | No en el flujo actual: JSON y sidecars pequeños |
+| s3:DeleteObject | No | No | Sí: limpieza compensatoria del marcador y su sidecar |
+| s3:ListBucket | Necesario para HeadObject de claves ausentes | Necesario para HeadObject de claves ausentes | Necesario para preflight y confirmar ausencia |
+| s3:GetBucketVersioning | Sí: flujo de reparación PostgreSQL | No | No |
 
-### Justificación de cada permiso
+HeadObject requiere s3:GetObject sobre el ARN del objeto. AWS devuelve 404 para una clave inexistente si el principal también tiene s3:ListBucket en el bucket; sin ese permiso devuelve 403. El código solo trata 404/NoSuchKey/NotFound como ausencia y propaga 403 como acceso denegado. Así evita interpretar falta de permiso como clave libre. HeadObject no lleva parámetro prefix, por lo que una condición IAM s3:prefix no puede restringir el ListBucket necesario para que HEAD distinga la ausencia. La policy concede ListBucket solo en el bucket indicado; esto permite técnicamente listar nombres de claves de todos sus prefijos, aunque no leer sus objetos sin GetObject. No se concede GetBucketLocation, ListAllMyBuckets, PutObjectTagging ni acciones de retención.
 
-| Acción | Uso en `upload_s3_backup.py` |
-|---|---|
-| `s3:PutObject` | `client.upload_file()` para dump y sidecar `.sha256` (multipart internamente) |
-| `s3:GetObject` | `client.download_file()` en `verify_remote()` para descargar y validar hash + `pg_restore --list`; `client.head_object()` usa internamente `GetObject` |
-| `s3:AbortMultipartUpload` | Limpieza de uploads multipart fallidos/parciales |
+s3:DeleteObject está limitado al ARN recovery-sets/*, pero eso habilita técnicamente borrar cualquier clave bajo ese prefijo. El código solo lo llama con el UUID de la ejecución para el marcador y su sidecar. IAM no restringe aquí un sufijo garantizando esas dos claves; separar marcadores a un subprefijo sería una mejora futura que requeriría compatibilidad y plan de transición. No se requiere s3:DeleteObjectVersion: el código no envía VersionId.
 
-### Restricciones de seguridad
+Si Versioning está habilitado, DeleteObject sin VersionId crea un delete marker y no elimina permanentemente las versiones anteriores. Con ListBucket, HEAD de esa clave pasa a informar ausencia y satisface la comprobación de limpieza, aunque los datos versionados sigan retenidos. Sin versioning, el objeto se elimina permanentemente. Object Lock protege la versión retenida contra borrado permanente; una petición simple sin VersionId puede crear un delete marker, pero el resultado depende de retención y de las policies del bucket. La configuración real no pudo verificarse.
 
-- **Resource ARN**: Restringido a `postgres/*` dentro del bucket específico. No acceso a otros prefijos ni buckets.
-- **Sin `s3:DeleteObject`**: El script no borra objetos. La retención/limpieza se gestiona externamente (políticas de ciclo de vida S3 o jobs separados).
-- **Sin `s3:ListBucket`**, `s3:GetBucketLocation`, `s3:ListAllMyBuckets`, etc.: No necesarios para la operación.
-- **Sin `s3:PutObjectTagging`**: El script no envía etiquetas; se omite para reducir superficie.
+upload_file usa multipart a partir del umbral configurado; para SSE-KMS AWS requiere kms:GenerateDataKey en cargas simples, y kms:GenerateDataKey más kms:Decrypt para multipart. Descargar objetos SSE-KMS requiere kms:Decrypt. Para SSE-S3 no hacen falta permisos KMS. No se conoce el ARN ni tipo de clave efectivo, así que no se inventa un recurso KMS en el JSON; si el bucket usa SSE-KMS, preparar una declaración separada con ARN real, región correcta y permiso en la key policy.
 
-### SSE-KMS (si aplica)
-
-Si el bucket usa **SSE-KMS** (clave KMS gestionada por AWS o clave del cliente), añadir:
-
-```json
-{
-  "Sid": "TurnoBotBackupKMS",
-  "Effect": "Allow",
-  "Action": [
-    "kms:GenerateDataKey",
-    "kms:Decrypt"
-  ],
-  "Resource": "arn:aws:kms:us-east-2:528120377808:key/<key-id>",
-  "Condition": {
-    "StringEquals": {
-      "kms:ViaService": "s3.us-east-2.amazonaws.com"
-    }
-  }
-}
-```
-
-Para **SSE-S3** (clave gestionada por S3), no se requieren permisos KMS adicionales.
-
-### Verificación en AWS (tras despliegue autorizado)
-
-```bash
-# 1) Simular permisos con IAM Policy Simulator (consola AWS → IAM → Policy Simulator)
-#    Role: arn:aws:iam::528120377808:role/<instance-profile-role>
-#    Acciones: PutObject, GetObject, AbortMultipartUpload
-#    Recurso: arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an/postgres/turnobot-pg-20261124-033000.dump
-
-# 2) Prueba funcional (como usuario ubuntu en la EC2)
-aws s3api head-object --bucket turnobot-backups-528120377808-us-east-2-an --key postgres/2026/11/turnobot-pg-20261124-033000.dump
-aws s3 cp /tmp/test.dump s3://turnobot-backups-528120377808-us-east-2-an/postgres/2026/11/test.dump
-aws s3 cp s3://turnobot-backups-528120377808-us-east-2-an/postgres/2026/11/test.dump /tmp/test.verify
-diff /tmp/test.dump /tmp/test.verify && echo "OK"
-```
-
+Fuentes oficiales: HeadObject (https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html), acciones S3 (https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html), Versioning (https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), DeleteObject (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html), Object Lock (https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y permisos SSE-KMS (https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html).
 ### Alertas IAM relacionadas
 
 Ver `BACKUP_S3_ALERTING_PROPOSAL.md` §3: `AccessDenied`, `InvalidAccessKeyId`,

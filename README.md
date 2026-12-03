@@ -392,7 +392,7 @@ python scripts/create_superadmin.py
 
 ## CI/CD
 
-GitHub Actions workflow (`.github/workflows/tests.yml`) runs lint (`ruff check`), format check, typecheck (`mypy`) and the full test suite (Python 3.12, PostgreSQL 16) on every push and pull request to `main`.
+GitHub Actions workflow (`.github/workflows/tests.yml`) runs lint (`ruff check`), format check, typecheck (`mypy`) and the full test suite (Python 3.12, PostgreSQL 16) on every push and pull request to `main`. Evidence for base commit f200b7d5d024b44bc5e3cf3ce35375ea6eab026d is [workflow run 47155945336](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/47155945336); this run does not validate changes added after that commit.
 
 ## License
 
