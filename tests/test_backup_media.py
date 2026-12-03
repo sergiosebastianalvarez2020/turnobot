@@ -403,6 +403,23 @@ def test_lock_file_is_persistent_and_not_replaced(tmp_path: Path) -> None:
     assert final_stat.st_ino == original_stat.st_ino
 
 
+def test_media_locks_reject_pending_restore_journal(tmp_path: Path) -> None:
+    media_root = tmp_path / "media"
+    journal = restore_journal_path(media_root)
+    journal.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(MediaLockError, match="restauración de media pendiente"):
+        with shared_media_write_lock(media_root):
+            pytest.fail("no se deben permitir escrituras durante una restauración pendiente")
+
+    with pytest.raises(MediaLockError, match="restauración de media pendiente"):
+        with exclusive_media_lock(media_root):
+            pytest.fail("no se debe iniciar un backup con una restauración pendiente")
+
+    with exclusive_media_lock(media_root, allow_pending_restore=True):
+        assert journal.is_file()
+
+
 def test_is_safe_member_name() -> None:
     """Debe validar nombres de archivo seguros y rechazar inseguros."""
     assert is_safe_member_name("business_1/logo_abcd.png") is True
