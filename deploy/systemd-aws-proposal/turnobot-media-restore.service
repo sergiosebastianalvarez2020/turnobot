@@ -1,0 +1,16 @@
+[Unit]
+Description=TurnoBot - Restauracion manual de media
+After=network.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+TimeoutStartSec=3h
+WorkingDirectory=/home/ubuntu/turnobot
+EnvironmentFile=/etc/turnobot.env
+EnvironmentFile=/etc/turnobot-media-restore.env
+Environment=PYTHONPATH=/home/ubuntu/turnobot
+ExecStart=/home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/restore_media_backup.py --tarball ${TURNOBOT_MEDIA_RESTORE_TARBALL} --target-dir ${TURNOBOT_MEDIA_DIR} --replace-existing
+NoNewPrivileges=true
+PrivateTmp=true

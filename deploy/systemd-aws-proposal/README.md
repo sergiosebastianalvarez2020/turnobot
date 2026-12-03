@@ -21,6 +21,64 @@ explícita y ventana de cutover.
 | Verificación backup PG | `turnobot-backup-verify.service` | `turnobot-backup-verify.timer` | `Sun *-*-* 04:30:00` UTC |
 | Subida backup PG a S3 | `turnobot-backup-s3.service` | drop-in `ExecStartPost` en `turnobot-backup.service` | tras backup local exitoso; reintenta pendientes por marcadores |
 | Recuperación S3 pendientes | `turnobot-backup-s3-recovery.service` | `turnobot-backup-s3-recovery.timer` | cada 30 min; `Persistent=true` + `OnBootSec=5min` |
+| Backup coordinado PG + media | `turnobot-backup-recovery-set.service` | ejecución manual | lock exclusivo compartido durante las dos capturas locales |
+| Restauración manual de media | `turnobot-media-restore.service` | ejecución manual | carga `/etc/turnobot.env` y `/etc/turnobot-media-restore.env` |
+
+## Configuración persistente del media lock (propuesta)
+
+`turnobot.service`, el backup y la restauración deben cargar el mismo
+`/etc/turnobot.env`, con estas rutas no secretas:
+
+```dotenv
+TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
+TURNOBOT_MEDIA_LOCK_PATH=/var/lib/turnobot/.media.lock
+```
+
+Crear `/var/lib/turnobot` y `/var/lib/turnobot/media` como `ubuntu:ubuntu`,
+modo `0750`. El proceso crea `.media.lock` y su archivo auxiliar
+`.media.lock.gate` como `ubuntu:ubuntu`, modo `0600`; mantener ambos fuera del
+checkout, persistentes y sin borrarlos ni reemplazarlos mientras haya procesos.
+La aplicación falla explícitamente si no puede abrirlos con seguridad. El
+archivo `/etc/turnobot-media-restore.env` contiene solo
+`TURNOBOT_MEDIA_RESTORE_TARBALL=/ruta/al/backup.tar.gz`, sin secretos. Las
+unidades de esta propuesta no se han instalado; cualquier cambio en EC2 requiere
+autorización explícita y una ventana de mantenimiento.
+
+Las rutas `/var/lib/turnobot/media` y `/var/lib/turnobot/.media.lock` son
+ubicaciones configuradas, no evidencia de un montaje dedicado. El inventario
+documental no determina si `/var/lib/turnobot` está en el filesystem raíz,
+dentro de un volumen o en un mountpoint independiente. Por eso estas unidades
+no incluyen `RequiresMountsFor=` ni condiciones de montaje; confirmar primero el
+montaje previsto durante una intervención autorizada y solo entonces declarar
+una dependencia systemd.
+
+## Límites de espera y duración (propuesta)
+
+La aplicación espera hasta 30 s por un lock compartido; backup y restauración
+esperan hasta 300 s por el lock exclusivo. Se configuran con
+`TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS` y
+`TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS` en `/etc/turnobot.env`. Son límites
+de adquisición, no de duración.
+
+| Unidad propuesta | `TimeoutStartSec` | Motivo |
+|---|---:|---|
+| `turnobot.service.d/media-lock.conf` | 2 min | Arranque de la aplicación |
+| `turnobot-backup.service.d/media-lock.conf` | 3 h | Dump PostgreSQL y el `ExecStartPost` de subida existente |
+| `turnobot-backup-recovery-set.service` | 4 h | Captura PostgreSQL + media y verificación remota de artefactos, manifiesto y marcador |
+| `turnobot-media-restore.service` | 3 h | Extracción, verificación local y publicación con journal |
+
+El backup coordinado declara `Wants=network-online.target` y
+`After=network-online.target` porque valida y publica objetos en S3. La
+disponibilidad efectiva depende de que el proveedor de red tenga habilitado su
+servicio `wait-online`; eso no se comprobó aquí.
+
+Los límites largos superan la adquisición máxima de 5 min y reservan margen
+respecto del baseline documentado de hasta ~2 GB para PostgreSQL y el límite de
+~1 GB de media. No son mediciones del host; revisar tras una ejecución
+controlada. `TimeoutStartSec` puede interrumpir una operación que exceda el
+límite: los locks se liberan al cerrar el proceso, y la restauración debe
+reanudar la recuperación desde su journal. Nada de esto se instaló ni se probó
+en systemd en esta etapa.
 
 ## Subida S3 de backups (propuesta actualizada)
 

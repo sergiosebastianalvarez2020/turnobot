@@ -15,27 +15,88 @@ y tests, SQLite solo se habilita mediante `DB_BACKEND=sqlite` explícito.
 ## Imágenes de identidad visual
 
 Las imágenes se guardan fuera del repositorio mediante `TURNOBOT_MEDIA_DIR`.
-En AWS EC2, configurar esa variable en el entorno de `turnobot.service` con una
-ruta de un volumen EBS persistente; la ruta recomendada es
-`/var/lib/turnobot/media`. Antes de iniciar la aplicación, crear el directorio
-y conceder acceso de escritura al usuario del servicio (actualmente `ubuntu`):
+En AWS EC2, configurar estas dos variables en `/etc/turnobot.env`, compartido
+por `turnobot.service`, los procesos de backup y el proceso manual de
+restauración:
+
+```dotenv
+TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
+TURNOBOT_MEDIA_LOCK_PATH=/var/lib/turnobot/.media.lock
+```
+
+La ruta del lock es canónica: corresponde al archivo `.media.lock` junto al
+directorio configurado de media. Las rutas relativas se normalizan contra la
+raíz del checkout, no contra el directorio de trabajo de cada proceso;
+`media_lock_path()` rechaza valores que no coincidan con esa ruta. Si se omite
+`TURNOBOT_MEDIA_LOCK_PATH`, el mismo archivo canónico se deriva del único
+`TURNOBOT_MEDIA_DIR`; no hay fallback por proceso. Si se omite también
+`TURNOBOT_MEDIA_DIR`, desarrollo usa `~/.turnobot/media` y su lock hermano.
+En producción, definir ambas variables explícitamente con rutas absolutas y
+fuera del checkout. El soporte para rutas relativas normalizadas es solo una
+facilidad de desarrollo; la configuración real de `/etc/turnobot.env` debe
+verificarse durante el despliegue.
+
+Antes de iniciar los procesos, crear la estructura persistente y asignarla a
+`ubuntu:ubuntu`:
 
 ```bash
+sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/turnobot
 sudo install -d -o ubuntu -g ubuntu -m 0750 /var/lib/turnobot/media
 ```
 
-Por ejemplo, un override systemd puede definir:
+El padre `/var/lib/turnobot` y `media/` deben ser `ubuntu:ubuntu`, modo `0750`.
+El lock se crea bajo demanda como `ubuntu:ubuntu`, modo `0600`; el proceso no lo
+elimina ni reemplaza. También se crea el archivo auxiliar
+`.media.lock.gate`, con el mismo propietario y modo, para coordinar la admisión
+de escritores entre threads. `ubuntu` debe poder buscar/escribir en el padre
+para crear ambos archivos y leer/escribirlos. Si no puede abrirlos o crearlos, el proceso falla
+explícitamente y no opera sin lock. No cambiar permisos, borrar ni reemplazar el
+archivo mientras pueda haber procesos activos; mantenerlo persistente tras
+reinicios.
 
-```ini
-[Service]
-Environment=TURNOBOT_MEDIA_DIR=/var/lib/turnobot/media
+La espera para adquirir el lock tiene límites configurables, independientes del
+tiempo que dura la operación una vez adquirido:
+
+```dotenv
+TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS=30
+TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS=300
 ```
+
+El primer valor limita las escrituras interactivas de imágenes y configuración;
+30 segundos deja margen para una operación de aplicación en curso sin mantener
+una petición HTTP bloqueada indefinidamente. El segundo se aplica a backups y
+restauraciones; 5 minutos permiten que una escritura interactiva termine, pero
+evitan esperar indefinidamente por otra tarea larga. Si se agota el plazo, la
+operación falla explícitamente y puede reintentarse. Son límites de adquisición,
+no de duración del backup/restauración. Los valores deben mantenerse alineados
+con los timeouts del proxy y de systemd.
+
+Los drop-ins propuestos, no instalados, están en
+`deploy/systemd-aws-proposal/`: `turnobot.service.d/media-lock.conf` y
+`turnobot-backup.service.d/media-lock.conf` cargan `/etc/turnobot.env` y fijan
+`User=ubuntu`/`Group=ubuntu`. El servicio manual
+`turnobot-backup-recovery-set.service` captura PostgreSQL y media bajo el mismo
+lock. Para restaurar, `turnobot-media-restore.service` carga el mismo archivo y
+un archivo operativo adicional `/etc/turnobot-media-restore.env`, que contiene
+solo `TURNOBOT_MEDIA_RESTORE_TARBALL=/ruta/al/backup.tar.gz` (no secretos).
+Revisar e instalar estos archivos requiere el procedimiento y autorización
+operativos habituales; no se instalan automáticamente.
+Proteger `/etc/turnobot.env` con permisos que permitan lectura al usuario
+`ubuntu` sin exponerlo a otros usuarios (por ejemplo, propietario `root`,
+grupo `ubuntu`, modo `0640`). No imprimir ni registrar su contenido. El archivo
+de restore debe tener permisos equivalentes y contener únicamente la ruta del
+tarball, no credenciales.
 
 Luego de cualquier cambio de configuración, el operador debe recargar systemd y
 reiniciar el servicio según el procedimiento normal de despliegue. No se debe
 confiar en la ruta por defecto (`~/.turnobot/media`) para una sustitución de
 instancia o recuperación: es persistente solo mientras se conserve el volumen
-de esa instancia. Los backups de PostgreSQL y el envío de dumps a S3 no incluyen
+o filesystem que la contiene. La documentación no identifica si
+`/var/lib/turnobot/media` está en el filesystem raíz, dentro de un volumen o en
+un punto de montaje independiente; no asumir que existe un EBS dedicado. Las
+unidades propuestas omiten intencionalmente `RequiresMountsFor=` hasta que el
+montaje previsto se confirme en una ventana operativa autorizada. Los backups
+de PostgreSQL y el envío de dumps a S3 no incluyen
 este directorio; definir y verificar por separado una política de backup y
 restauración de media. La configuración actualmente activa en AWS no se puede
 confirmar desde este repositorio.

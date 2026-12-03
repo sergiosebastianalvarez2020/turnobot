@@ -25,6 +25,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
+from application.media_lock import resolve_media_dir, shared_media_write_lock
+
 logger = logging.getLogger(__name__)
 
 # Número de puerto por defecto por esquema.
@@ -86,11 +88,7 @@ def get_media_dir() -> Path:
     TURNOBOT_MEDIA_DIR tiene prioridad; si no, se usa ~/.turnobot/media.
     Se crea bajo demanda. En producción se recomienda /var/lib/turnobot/media.
     """
-    configured = (os.getenv("TURNOBOT_MEDIA_DIR") or "").strip()
-    if configured:
-        base = Path(configured).expanduser()
-    else:
-        base = Path.home() / ".turnobot" / "media"
+    base = resolve_media_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -177,6 +175,12 @@ def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str 
 
 
 def save_business_image(business_id: int, file_storage, field_name: str) -> str | None:
+    """Guarda la imagen bajo el lock compartido de escritores de media."""
+    with shared_media_write_lock():
+        return _save_business_image_locked(business_id, file_storage, field_name)
+
+
+def _save_business_image_locked(business_id: int, file_storage, field_name: str) -> str | None:
     """Guarda una imagen válida en el directorio del negocio.
 
     Devuelve la ruta pública relativa (/media/business_<id>/<uuid>.<ext>)
@@ -229,6 +233,12 @@ def save_business_image(business_id: int, file_storage, field_name: str) -> str 
 
 
 def delete_business_image(business_id: int, media_url: str) -> bool:
+    """Elimina una imagen bajo el lock compartido de escritores de media."""
+    with shared_media_write_lock():
+        return _delete_business_image_locked(business_id, media_url)
+
+
+def _delete_business_image_locked(business_id: int, media_url: str) -> bool:
     """Elimina solo un archivo generado dentro del directorio del negocio."""
     match = re.fullmatch(
         rf"/media/business_{int(business_id)}/"
