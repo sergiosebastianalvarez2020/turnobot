@@ -238,7 +238,12 @@ def _lock_file(
                 raise _timeout_error(lock_path, timeout_seconds)
             overlapped = _WindowsOverlapped()
             if lock_file_ex(
-                msvcrt.get_osfhandle(handle.fileno()), flags, 0, 1, 0, ctypes.byref(overlapped)
+                getattr(msvcrt, "get_osfhandle")(handle.fileno()),
+                flags,
+                0,
+                1,
+                0,
+                ctypes.byref(overlapped),
             ):
                 with _windows_lock_regions_guard:
                     _windows_lock_regions[handle.fileno()] = overlapped
@@ -293,7 +298,9 @@ def _unlock_file(handle: BinaryIO) -> None:
                     ctypes.POINTER(_WindowsOverlapped),
                 ]
                 unlock_file_ex.restype = ctypes.c_int
-                if not unlock_file_ex(msvcrt.get_osfhandle(fd), 0, 1, 0, ctypes.byref(overlapped)):
+                if not unlock_file_ex(
+                    getattr(msvcrt, "get_osfhandle")(fd), 0, 1, 0, ctypes.byref(overlapped)
+                ):
                     error = getattr(ctypes, "get_last_error")()
                     raise OSError(
                         error, f"UnlockFileEx failed: {getattr(ctypes, 'FormatError')(error)}"
