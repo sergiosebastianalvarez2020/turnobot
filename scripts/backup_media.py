@@ -34,6 +34,7 @@ import tarfile
 import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -68,7 +69,7 @@ MAX_ATTEMPTS = 3
 BACKOFF_BASE_SECONDS = 1.0
 UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-FILENAME_RE = re.compile(r"^[A-Za-z0-9_\-]+\.(?:png|jpe?g|webp|ico|gif)$", re.IGNORECASE)
+FILENAME_RE = re.compile(r"^[A-Z0-9_-]+\.(?:png|jpe?g|webp|ico|gif)$", re.IGNORECASE)
 BUSINESS_DIR_RE = re.compile(r"^business_\d+$")
 TEMP_UPLOAD_NAME_RE = re.compile(r"^\.[0-9a-f]{32}\.tmp$")
 
@@ -211,23 +212,7 @@ def _open_validated_media_file(
         raise
 
 
-def collect_media_files(media_dir: Path) -> list[tuple[Path, str, int, str]]:
-    """Recopila todos los archivos regulares seguros bajo media_dir.
-
-    Devuelve lista de (ruta_absoluta, ruta_relativa, tamaño, sha256).
-    Rechaza symlinks, archivos especiales, nombres inseguros y rutas que
-    escapen de business_<id>/.
-    """
-    try:
-        root_stat = media_dir.lstat()
-    except FileNotFoundError:
-        return []
-    if _is_link_or_reparse_point(root_stat) or not stat_module.S_ISDIR(root_stat.st_mode):
-        raise ValueError(f"El directorio raíz de media no es un directorio regular: {media_dir}")
-    media_root = media_dir.resolve(strict=True)
-    collected: list[tuple[Path, str, int, str]] = []
-    total_size = 0
-
+def _iter_business_directories(media_root: Path) -> Iterator[Path]:
     try:
         business_entries = sorted(os.scandir(media_root), key=lambda entry: entry.name)
     except OSError as exc:
@@ -247,58 +232,123 @@ def collect_media_files(media_dir: Path) -> list[tuple[Path, str, int, str]]:
             raise ValueError(f"Entrada inesperada en el directorio de media: {business_path}")
         if not BUSINESS_DIR_RE.fullmatch(business_entry.name):
             raise ValueError(f"Directorio de negocio inesperado en media: {business_path}")
+        yield business_path
 
-        try:
-            media_entries = sorted(os.scandir(business_path), key=lambda entry: entry.name)
-        except OSError as exc:
-            raise ValueError(
-                f"No se pudo inspeccionar el directorio de media: {business_path}"
-            ) from exc
 
-        for entry in media_entries:
-            path = business_path / entry.name
-            rel_str = path.relative_to(media_root).as_posix()
-            try:
-                entry_stat = entry.stat(follow_symlinks=False)
-            except OSError as exc:
-                raise ValueError(f"No se pudo inspeccionar el archivo de media: {rel_str}") from exc
-            if _is_link_or_reparse_point(entry_stat):
-                raise ValueError(f"No se permiten symlinks ni reparse points en media: {path}")
-            try:
-                before = path.lstat()
-            except OSError as exc:
-                raise ValueError(f"No se pudo inspeccionar el archivo de media: {rel_str}") from exc
-            _validate_regular_media_stat(path, before)
+def _inspect_media_entry(
+    entry: os.DirEntry[str], business_path: Path, media_root: Path
+) -> tuple[Path, str, os.stat_result] | None:
+    path = business_path / entry.name
+    rel_str = path.relative_to(media_root).as_posix()
+    try:
+        entry_stat = entry.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError(f"No se pudo inspeccionar el archivo de media: {rel_str}") from exc
+    if _is_link_or_reparse_point(entry_stat):
+        raise ValueError(f"No se permiten symlinks ni reparse points en media: {path}")
+    try:
+        before = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"No se pudo inspeccionar el archivo de media: {rel_str}") from exc
+    _validate_regular_media_stat(path, before)
 
-            if TEMP_UPLOAD_NAME_RE.fullmatch(entry.name):
-                continue
-            if not FILENAME_RE.fullmatch(entry.name) or not is_safe_member_name(rel_str):
-                raise ValueError(
-                    f"Entrada de media inesperada o con extensión no permitida: {rel_str}"
-                )
-            if before.st_size <= 0 or before.st_size > MAX_FILE_BYTES:
-                raise ValueError(f"Tamaño no permitido para el archivo de media: {rel_str}")
-            if len(collected) >= MAX_FILE_COUNT:
-                raise ValueError("El directorio de media excede la cantidad máxima de archivos")
-            if total_size + before.st_size > MAX_TOTAL_BYTES:
-                raise ValueError("El directorio de media excede el tamaño total máximo")
+    if TEMP_UPLOAD_NAME_RE.fullmatch(entry.name):
+        return None
+    if not FILENAME_RE.fullmatch(entry.name) or not is_safe_member_name(rel_str):
+        raise ValueError(f"Entrada de media inesperada o con extensión no permitida: {rel_str}")
+    return path, rel_str, before
 
-            digest = hashlib.sha256()
-            try:
-                with _open_validated_media_file(path, media_root, before) as handle:
-                    for chunk in iter(lambda: handle.read(CHUNK_SIZE), b""):
-                        digest.update(chunk)
-                    after_handle = os.fstat(handle.fileno())
-                after_path = path.lstat()
-            except OSError as exc:
-                raise ValueError(f"No se pudo leer el archivo de media: {rel_str}") from exc
-            _validate_regular_media_stat(path, after_path)
-            if not _same_file_snapshot(before, after_handle) or not _same_file_snapshot(
-                before, after_path
-            ):
-                raise ValueError(f"El archivo cambió durante el backup: {rel_str}")
-            collected.append((path, rel_str, before.st_size, digest.hexdigest()))
-            total_size += before.st_size
+
+def _hash_validated_media_file(
+    path: Path, rel_str: str, media_root: Path, before: os.stat_result
+) -> str:
+    digest = hashlib.sha256()
+    try:
+        with _open_validated_media_file(path, media_root, before) as handle:
+            for chunk in iter(lambda: handle.read(CHUNK_SIZE), b""):
+                digest.update(chunk)
+            after_handle = os.fstat(handle.fileno())
+        after_path = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"No se pudo leer el archivo de media: {rel_str}") from exc
+    _validate_regular_media_stat(path, after_path)
+    if not _same_file_snapshot(before, after_handle) or not _same_file_snapshot(before, after_path):
+        raise ValueError(f"El archivo cambió durante el backup: {rel_str}")
+    return digest.hexdigest()
+
+
+def _collect_media_entry(
+    entry: os.DirEntry[str],
+    business_path: Path,
+    media_root: Path,
+    collected_count: int,
+    total_size: int,
+) -> tuple[Path, str, int, str] | None:
+    inspected = _inspect_media_entry(entry, business_path, media_root)
+    if inspected is None:
+        return None
+    path, rel_str, before = inspected
+
+    if before.st_size <= 0 or before.st_size > MAX_FILE_BYTES:
+        raise ValueError(f"Tamaño no permitido para el archivo de media: {rel_str}")
+    if collected_count >= MAX_FILE_COUNT:
+        raise ValueError("El directorio de media excede la cantidad máxima de archivos")
+    if total_size + before.st_size > MAX_TOTAL_BYTES:
+        raise ValueError("El directorio de media excede el tamaño total máximo")
+
+    file_sha = _hash_validated_media_file(path, rel_str, media_root, before)
+    return path, rel_str, before.st_size, file_sha
+
+
+def _collect_business_media(
+    business_path: Path, media_root: Path, collected_count: int, total_size: int
+) -> tuple[list[tuple[Path, str, int, str]], int]:
+    try:
+        media_entries = sorted(os.scandir(business_path), key=lambda entry: entry.name)
+    except OSError as exc:
+        raise ValueError(
+            f"No se pudo inspeccionar el directorio de media: {business_path}"
+        ) from exc
+
+    collected: list[tuple[Path, str, int, str]] = []
+    business_size = 0
+    for entry in media_entries:
+        media_file = _collect_media_entry(
+            entry,
+            business_path,
+            media_root,
+            collected_count + len(collected),
+            total_size + business_size,
+        )
+        if media_file is not None:
+            collected.append(media_file)
+            business_size += media_file[2]
+    return collected, business_size
+
+
+def collect_media_files(media_dir: Path) -> list[tuple[Path, str, int, str]]:
+    """Recopila todos los archivos regulares seguros bajo media_dir.
+
+    Devuelve lista de (ruta_absoluta, ruta_relativa, tamaño, sha256).
+    Rechaza symlinks, archivos especiales, nombres inseguros y rutas que
+    escapen de business_<id>/.
+    """
+    try:
+        root_stat = media_dir.lstat()
+    except FileNotFoundError:
+        return []
+    if _is_link_or_reparse_point(root_stat) or not stat_module.S_ISDIR(root_stat.st_mode):
+        raise ValueError(f"El directorio raíz de media no es un directorio regular: {media_dir}")
+    media_root = media_dir.resolve(strict=True)
+    collected: list[tuple[Path, str, int, str]] = []
+    total_size = 0
+
+    for business_path in _iter_business_directories(media_root):
+        business_files, business_size = _collect_business_media(
+            business_path, media_root, len(collected), total_size
+        )
+        collected.extend(business_files)
+        total_size += business_size
 
     return collected
 
@@ -326,6 +376,76 @@ def build_manifest(files: list[tuple[Path, str, int, str]]) -> dict[str, Any]:
     }
 
 
+def _validate_tarball_files(files: list[tuple[Path, str, int, str]]) -> None:
+    if len(files) > MAX_FILE_COUNT:
+        raise ValueError("El backup excede la cantidad máxima de archivos")
+    if any(size <= 0 or size > MAX_FILE_BYTES for _, _, size, _ in files):
+        raise ValueError("El backup contiene un archivo con tamaño no permitido")
+    if sum(size for _, _, size, _ in files) > MAX_TOTAL_BYTES:
+        raise ValueError("El backup excede el tamaño total máximo")
+
+
+def _add_manifest_to_tar(tar: tarfile.TarFile, manifest: dict[str, Any]) -> None:
+    manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False).encode(
+        "utf-8"
+    )
+    if len(manifest_bytes) > MAX_FILE_BYTES:
+        raise ValueError("El manifiesto excede el tamaño máximo permitido")
+    manifest_info = tarfile.TarInfo(name=MANIFEST_NAME)
+    manifest_info.size = len(manifest_bytes)
+    manifest_info.mtime = dt.datetime.now(dt.UTC).timestamp()
+    tar.addfile(manifest_info, io.BytesIO(manifest_bytes))
+
+
+def _read_validated_tarball_file(
+    media_root: Path, path: Path, rel_str: str, expected_size: int, expected_sha: str
+) -> bytes:
+    if not is_safe_member_name(rel_str):
+        raise ValueError(f"Ruta de media insegura: {rel_str}")
+    try:
+        before = path.lstat()
+        _validate_regular_media_stat(path, before)
+        with _open_validated_media_file(path, media_root, before) as handle:
+            content = handle.read(MAX_FILE_BYTES + 1)
+            after_handle = os.fstat(handle.fileno())
+        after_path = path.lstat()
+        relative = path.relative_to(media_root).as_posix()
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"No se pudo leer el archivo de media: {rel_str}") from exc
+
+    actual_sha = hashlib.sha256(content).hexdigest()
+    if (
+        relative != rel_str
+        or len(content) > MAX_FILE_BYTES
+        or len(content) <= 0
+        or len(content) != expected_size
+        or actual_sha != expected_sha
+        or not _same_file_snapshot(before, after_handle)
+        or not _same_file_snapshot(before, after_path)
+    ):
+        raise ValueError(f"El archivo cambió durante el backup: {rel_str}")
+    return content
+
+
+def _add_media_file_to_tar(
+    tar: tarfile.TarFile, media_root: Path, media_file: tuple[Path, str, int, str], total_size: int
+) -> int:
+    abs_path, rel_str, expected_size, expected_sha = media_file
+    content = _read_validated_tarball_file(
+        media_root, abs_path, rel_str, expected_size, expected_sha
+    )
+    next_total_size = total_size + len(content)
+    if next_total_size > MAX_TOTAL_BYTES:
+        raise ValueError("El backup excede los límites de archivos o tamaño")
+
+    info = tarfile.TarInfo(name=rel_str)
+    info.size = len(content)
+    info.mode = 0o644
+    info.mtime = dt.datetime.now(dt.UTC).timestamp()
+    tar.addfile(info, io.BytesIO(content))
+    return next_total_size
+
+
 def create_tarball(
     media_dir: Path,
     files: list[tuple[Path, str, int, str]],
@@ -342,62 +462,14 @@ def create_tarball(
     tarball_path = staging_dir / tarball_name
     tmp_path = staging_dir / f".{tarball_name}.{uuid.uuid4().hex}.tmp"
     media_root = media_dir.resolve()
-
-    if len(files) > MAX_FILE_COUNT:
-        raise ValueError("El backup excede la cantidad máxima de archivos")
-    if any(size <= 0 or size > MAX_FILE_BYTES for _, _, size, _ in files):
-        raise ValueError("El backup contiene un archivo con tamaño no permitido")
-    if sum(size for _, _, size, _ in files) > MAX_TOTAL_BYTES:
-        raise ValueError("El backup excede el tamaño total máximo")
+    _validate_tarball_files(files)
 
     try:
         with tarfile.open(tmp_path, "w:gz") as tar:
-            manifest_bytes = json.dumps(
-                manifest, indent=2, sort_keys=True, ensure_ascii=False
-            ).encode("utf-8")
-            if len(manifest_bytes) > MAX_FILE_BYTES:
-                raise ValueError("El manifiesto excede el tamaño máximo permitido")
-            manifest_info = tarfile.TarInfo(name=MANIFEST_NAME)
-            manifest_info.size = len(manifest_bytes)
-            manifest_info.mtime = dt.datetime.now(dt.UTC).timestamp()
-            tar.addfile(manifest_info, io.BytesIO(manifest_bytes))
-
+            _add_manifest_to_tar(tar, manifest)
             total_size = 0
-            for abs_path, rel_str, expected_size, expected_sha in files:
-                if not is_safe_member_name(rel_str):
-                    raise ValueError(f"Ruta de media insegura: {rel_str}")
-                try:
-                    before = abs_path.lstat()
-                    _validate_regular_media_stat(abs_path, before)
-                    with _open_validated_media_file(abs_path, media_root, before) as handle:
-                        content = handle.read(MAX_FILE_BYTES + 1)
-                        after_handle = os.fstat(handle.fileno())
-                    after_path = abs_path.lstat()
-                    relative = abs_path.relative_to(media_root).as_posix()
-                except (OSError, ValueError) as exc:
-                    raise ValueError(f"No se pudo leer el archivo de media: {rel_str}") from exc
-
-                actual_sha = hashlib.sha256(content).hexdigest()
-                if (
-                    relative != rel_str
-                    or len(content) > MAX_FILE_BYTES
-                    or len(content) <= 0
-                    or len(content) != expected_size
-                    or actual_sha != expected_sha
-                    or not _same_file_snapshot(before, after_handle)
-                    or not _same_file_snapshot(before, after_path)
-                ):
-                    raise ValueError(f"El archivo cambió durante el backup: {rel_str}")
-
-                total_size += len(content)
-                if total_size > MAX_TOTAL_BYTES:
-                    raise ValueError("El backup excede los límites de archivos o tamaño")
-
-                info = tarfile.TarInfo(name=rel_str)
-                info.size = len(content)
-                info.mode = 0o644
-                info.mtime = dt.datetime.now(dt.UTC).timestamp()
-                tar.addfile(info, io.BytesIO(content))
+            for media_file in files:
+                total_size = _add_media_file_to_tar(tar, media_root, media_file, total_size)
 
         tmp_path.chmod(0o600)
         os.replace(tmp_path, tarball_path)
@@ -781,9 +853,12 @@ def _complete_backup_upload(
         exit_code = EXIT_CONFIG
 
     result["exit_code"] = exit_code
-    result["status"] = (
-        "OK" if exit_code == EXIT_OK else "UNVERIFIED" if exit_code == EXIT_UNVERIFIED else "FAILED"
-    )
+    if exit_code == EXIT_OK:
+        result["status"] = "OK"
+    elif exit_code == EXIT_UNVERIFIED:
+        result["status"] = "UNVERIFIED"
+    else:
+        result["status"] = "FAILED"
     return result
 
 
