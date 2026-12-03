@@ -11,6 +11,9 @@ TimeoutStartSec=4h
 WorkingDirectory=/home/ubuntu/turnobot
 EnvironmentFile=/etc/turnobot.env
 Environment=PYTHONPATH=/home/ubuntu/turnobot
-ExecStart=/home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_recovery_set.py
+# La ruta de estado debe coincidir con turnobot-backup-s3.service, los procesos
+# de recuperación S3 y la retención PostgreSQL para compartir los marcadores
+# .uploaded. No cambiar sin actualizar esos componentes.
+ExecStart=/home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_recovery_set.py --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads
 NoNewPrivileges=true
 PrivateTmp=true

@@ -31,7 +31,9 @@ from PIL import Image
 
 import scripts.backup_media as backup_media_script
 import scripts.backup_postgresql as backup_postgresql_script
+import scripts.backup_retention as backup_retention_script
 import scripts.restore_media_backup as restore_media_script
+import scripts.upload_s3_backup as upload_s3_backup_script
 from application.media import get_media_dir as app_get_media_dir
 from application.media_lock import (
     MediaLockError,
@@ -2145,3 +2147,29 @@ def test_restore_rejects_parent_directory_as_destination(tmp_path: Path) -> None
 
     assert result["status"] == "FAILED"
     assert any("directorio de media nombrado" in error for error in result["errors"])
+
+
+SHARED_STATE_DIR = "/home/ubuntu/turnobot/state/s3_backup_uploads"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_coordinated_backup_shares_postgres_state_dir() -> None:
+    """La unidad coordinada debe usar el estado compartido de PostgreSQL y retención."""
+    recovery_unit = (
+        REPO_ROOT / "deploy/systemd-aws-proposal/turnobot-backup-recovery-set.service"
+    ).read_text(encoding="utf-8")
+    s3_unit = (REPO_ROOT / "deploy/systemd-aws-proposal/turnobot-backup-s3.service").read_text(
+        encoding="utf-8"
+    )
+
+    exec_start = next(line for line in recovery_unit.splitlines() if line.startswith("ExecStart="))
+    assert f"--state-dir {SHARED_STATE_DIR}" in exec_start
+    assert f"state={SHARED_STATE_DIR}" in s3_unit
+    assert upload_s3_backup_script.DEFAULT_STATE_DIR == Path(SHARED_STATE_DIR)
+    assert backup_retention_script.DEFAULT_STATE_DIR == Path(SHARED_STATE_DIR)
+
+
+def test_recovery_set_cli_accepts_state_dir(capsys: pytest.CaptureFixture[str]) -> None:
+    """El CLI del recovery set debe documentar y aceptar --state-dir."""
+    assert recovery_set_script.main(["--help"]) == recovery_set_script.EXIT_OK
+    assert "--state-dir" in capsys.readouterr().out

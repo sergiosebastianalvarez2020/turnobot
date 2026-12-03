@@ -118,6 +118,13 @@ genera y verifica un tarball con manifiesto y sidecar, `file_count=0` y
 `total_size=0`. El comando independiente `backup_media.py` conserva su resultado
 `EMPTY` y no crea un tarball cuando no hay archivos.
 
+El backup coordinado debe usar el mismo directorio de estado que los backups
+PostgreSQL y la retención: `/home/ubuntu/turnobot/state/s3_backup_uploads`. La
+unidad `turnobot-backup-recovery-set.service` pasa esa ruta explícitamente con
+`--state-dir`, aunque `TURNOBOT_MEDIA_DIR` apunte a otra ubicación, para que los
+marcadores `.uploaded` de PostgreSQL y los recovery sets sean los mismos y no se
+dupliquen en directorios distintos.
+
 El manifiesto local `backups_pg/recovery_sets/recovery-set-*.json` vincula
 nombres, SHA-256 y claves remotas de ambos artefactos. El publicador sube primero
 los dos archivos, luego sus sidecars; descarga y valida sus hashes antes de
