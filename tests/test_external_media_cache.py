@@ -47,6 +47,7 @@ def test_external_cache_is_sibling_and_deterministic(
 
     assert first == media.external_image_cache_path("https://cdn.example/logo.png")
     assert first.parent == root.parent / "external-cache"
+    assert first.parent != root
     assert root not in first.parents
     if os.name != "nt":
         assert first.parent.stat().st_mode & 0o777 == 0o700
@@ -64,6 +65,38 @@ def test_external_cache_uses_development_media_fallback(
     assert cache_path.parent != tmp_path / ".turnobot" / "media" / "external"
 
 
+def test_external_cache_rejects_media_root_named_external_cache_without_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "persistent" / "external-cache"
+    root.mkdir(parents=True)
+    business_dir = root / "business_1"
+    business_dir.mkdir()
+    sentinel = business_dir / "existing-media.png"
+    sentinel.write_bytes(b"existing business media")
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(root))
+
+    with pytest.raises(OSError, match="debe estar fuera de TURNOBOT_MEDIA_DIR"):
+        media.external_image_cache_path("https://cdn.example/logo.png")
+
+    assert set(root.rglob("*")) == {business_dir, sentinel}
+
+
+def test_external_cache_rejects_symlink_resolving_inside_media_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _media_root(tmp_path, monkeypatch)
+    root.mkdir(parents=True)
+    internal_cache = root / "internal-cache"
+    internal_cache.mkdir()
+    _create_symlink_or_skip(internal_cache, root.parent / "external-cache", is_directory=True)
+
+    with pytest.raises(OSError, match="debe estar fuera de TURNOBOT_MEDIA_DIR"):
+        media.external_image_cache_path("https://cdn.example/logo.png")
+
+    assert list(internal_cache.iterdir()) == []
+
+
 def test_external_cache_atomic_write_and_no_orphan_temporaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -74,6 +107,9 @@ def test_external_cache_atomic_write_and_no_orphan_temporaries(
     assert target.read_bytes() == b"complete image bytes"
     assert media.read_external_image_cache(url) == b"complete image bytes"
     assert list(target.parent.glob(f".{target.name}.*.tmp")) == []
+    if os.name != "nt":
+        assert target.parent.stat().st_mode & 0o777 == 0o700
+        assert target.stat().st_mode & 0o777 == 0o600
 
 
 def test_failed_cache_publication_preserves_previous_file(
@@ -262,7 +298,18 @@ def test_new_external_cache_never_enters_business_backup(
     business = root / "business_3"
     business.mkdir(parents=True)
     make_png(business / f"cover_{'b' * 32}.png")
-    media.write_external_image_cache("https://cdn.example/logo.png", b"cache")
+    external_image = tmp_path / "external-image.png"
+    make_png(external_image)
+    cache_path = media.write_external_image_cache(
+        "https://cdn.example/logo.png", external_image.read_bytes()
+    )
+
+    assert cache_path.parent != root
+    assert root not in cache_path.parents
+    assert (
+        media.read_external_image_cache("https://cdn.example/logo.png")
+        == external_image.read_bytes()
+    )
 
     files = collect_media_files(root)
 

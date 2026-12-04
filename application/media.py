@@ -589,6 +589,9 @@ def external_image_cache_path(url: str) -> Path:
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
     media_root = resolve_media_dir()
     cache_dir = media_root.parent / "external-cache"
+    resolved_cache_dir = cache_dir.resolve(strict=False)
+    if resolved_cache_dir == media_root or media_root in resolved_cache_dir.parents:
+        raise OSError("El directorio de caché externa debe estar fuera de TURNOBOT_MEDIA_DIR.")
     cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     directory_stat = cache_dir.lstat()
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
