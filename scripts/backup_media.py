@@ -230,6 +230,9 @@ def _iter_business_directories(media_root: Path) -> Iterator[Path]:
             raise ValueError(f"No se permiten symlinks ni reparse points en media: {business_path}")
         if not stat_module.S_ISDIR(business_stat.st_mode):
             raise ValueError(f"Entrada inesperada en el directorio de media: {business_path}")
+        if business_entry.name == "external":
+            # Omitir solo el nombre legacy exacto después de validar el directorio.
+            continue
         if not BUSINESS_DIR_RE.fullmatch(business_entry.name):
             raise ValueError(f"Directorio de negocio inesperado en media: {business_path}")
         yield business_path
@@ -327,10 +330,11 @@ def _collect_business_media(
 
 
 def collect_media_files(media_dir: Path) -> list[tuple[Path, str, int, str]]:
-    """Recopila todos los archivos regulares seguros bajo media_dir.
+    """Recopila archivos regulares seguros de negocios bajo media_dir.
 
     Devuelve lista de (ruta_absoluta, ruta_relativa, tamaño, sha256).
-    Rechaza symlinks, archivos especiales, nombres inseguros y rutas que
+    Solo omite el directorio legacy external si es un directorio normal;
+    rechaza symlinks, archivos especiales, nombres inseguros y rutas que
     escapen de business_<id>/.
     """
     try:

@@ -12,6 +12,9 @@ import logging
 import os
 import re
 import socket
+import stat
+import tempfile
+import threading
 import uuid
 import warnings
 from io import BytesIO
@@ -80,6 +83,8 @@ UPLOAD_LIMITS = {
 _EXTERNAL_PROXY_MAX_BYTES = 512 * 1024
 _EXTERNAL_PROXY_TIMEOUT = 8
 _EXTERNAL_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9\-\.]*[A-Za-z0-9])?$")
+# Bounded, process-local locks serialize only same-key publication (not downloads).
+_EXTERNAL_CACHE_PUBLISH_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 def get_media_dir() -> Path:
@@ -578,13 +583,124 @@ def fetch_external_image(url: str) -> tuple[bytes | None, str | None]:
 
 
 def external_image_cache_path(url: str) -> Path:
-    """Ruta local estable (por hash) para cachear una URL externa."""
+    """Ruta estable en una caché regenerable, hermana del árbol de media."""
     import hashlib
 
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
-    cache_dir = get_media_dir() / "external"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    media_root = resolve_media_dir()
+    cache_dir = media_root.parent / "external-cache"
+    resolved_cache_dir = cache_dir.resolve(strict=False)
+    if resolved_cache_dir == media_root or media_root in resolved_cache_dir.parents:
+        raise OSError("El directorio de caché externa debe estar fuera de TURNOBOT_MEDIA_DIR.")
+    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory_stat = cache_dir.lstat()
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if (
+        not stat.S_ISDIR(directory_stat.st_mode)
+        or stat.S_ISLNK(directory_stat.st_mode)
+        or bool(getattr(directory_stat, "st_file_attributes", 0) & reparse_flag)
+    ):
+        raise OSError("El directorio de caché externa no es seguro.")
+    if os.name != "nt" and directory_stat.st_mode & 0o077:
+        raise OSError("El directorio de caché externa debe tener permisos privados.")
     return cache_dir / f"{digest}.img"
+
+
+def write_external_image_cache(url: str, data: bytes) -> Path:
+    """Publica bytes completos con temporal exclusivo y replace atómico.
+
+    La caché está fuera de TURNOBOT_MEDIA_DIR: no adquiere el lock del backup
+    de negocios. Temporales únicos y os.replace mantienen publicaciones completas;
+    un lock local acotado protege el rename concurrente en Windows.
+    """
+    if not data or len(data) > _EXTERNAL_PROXY_MAX_BYTES:
+        raise ValueError("El tamaño de la caché externa no es válido.")
+    target = external_image_cache_path(url)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    temporary = Path(temporary_name)
+    descriptor_owned = True
+    try:
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o600)
+        handle = os.fdopen(descriptor, "wb")
+        descriptor_owned = False
+        try:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            handle.close()
+        publish_lock = _EXTERNAL_CACHE_PUBLISH_LOCKS[hash(str(target)) % 64]
+        with publish_lock:
+            existing = read_external_image_cache(url)
+            if existing is not None:
+                temporary.unlink()
+                return target
+            os.replace(temporary, target)
+    except BaseException:
+        if descriptor_owned:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        temporary.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def read_external_image_cache(url: str) -> bytes | None:
+    """Lee solo archivos regulares, sin seguir symlinks ni aceptar hardlinks."""
+    target = external_image_cache_path(url)
+    try:
+        before = target.lstat()
+    except FileNotFoundError:
+        return None
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or stat.S_ISLNK(before.st_mode)
+        or bool(getattr(before, "st_file_attributes", 0) & reparse_flag)
+        or before.st_nlink != 1
+        or before.st_size <= 0
+        or before.st_size > _EXTERNAL_PROXY_MAX_BYTES
+    ):
+        raise OSError("El archivo de caché externa no es seguro.")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(target, flags)
+    descriptor_owned = True
+    try:
+        opened = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or opened.st_nlink != 1
+            or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+        ):
+            raise OSError("El archivo de caché externa cambió durante su lectura.")
+        handle = os.fdopen(descriptor, "rb")
+        descriptor_owned = False
+        try:
+            data = handle.read(_EXTERNAL_PROXY_MAX_BYTES + 1)
+            after = os.fstat(handle.fileno())
+            if (
+                not data
+                or len(data) > _EXTERNAL_PROXY_MAX_BYTES
+                or len(data) != opened.st_size
+                or after.st_size != opened.st_size
+                or after.st_mtime_ns != opened.st_mtime_ns
+            ):
+                raise OSError("El tamaño de la caché externa no es válido.")
+            return data
+        finally:
+            handle.close()
+    except BaseException:
+        if descriptor_owned:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise
 
 
 def content_type_for_path(path: Path) -> str:
