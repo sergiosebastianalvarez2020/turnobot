@@ -39,6 +39,33 @@ def _media_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def _force_descriptor_reuse(descriptor: int, sentinel_path: Path, payload: bytes) -> None:
+    """Hace que ``descriptor`` apunte al centinela, reutilizando el número real."""
+    sentinel_path.write_bytes(payload)
+    sentinel_descriptor = os.open(sentinel_path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    try:
+        if sentinel_descriptor != descriptor:
+            os.dup2(sentinel_descriptor, descriptor)
+    finally:
+        if sentinel_descriptor != descriptor:
+            os.close(sentinel_descriptor)
+
+
+def _assert_descriptor_has_bytes(descriptor: int, payload: bytes) -> None:
+    """Comprueba que el descriptor sigue abierto y apunta al centinela."""
+    current = os.fstat(descriptor)
+    assert current.st_size == len(payload)
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    assert os.read(descriptor, len(payload)) == payload
+
+
+def _close_descriptor_if_open(descriptor: int) -> None:
+    try:
+        os.close(descriptor)
+    except OSError:
+        pass
+
+
 def test_external_cache_is_sibling_and_deterministic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -340,7 +367,8 @@ def test_write_external_cache_flush_failure_cleans_up_and_propagates(
     _media_root(tmp_path, monkeypatch)
     url = "https://cdn.example/logo.png"
 
-    original_flush = media.os.fdopen
+    original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class FailingHandle:
         def __init__(self, real_handle):
@@ -360,15 +388,19 @@ def test_write_external_cache_flush_failure_cleans_up_and_propagates(
 
     def failing_fdopen(fd: int, mode: str):
         if "w" in mode:
-            real = original_flush(fd, mode)
+            captured.append(fd)
+            real = original_fdopen(fd, mode)
             return FailingHandle(real)
-        return original_flush(fd, mode)
+        return original_fdopen(fd, mode)
 
     monkeypatch.setattr(media.os, "fdopen", failing_fdopen)
 
     with pytest.raises(OSError, match="simulated flush failure"):
         media.write_external_image_cache(url, b"test data")
 
+    assert captured
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
     cache_dir = tmp_path / "persistent" / "external-cache"
     assert list(cache_dir.glob("*.tmp")) == []
 
@@ -381,19 +413,31 @@ def test_write_external_cache_fsync_failure_cleans_up_and_propagates(
     url = "https://cdn.example/logo.png"
 
     original_fsync = media.os.fsync
+    original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     def failing_fsync(fd: int) -> None:
         raise OSError("simulated fsync failure")
 
+    def tracking_fdopen(fd: int, mode: str):
+        if "w" in mode:
+            captured.append(fd)
+        return original_fdopen(fd, mode)
+
     monkeypatch.setattr(media.os, "fsync", failing_fsync)
+    monkeypatch.setattr(media.os, "fdopen", tracking_fdopen)
 
     with pytest.raises(OSError, match="simulated fsync failure"):
         media.write_external_image_cache(url, b"test data")
 
+    assert captured
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
     cache_dir = tmp_path / "persistent" / "external-cache"
     assert list(cache_dir.glob("*.tmp")) == []
 
     monkeypatch.setattr(media.os, "fsync", original_fsync)
+    monkeypatch.setattr(media.os, "fdopen", original_fdopen)
 
 
 def test_write_external_cache_descriptor_not_double_closed_on_flush_failure(
@@ -413,6 +457,7 @@ def test_write_external_cache_descriptor_not_double_closed_on_flush_failure(
     monkeypatch.setattr(media.os, "close", tracking_close)
 
     original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class FailingHandle:
         def __init__(self, real_handle):
@@ -432,6 +477,7 @@ def test_write_external_cache_descriptor_not_double_closed_on_flush_failure(
 
     def failing_fdopen(fd: int, mode: str):
         if "w" in mode:
+            captured.append(fd)
             real = original_fdopen(fd, mode)
             return FailingHandle(real)
         return original_fdopen(fd, mode)
@@ -441,7 +487,12 @@ def test_write_external_cache_descriptor_not_double_closed_on_flush_failure(
     with pytest.raises(OSError, match="simulated flush failure"):
         media.write_external_image_cache(url, b"test data")
 
-    assert close_calls.count(3) <= 1, "Descriptor cerrado más de una vez"
+    assert captured
+    assert captured[0] not in close_calls, (
+        "El descriptor ya transferido no debe cerrarse manualmente"
+    )
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
 
 def test_read_external_cache_fstat_failure_before_fdopen_closes_descriptor(
@@ -453,8 +504,10 @@ def test_read_external_cache_fstat_failure_before_fdopen_closes_descriptor(
     media.write_external_image_cache(url, b"valid cache")
 
     original_fstat = media.os.fstat
+    captured: list[int] = []
 
     def failing_fstat(fd: int):
+        captured.append(fd)
         raise OSError("simulated fstat failure")
 
     monkeypatch.setattr(media.os, "fstat", failing_fstat)
@@ -462,7 +515,10 @@ def test_read_external_cache_fstat_failure_before_fdopen_closes_descriptor(
     with pytest.raises(OSError, match="simulated fstat failure"):
         media.read_external_image_cache(url)
 
+    assert captured
     monkeypatch.setattr(media.os, "fstat", original_fstat)
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
 
 def test_read_external_cache_fdopen_failure_closes_descriptor(
@@ -474,9 +530,11 @@ def test_read_external_cache_fdopen_failure_closes_descriptor(
     media.write_external_image_cache(url, b"valid cache")
 
     original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     def failing_fdopen(fd: int, mode: str):
         if "r" in mode:
+            captured.append(fd)
             raise OSError("simulated fdopen failure")
         return original_fdopen(fd, mode)
 
@@ -485,7 +543,10 @@ def test_read_external_cache_fdopen_failure_closes_descriptor(
     with pytest.raises(OSError, match="simulated fdopen failure"):
         media.read_external_image_cache(url)
 
+    assert captured
     monkeypatch.setattr(media.os, "fdopen", original_fdopen)
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
 
 def test_read_external_cache_read_failure_propagates_without_double_close(
@@ -506,6 +567,7 @@ def test_read_external_cache_read_failure_propagates_without_double_close(
     monkeypatch.setattr(media.os, "close", tracking_close)
 
     original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class FailingReadHandle:
         def __init__(self, real_handle):
@@ -522,6 +584,7 @@ def test_read_external_cache_read_failure_propagates_without_double_close(
 
     def failing_fdopen(fd: int, mode: str):
         if "r" in mode:
+            captured.append(fd)
             real = original_fdopen(fd, mode)
             return FailingReadHandle(real)
         return original_fdopen(fd, mode)
@@ -531,7 +594,12 @@ def test_read_external_cache_read_failure_propagates_without_double_close(
     with pytest.raises(OSError, match="simulated read failure"):
         media.read_external_image_cache(url)
 
-    assert close_calls.count(3) <= 1, "Descriptor cerrado más de una vez"
+    assert captured
+    assert captured[0] not in close_calls, (
+        "El descriptor ya transferido no debe cerrarse manualmente"
+    )
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
     monkeypatch.setattr(media.os, "fdopen", original_fdopen)
     monkeypatch.setattr(media.os, "close", original_close)
@@ -546,6 +614,8 @@ def test_read_external_cache_post_read_validation_failure_propagates(
     media.write_external_image_cache(url, b"valid cache")
 
     original_fstat = media.os.fstat
+    original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class ModifiedStatResult:
         def __init__(self, base: media.os.stat_result):
@@ -558,12 +628,22 @@ def test_read_external_cache_post_read_validation_failure_propagates(
     def modified_fstat(fd: int):
         return ModifiedStatResult(original_fstat(fd))
 
+    def tracking_fdopen(fd: int, mode: str):
+        if "r" in mode:
+            captured.append(fd)
+        return original_fdopen(fd, mode)
+
     monkeypatch.setattr(media.os, "fstat", modified_fstat)
+    monkeypatch.setattr(media.os, "fdopen", tracking_fdopen)
 
     with pytest.raises(OSError, match="tamaño de la caché externa no es válido"):
         media.read_external_image_cache(url)
 
+    assert captured
     monkeypatch.setattr(media.os, "fstat", original_fstat)
+    monkeypatch.setattr(media.os, "fdopen", original_fdopen)
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
 
 def test_read_external_cache_descriptor_not_double_closed_on_read_failure(
@@ -584,6 +664,7 @@ def test_read_external_cache_descriptor_not_double_closed_on_read_failure(
     monkeypatch.setattr(media.os, "close", tracking_close)
 
     original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class FailingReadHandle:
         def __init__(self, real_handle):
@@ -600,6 +681,7 @@ def test_read_external_cache_descriptor_not_double_closed_on_read_failure(
 
     def failing_fdopen(fd: int, mode: str):
         if "r" in mode:
+            captured.append(fd)
             real = original_fdopen(fd, mode)
             return FailingReadHandle(real)
         return original_fdopen(fd, mode)
@@ -609,31 +691,62 @@ def test_read_external_cache_descriptor_not_double_closed_on_read_failure(
     with pytest.raises(OSError, match="simulated read failure"):
         media.read_external_image_cache(url)
 
-    assert close_calls.count(3) <= 1, "Descriptor cerrado más de una vez"
+    assert captured
+    assert captured[0] not in close_calls, (
+        "El descriptor ya transferido no debe cerrarse manualmente"
+    )
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
 
     monkeypatch.setattr(media.os, "fdopen", original_fdopen)
     monkeypatch.setattr(media.os, "close", original_close)
 
 
-def test_descriptor_reuse_not_closed_accidentally_write(
+def test_write_external_cache_fdopen_failure_closes_descriptor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Simula reutilización de descriptor: el manejador original no cierra el nuevo."""
+    """Fallo en fdopen() antes de transferir propiedad cierra el descriptor manualmente."""
     _media_root(tmp_path, monkeypatch)
     url = "https://cdn.example/logo.png"
 
     original_fdopen = media.os.fdopen
-    original_close = media.os.close
+    captured: list[int] = []
 
-    close_calls: list[int] = []
+    def failing_fdopen(fd: int, mode: str):
+        if "w" in mode:
+            captured.append(fd)
+            raise OSError("simulated fdopen failure")
+        return original_fdopen(fd, mode)
 
-    def tracking_close(fd: int) -> None:
-        close_calls.append(fd)
-        original_close(fd)
+    monkeypatch.setattr(media.os, "fdopen", failing_fdopen)
+
+    with pytest.raises(OSError, match="simulated fdopen failure"):
+        media.write_external_image_cache(url, b"test data")
+
+    assert captured
+    monkeypatch.setattr(media.os, "fdopen", original_fdopen)
+    with pytest.raises(OSError):
+        os.fstat(captured[0])
+    cache_dir = tmp_path / "persistent" / "external-cache"
+    assert list(cache_dir.glob("*.tmp")) == []
+
+
+def test_descriptor_reuse_not_closed_accidentally_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Simula reutilización real de descriptor tras fallo de flush()."""
+    _media_root(tmp_path, monkeypatch)
+    url = "https://cdn.example/logo.png"
+    sentinel_path = tmp_path / "sentinel-write.bin"
+    sentinel_payload = b"sentinel write descriptor"
+
+    original_fdopen = media.os.fdopen
+    captured: list[int] = []
 
     class FailingHandle:
-        def __init__(self, real_handle):
+        def __init__(self, real_handle, descriptor: int):
             self._real = real_handle
+            self._descriptor = descriptor
 
         def write(self, data: bytes) -> int:
             return self._real.write(data)
@@ -646,48 +759,47 @@ def test_descriptor_reuse_not_closed_accidentally_write(
 
         def close(self) -> None:
             self._real.close()
+            _force_descriptor_reuse(self._descriptor, sentinel_path, sentinel_payload)
 
     def failing_fdopen(fd: int, mode: str):
         if "w" in mode:
+            captured.append(fd)
             real = original_fdopen(fd, mode)
-            return FailingHandle(real)
+            return FailingHandle(real, fd)
         return original_fdopen(fd, mode)
 
     monkeypatch.setattr(media.os, "fdopen", failing_fdopen)
-    monkeypatch.setattr(media.os, "close", tracking_close)
 
     with pytest.raises(OSError, match="simulated flush failure"):
         media.write_external_image_cache(url, b"test data")
 
-    # The descriptor should only be closed once (by the handle's close())
-    # Verify no double-close by checking we didn't call os.close on the same fd twice
-    from collections import Counter
-
-    counts = Counter(close_calls)
-    for fd, count in counts.items():
-        assert count <= 1, f"Descriptor {fd} cerrado {count} veces"
+    assert captured
+    descriptor = captured[0]
+    try:
+        _assert_descriptor_has_bytes(descriptor, sentinel_payload)
+    finally:
+        _close_descriptor_if_open(descriptor)
+    cache_dir = tmp_path / "persistent" / "external-cache"
+    assert list(cache_dir.glob("*.tmp")) == []
 
 
 def test_descriptor_reuse_not_closed_accidentally_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Simula reutilización de descriptor en lectura: el manejador original no cierra el nuevo."""
+    """Simula reutilización real de descriptor tras fallo de read()."""
     _media_root(tmp_path, monkeypatch)
     url = "https://cdn.example/logo.png"
     media.write_external_image_cache(url, b"valid cache")
+    sentinel_path = tmp_path / "sentinel-read.bin"
+    sentinel_payload = b"sentinel read descriptor"
 
     original_fdopen = media.os.fdopen
-    original_close = media.os.close
-
-    close_calls: list[int] = []
-
-    def tracking_close(fd: int) -> None:
-        close_calls.append(fd)
-        original_close(fd)
+    captured: list[int] = []
 
     class FailingReadHandle:
-        def __init__(self, real_handle):
+        def __init__(self, real_handle, descriptor: int):
             self._real = real_handle
+            self._descriptor = descriptor
 
         def read(self, size: int) -> bytes:
             raise OSError("simulated read failure")
@@ -697,21 +809,23 @@ def test_descriptor_reuse_not_closed_accidentally_read(
 
         def close(self) -> None:
             self._real.close()
+            _force_descriptor_reuse(self._descriptor, sentinel_path, sentinel_payload)
 
     def failing_fdopen(fd: int, mode: str):
         if "r" in mode:
+            captured.append(fd)
             real = original_fdopen(fd, mode)
-            return FailingReadHandle(real)
+            return FailingReadHandle(real, fd)
         return original_fdopen(fd, mode)
 
     monkeypatch.setattr(media.os, "fdopen", failing_fdopen)
-    monkeypatch.setattr(media.os, "close", tracking_close)
 
     with pytest.raises(OSError, match="simulated read failure"):
         media.read_external_image_cache(url)
 
-    from collections import Counter
-
-    counts = Counter(close_calls)
-    for fd, count in counts.items():
-        assert count <= 1, f"Descriptor {fd} cerrado {count} veces"
+    assert captured
+    descriptor = captured[0]
+    try:
+        _assert_descriptor_has_bytes(descriptor, sentinel_payload)
+    finally:
+        _close_descriptor_if_open(descriptor)
