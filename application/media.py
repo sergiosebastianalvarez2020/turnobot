@@ -620,13 +620,18 @@ def write_external_image_cache(url: str, data: bytes) -> Path:
         prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
     )
     temporary = Path(temporary_name)
+    descriptor_owned = True
     try:
         if os.name != "nt" and hasattr(os, "fchmod"):
             os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "wb") as handle:
+        handle = os.fdopen(descriptor, "wb")
+        descriptor_owned = False
+        try:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        finally:
+            handle.close()
         publish_lock = _EXTERNAL_CACHE_PUBLISH_LOCKS[hash(str(target)) % 64]
         with publish_lock:
             existing = read_external_image_cache(url)
@@ -635,10 +640,11 @@ def write_external_image_cache(url: str, data: bytes) -> Path:
                 return target
             os.replace(temporary, target)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        if descriptor_owned:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         temporary.unlink(missing_ok=True)
         raise
     return target
@@ -663,6 +669,7 @@ def read_external_image_cache(url: str) -> bytes | None:
         raise OSError("El archivo de caché externa no es seguro.")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(target, flags)
+    descriptor_owned = True
     try:
         opened = os.fstat(descriptor)
         if (
@@ -671,23 +678,28 @@ def read_external_image_cache(url: str) -> bytes | None:
             or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
         ):
             raise OSError("El archivo de caché externa cambió durante su lectura.")
-        with os.fdopen(descriptor, "rb") as handle:
+        handle = os.fdopen(descriptor, "rb")
+        descriptor_owned = False
+        try:
             data = handle.read(_EXTERNAL_PROXY_MAX_BYTES + 1)
             after = os.fstat(handle.fileno())
-        if (
-            not data
-            or len(data) > _EXTERNAL_PROXY_MAX_BYTES
-            or len(data) != opened.st_size
-            or after.st_size != opened.st_size
-            or after.st_mtime_ns != opened.st_mtime_ns
-        ):
-            raise OSError("El tamaño de la caché externa no es válido.")
-        return data
+            if (
+                not data
+                or len(data) > _EXTERNAL_PROXY_MAX_BYTES
+                or len(data) != opened.st_size
+                or after.st_size != opened.st_size
+                or after.st_mtime_ns != opened.st_mtime_ns
+            ):
+                raise OSError("El tamaño de la caché externa no es válido.")
+            return data
+        finally:
+            handle.close()
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        if descriptor_owned:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         raise
 
 
