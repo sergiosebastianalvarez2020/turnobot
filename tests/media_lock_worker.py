@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from application.media_lock import (
@@ -38,7 +39,8 @@ def hold_shared_lock_until_file(media_dir: str, started_path: str, release_path:
             tmp_path.write_text(content, encoding="utf-8")
             os.replace(tmp_path, started_path_obj)
         except BaseException:
-            tmp_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
             raise
         deadline = time.monotonic() + 90
         while not Path(release_path).exists() and time.monotonic() < deadline:
