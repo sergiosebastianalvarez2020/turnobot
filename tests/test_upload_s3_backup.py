@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import platform
 from contextlib import nullcontext
@@ -1237,3 +1238,224 @@ def test_main_rechecks_marker_under_lock(
     mock_client.upload_file.assert_not_called()
     mock_client.download_file.assert_not_called()
     assert "S3_RESULT ALREADY_OK" in capsys.readouterr().out
+
+
+def test_recover_mode_idempotent_never_reuploads_verified_remote(
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path, capsys: pytest.CaptureFixture[str]
+):
+    """Ejecutar --mode recover dos veces sobre un objeto remoto válido es idempotente."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    local_sha = sha256_file(sample_dump)
+    sidecar_path = Path(f"{sample_dump}.sha256")
+    dump_size = sample_dump.stat().st_size
+    remote_store: dict[str, bytes] = {}
+
+    def _upload_file(
+        Filename: str, Bucket: str, Key: str, ExtraArgs: dict | None = None, Config: Any = None
+    ):
+        remote_store[Key] = Path(Filename).read_bytes()
+
+    def _head_object(Bucket: str, Key: str):
+        if Key not in remote_store:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+        if Key.endswith(".sha256"):
+            return {"ContentLength": len(remote_store[Key])}
+        return {"ContentLength": len(remote_store[Key]), "Metadata": {"sha256": local_sha}}
+
+    def _download_file(Bucket: str, Key: str, Filename: str):
+        if Key not in remote_store:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "GetObject")
+        Path(Filename).write_bytes(remote_store[Key])
+
+    with (
+        patch("scripts.upload_s3_backup.s3_client") as mock_factory,
+        patch("scripts.upload_s3_backup.run_pg_restore_list"),
+    ):
+        mock_client = MagicMock()
+        mock_client.upload_file.side_effect = _upload_file
+        mock_client.head_object.side_effect = _head_object
+        mock_client.download_file.side_effect = _download_file
+        mock_factory.return_value = mock_client
+
+        rc1 = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+        assert rc1 == EXIT_OK
+        assert mock_client.upload_file.call_count == 2
+        assert sidecar_path.exists()
+        assert dump_size == len(remote_store[remote_key_for(sample_dump)])
+
+        mock_client.upload_file.reset_mock()
+        mock_client.download_file.reset_mock()
+
+        rc2 = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+        assert rc2 == EXIT_ALREADY_OK
+        mock_client.upload_file.assert_not_called()
+        mock_client.download_file.assert_not_called()
+        assert "S3_RESULT ALREADY_OK" in capsys.readouterr().out
+
+
+def test_recover_mode_missing_sidecar_repairs_and_new_mode_aborts(
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path, capsys: pytest.CaptureFixture[str]
+):
+    """Sidecar remoto ausente clasifica REPAIR_REQUIRED: --mode new aborta y --mode recover repara."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    local_sha = sha256_file(sample_dump)
+    dump_key = remote_key_for(sample_dump)
+    remote_store: dict[str, bytes] = {dump_key: sample_dump.read_bytes()}
+
+    def _upload_file(
+        Filename: str, Bucket: str, Key: str, ExtraArgs: dict | None = None, Config: Any = None
+    ):
+        remote_store[Key] = Path(Filename).read_bytes()
+
+    def _head_object(Bucket: str, Key: str):
+        if Key not in remote_store:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+        if Key.endswith(".sha256"):
+            return {"ContentLength": len(remote_store[Key])}
+        return {"ContentLength": len(remote_store[Key]), "Metadata": {"sha256": local_sha}}
+
+    def _download_file(Bucket: str, Key: str, Filename: str):
+        Path(Filename).write_bytes(remote_store[Key])
+
+    pointer_dir = tmp_path / "run"
+    pointer_dir.mkdir()
+    run_id = "11111111-2222-4333-8444-555555555555"
+    pointer_path = pointer_dir / f"backup.{run_id}.ptr"
+    pointer_path.write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "dump_path": str(sample_dump),
+                "checksum": local_sha,
+                "created_epoch": 1700000000,
+                "state": "ready",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with (
+        patch("scripts.upload_s3_backup.s3_client") as mock_factory,
+        patch("scripts.upload_s3_backup.run_pg_restore_list"),
+    ):
+        mock_client = MagicMock()
+        mock_client.get_bucket_versioning.return_value = {"Status": "Suspended"}
+        mock_client.upload_file.side_effect = _upload_file
+        mock_client.head_object.side_effect = _head_object
+        mock_client.download_file.side_effect = _download_file
+        mock_factory.return_value = mock_client
+
+        rc_new = s3_backup_main(
+            [
+                "--mode",
+                "new",
+                "--pointer",
+                str(pointer_path),
+                "--expect-run-id",
+                run_id,
+                "--state-dir",
+                str(state_dir),
+            ]
+        )
+        assert rc_new != EXIT_OK
+        assert "new_mode_requires_new_upload" in capsys.readouterr().err
+
+        rc_rec = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+        assert rc_rec == EXIT_OK
+        assert f"{dump_key}.sha256" in remote_store
+        assert (state_dir / f"{sample_dump.name}.uploaded").is_file()
+
+
+def test_recover_mode_partial_failure_then_retry_succeeds(
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path
+):
+    """Un fallo parcial en --mode recover no deja marcador; el reintento repara y completa."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    local_sha = sha256_file(sample_dump)
+    remote_store: dict[str, bytes] = {}
+    upload_calls = {"count": 0}
+
+    def _upload_file(
+        Filename: str, Bucket: str, Key: str, ExtraArgs: dict | None = None, Config: Any = None
+    ):
+        upload_calls["count"] += 1
+        if upload_calls["count"] == 2 and Key.endswith(".sha256"):
+            raise ClientError({"Error": {"Code": "500", "Message": "InternalError"}}, "PutObject")
+        remote_store[Key] = Path(Filename).read_bytes()
+
+    def _head_object(Bucket: str, Key: str):
+        if Key not in remote_store:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+        if Key.endswith(".sha256"):
+            return {"ContentLength": len(remote_store[Key])}
+        return {"ContentLength": len(remote_store[Key]), "Metadata": {"sha256": local_sha}}
+
+    def _download_file(Bucket: str, Key: str, Filename: str):
+        Path(Filename).write_bytes(remote_store[Key])
+
+    with (
+        patch("scripts.upload_s3_backup.s3_client") as mock_factory,
+        patch("scripts.upload_s3_backup.run_pg_restore_list"),
+    ):
+        mock_client = MagicMock()
+        mock_client.get_bucket_versioning.return_value = {"Status": "Suspended"}
+        mock_client.upload_file.side_effect = _upload_file
+        mock_client.head_object.side_effect = _head_object
+        mock_client.download_file.side_effect = _download_file
+        mock_factory.return_value = mock_client
+
+        rc1 = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+        assert rc1 != EXIT_OK
+        assert not (state_dir / f"{sample_dump.name}.uploaded").exists()
+
+        rc2 = s3_backup_main(
+            ["--mode", "recover", "--dump", str(sample_dump), "--state-dir", str(state_dir)]
+        )
+        assert rc2 == EXIT_OK
+        assert (state_dir / f"{sample_dump.name}.uploaded").is_file()
+
+
+def test_repair_mode_aborts_when_remote_is_new_upload(
+    sample_dump: Path, tmp_path: Path, no_real_lock: Path, capsys: pytest.CaptureFixture[str]
+):
+    """--mode repair debe abortar si el objeto remoto no existe (NEW_UPLOAD)."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+
+    def _head_404(Bucket: str, Key: str):
+        raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+
+    with (
+        patch("scripts.upload_s3_backup.s3_client") as mock_factory,
+        patch("scripts.upload_s3_backup.run_pg_restore_list"),
+    ):
+        mock_client = MagicMock()
+        mock_client.head_object.side_effect = _head_404
+        mock_factory.return_value = mock_client
+
+        rc = s3_backup_main(
+            [
+                "--mode",
+                "repair",
+                "--dump",
+                str(sample_dump),
+                "--repair-id",
+                "22222222-3333-4444-8555-666666666666",
+                "--state-dir",
+                str(state_dir),
+            ]
+        )
+
+    assert rc != EXIT_OK
+    assert "repair_mode_requires_repair_required" in capsys.readouterr().err

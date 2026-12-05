@@ -8,13 +8,18 @@ Sistema automático de backup PostgreSQL con subida a S3, verificación de integ
 
 ### Componentes
 
-| Componente | Script | Trigger | Descripción |
-|------------|--------|---------|-------------|
-| Backup diario | `backup_postgresql.py` | `turnobot-backup.timer` (03:30 UTC) | `pg_dump -Fc` → `backups_pg/` |
-| Subida S3 | `upload_s3_backup.py` | Handoff desde backup (`turnobot-backup-s3@<run_id>.service`) | Streaming a S3 + sidecar `.sha256` |
-| Verificación semanal | `verify_backup_postgresql.py` | `turnobot-backup-verify.timer` (dom 04:30 UTC) | `pg_restore --list` en dump más reciente |
-| Retención | `backup_retention.py` | Manual / `--mode dry-run` | Política 3/2/2 + manifiesto HMAC |
-| Recuperación S3 | `s3_backup_recovery.py` | Manual | Re-subida de gaps S3 |
+| Componente | Script | Trigger | Estado en AWS EC2 | Descripción |
+|---|---|---|---|---|
+| Backup diario PG | `backup_postgresql.py` | `turnobot-backup.timer` (03:30 UTC) | Instalado y **activo** | `pg_dump -Fc` → `backups_pg/` |
+| Subida S3 | `upload_s3_backup.py` | Handoff `turnobot-backup-s3@<run_id>.service` | Instalado | Streaming a S3 + sidecar `.sha256` |
+| Verificación semanal | `verify_backup_postgresql.py` | `turnobot-backup-verify.timer` (dom 04:30 UTC) | Instalado y **activo** | `pg_restore --list` en dump más reciente |
+| Recuperación S3 | `s3_backup_recovery.py` | `turnobot-backup-s3-recovery.timer` (30 min) | Instalado, **deshabilitado** | Re-subida idempotente de gaps S3 |
+| Poda legacy (obsoleta) | `prune_backups.py` | `turnobot-backup-prune.timer` (04:00 UTC) | Instalado, **deshabilitado** | Política legacy 7/4/6; reemplazar por `backup_retention.py` |
+| Retención 3/2/2 (plan) | `backup_retention.py --mode plan --remote-verify` | `turnobot-backup-retention-plan.timer` (04:00 UTC) | **Propuesto** (no instalado) | Planificación no destructiva |
+| Retención 3/2/2 (apply) | `backup_retention.py --mode apply --remote-verify` | `turnobot-backup-retention-apply.service` (manual) | **Propuesto** (no instalado) | Aplicación con manifiesto HMAC (TTL 900s) |
+| Backup periódico media | `backup_media.py` | `turnobot-backup-media.timer` (05:00 UTC) | **Propuesto** (no instalado) | Tarball `/var/lib/turnobot/media` → S3 |
+| Recovery set coordinado | `backup_recovery_set.py` | `turnobot-backup-recovery-set.service` (manual) | Instalado (manual) | Captura PG + media bajo `.media.lock` |
+| Restauración media | `restore_media_backup.py` | `turnobot-media-restore.service` (manual) | Instalado (manual) | Restauración atómica con rollback |
 
 ### Flujo de Backup
 
@@ -72,7 +77,35 @@ python scripts/backup_retention.py --mode plan --remote-verify --emit-manifest m
 python scripts/backup_retention.py --mode apply --manifest manifest.json --remote-verify
 ```
 
-**Nunca elimina por defecto**. `--apply` requiere manifiesto HMAC firmado + verificación remota activa.
+**Nunca elimina por defecto**. `--apply` requiere manifiesto HMAC firmado (`TURNOBOT_RETENTION_MANIFEST_KEY`, TTL máx. 900 s) + `--remote-verify`.
+
+#### Primera aplicación controlada y rollback
+
+1. **Planificar y emitir manifiesto** (requiere `--remote-verify` y `TURNOBOT_RETENTION_MANIFEST_KEY` en entorno):
+   ```bash
+   export TURNOBOT_RETENTION_MANIFEST_KEY="<clave-hmac-segura>"
+   /home/ubuntu/turnobot/.venv312/bin/python scripts/backup_retention.py \
+     --mode plan --remote-verify \
+     --backups-dir /home/ubuntu/turnobot/backups_pg \
+     --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads \
+     --emit-manifest /tmp/retention-manifest.json --json
+   ```
+2. **Revisar** `delete_candidates`, `protected_valid`, `protected_invalid` (debe ser `[]`) y `findings`.
+3. **Aplicar** dentro de los 900 s de vigencia (manual o vía `turnobot-backup-retention-apply.service`):
+   ```bash
+   /home/ubuntu/turnobot/.venv312/bin/python scripts/backup_retention.py \
+     --mode apply --manifest /tmp/retention-manifest.json --remote-verify \
+     --backups-dir /home/ubuntu/turnobot/backups_pg \
+     --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads
+   ```
+4. **Rollback**: la retención solo elimina copias locales ya verificadas en S3 (objeto + sidecar + marcador). Ante cualquier necesidad de recuperar un dump podado localmente, descargarlo desde `s3://turnobot-backups-528120377808-us-east-2-an/postgres/YYYY/MM/<dump>` junto con su `.sha256` y verificar el hash antes de restaurar.
+
+### Conciliación de marcadores, punteros y dumps históricos (verificado 2026-12-05)
+
+- **4 marcadores remotos sin copia local** (`20261118-061126`, `20261119-033055`, `20261121-033032`, `20261122-033055`): todos verificados en S3 con objeto, sidecar `.sha256` y SHA-256 coincidente; las copias locales fueron podadas previamente. No recrear copias locales artificialmente.
+- **`turnobot-pg-20261117-033015.dump`**: archivo local válido (`PGDMP`, `112297` bytes, `pg_restore --list` OK), sin sidecar local ni copia en S3 (`404`). Clasificado como `NO_VALID_SIDECAR` (no generar sidecar artificial).
+- **3 nombres no canónicos en `backups_pg/`** (`turnobot-pg-predeploy-20261103-043838.dump`, `turnobot-pg-prepare-deploy-.dump`, `turnobot-pg-pre-deploy-20261111T045143Z.dump`): backups históricos pre-deploy; `backup_retention.py` los clasifica `NON_CANONICAL_NAME` / `PRESERVED` y nunca los elimina ni renombra.
+- **Punteros handoff en `/run/turnobot-backup/`**: los 4 archivos `backup.<uuid>.ptr` están en `state=ready` y tienen marcador `.uploaded` coincidente en `state/s3_backup_uploads/`. Para conciliar punteros antiguos en una ventana autorizada, verificar primero que `marker_exists` y `sha256` coincidan y conservar `current_run_id` y el puntero activo más reciente.
 
 ## Verificación de Integridad
 

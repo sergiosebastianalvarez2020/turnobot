@@ -1,0 +1,21 @@
+[Unit]
+Description=TurnoBot - Backup periódico de media a S3
+# Propuesta AWS: no instalado ni activado en producción.
+# Se ejecuta tras los jobs de PostgreSQL y no se solapa con backup_recovery_set
+# porque comparte /var/lib/turnobot/.media.lock y el directorio de estado.
+Wants=network-online.target
+After=network-online.target turnobot-backup.service turnobot-backup-recovery-set.service
+OnFailure=turnobot-failure-notify@%N.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/turnobot
+EnvironmentFile=/etc/turnobot.env
+Environment=PYTHONPATH=/home/ubuntu/turnobot
+UMask=0077
+TimeoutStartSec=3600
+ExecStart=/home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_media.py --media-dir /var/lib/turnobot/media --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads
+NoNewPrivileges=true
+PrivateTmp=true

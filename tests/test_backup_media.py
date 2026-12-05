@@ -2173,3 +2173,171 @@ def test_recovery_set_cli_accepts_state_dir(capsys: pytest.CaptureFixture[str]) 
     """El CLI del recovery set debe documentar y aceptar --state-dir."""
     assert recovery_set_script.main(["--help"]) == recovery_set_script.EXIT_OK
     assert "--state-dir" in capsys.readouterr().out
+
+
+def test_backup_media_cli_success_creates_marker_and_cleans_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ejecución CLI exitosa con archivos reales, subida S3, marcador y limpieza de staging."""
+    media_dir = tmp_path / "var" / "media"
+    business_dir = media_dir / "business_1"
+    business_dir.mkdir(parents=True)
+    (business_dir / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"payload" * 16)
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+    fake_s3 = MockS3Client()
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+    monkeypatch.setattr(backup_media_script, "HAS_BOTO3", True)
+    monkeypatch.setattr(backup_media_script, "create_s3_client", lambda: fake_s3)
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_OK
+    out = capsys.readouterr().out
+    assert "BACKUP_MEDIA_OK files=1" in out
+    markers = list(state_dir.glob("turnobot-media-*.tar.gz.uploaded"))
+    assert len(markers) == 1
+    staging_dir = media_dir.parent / backup_media_script.STAGING_DIR_NAME
+    assert not list(staging_dir.glob("turnobot-media-*.tar.gz"))
+
+
+def test_backup_media_cli_empty_dir_returns_exit_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Directorio de media vacío debe devolver EXIT_EMPTY sin crear marcadores."""
+    media_dir = tmp_path / "var" / "media"
+    media_dir.mkdir(parents=True)
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_EMPTY
+    assert "BACKUP_MEDIA_EMPTY" in capsys.readouterr().err
+    assert not state_dir.exists() or not list(state_dir.glob("*.uploaded"))
+
+
+def test_backup_media_cli_upload_failure_does_not_create_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Un fallo de subida S3 debe devolver EXIT_S3_UPLOAD y no crear marcador."""
+    media_dir = tmp_path / "var" / "media"
+    business_dir = media_dir / "business_2"
+    business_dir.mkdir(parents=True)
+    (business_dir / "hero.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"img" * 20)
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+    failing_s3 = MockS3Client()
+    failing_s3.upload_failures = 10
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+    monkeypatch.setattr(backup_media_script, "HAS_BOTO3", True)
+    monkeypatch.setattr(backup_media_script, "create_s3_client", lambda: failing_s3)
+    monkeypatch.setattr(backup_media_script.time, "sleep", lambda _s: None)
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_S3_UPLOAD
+    assert "BACKUP_MEDIA_FAIL" in capsys.readouterr().err
+    assert not list(state_dir.glob("*.uploaded"))
+
+
+def test_backup_media_cli_retries_transient_s3_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Errores transitorios de S3 deben reintentarse y completar el backup y marcador."""
+    media_dir = tmp_path / "var" / "media"
+    business_dir = media_dir / "business_3"
+    business_dir.mkdir(parents=True)
+    (business_dir / "icon.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+    flaky_s3 = MockS3Client()
+    flaky_s3.upload_failures = 1
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+    monkeypatch.setattr(backup_media_script, "HAS_BOTO3", True)
+    monkeypatch.setattr(backup_media_script, "create_s3_client", lambda: flaky_s3)
+    monkeypatch.setattr(backup_media_script.time, "sleep", lambda _s: None)
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_OK
+    assert len(list(state_dir.glob("turnobot-media-*.tar.gz.uploaded"))) == 1
+
+
+def test_backup_media_cli_lock_busy_returns_exit_75(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Si el lock exclusivo de media está ocupado, el CLI debe devolver EXIT_LOCK_BUSY (75)."""
+    media_dir = tmp_path / "var" / "media"
+    media_dir.mkdir(parents=True)
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+
+    def _busy_lock(*_args: object, **_kwargs: object):
+        raise MediaLockError("Timeout de 1s al adquirir el lock de media")
+
+    monkeypatch.setattr(backup_media_script, "exclusive_media_lock", _busy_lock)
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_LOCK_BUSY
+    assert "BACKUP_MEDIA_LOCK_BUSY" in capsys.readouterr().err
+
+
+def test_media_and_retention_systemd_units_alignment() -> None:
+    """Las unidades propuestas de media y retención deben estar alineadas y sin solapamientos."""
+    proposal_dir = REPO_ROOT / "deploy/systemd-aws-proposal"
+    media_service = (proposal_dir / "turnobot-backup-media.service").read_text(encoding="utf-8")
+    media_timer = (proposal_dir / "turnobot-backup-media.timer").read_text(encoding="utf-8")
+    ret_plan_service = (proposal_dir / "turnobot-backup-retention-plan.service").read_text(
+        encoding="utf-8"
+    )
+    ret_plan_timer = (proposal_dir / "turnobot-backup-retention-plan.timer").read_text(
+        encoding="utf-8"
+    )
+    ret_apply_service = (proposal_dir / "turnobot-backup-retention-apply.service").read_text(
+        encoding="utf-8"
+    )
+
+    # Media service & timer
+    assert "/home/ubuntu/turnobot/.venv312/bin/python" in media_service
+    assert "/home/ubuntu/turnobot/scripts/backup_media.py" in media_service
+    assert "--media-dir /var/lib/turnobot/media" in media_service
+    assert f"--state-dir {SHARED_STATE_DIR}" in media_service
+    assert "EnvironmentFile=/etc/turnobot.env" in media_service
+    assert "turnobot-backup.service" in media_service
+    assert "turnobot-backup-recovery-set.service" in media_service
+    assert "OnCalendar=*-*-* 05:00:00" in media_timer
+
+    # No legacy prune units in AWS proposal
+    assert not (proposal_dir / "turnobot-backup-prune.service").exists()
+    assert not (proposal_dir / "turnobot-backup-prune.timer").exists()
+
+    # Retention plan timer is strictly non-destructive
+    ret_plan_exec = next(
+        line for line in ret_plan_service.splitlines() if line.startswith("ExecStart=")
+    )
+    assert "backup_retention.py --mode plan --remote-verify" in ret_plan_exec
+    assert "--mode apply" not in ret_plan_exec
+    assert "--emit-manifest" not in ret_plan_exec
+    assert "OnCalendar=*-*-* 04:00:00" in ret_plan_timer
+    assert "Unit=turnobot-backup-retention-plan.service" in ret_plan_timer
+
+    # Retention apply service requires manifest + remote-verify and has no timer
+    assert "backup_retention.py --mode apply" in ret_apply_service
+    assert "--remote-verify" in ret_apply_service
+    assert "TURNOBOT_RETENTION_MANIFEST_KEY" in ret_apply_service
+    assert "TURNOBOT_RETENTION_MANIFEST_PATH" in ret_apply_service
+    assert not (proposal_dir / "turnobot-backup-retention-apply.timer").exists()
