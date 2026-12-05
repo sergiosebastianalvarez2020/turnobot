@@ -1635,9 +1635,7 @@ class TestUnexpectedExceptionFallback:
         mock_get_by_name.side_effect = providers
         router.clear_cache()
 
-        with patch(
-            "services.ai_providers.gemini.GeminiProvider.generate"
-        ) as mock_gemini_gen:
+        with patch("services.ai_providers.gemini.GeminiProvider.generate") as mock_gemini_gen:
             mock_gemini_gen.side_effect = httpx.ConnectError("connection failed")
 
             with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
@@ -1645,9 +1643,7 @@ class TestUnexpectedExceptionFallback:
                 mock_response.text = "Respuesta Groq tras excepción de conexión"
                 mock_groq_gen.return_value = (mock_response, 1, None)
 
-                response, attempts, error = router.generate(
-                    contents=[], config=None, business_id=1
-                )
+                response, attempts, error = router.generate(contents=[], config=None, business_id=1)
 
                 assert response is not None
                 assert response.text == "Respuesta Groq tras excepción de conexión"
@@ -1695,9 +1691,7 @@ class TestUnexpectedExceptionFallback:
         mock_get_by_name.side_effect = providers
         router.clear_cache()
 
-        with patch(
-            "services.ai_providers.gemini.GeminiProvider.generate"
-        ) as mock_gemini_gen:
+        with patch("services.ai_providers.gemini.GeminiProvider.generate") as mock_gemini_gen:
             mock_gemini_gen.side_effect = httpx.TimeoutException("timeout")
 
             with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
@@ -1705,9 +1699,7 @@ class TestUnexpectedExceptionFallback:
                 mock_response.text = "Respuesta Groq tras timeout"
                 mock_groq_gen.return_value = (mock_response, 1, None)
 
-                response, attempts, error = router.generate(
-                    contents=[], config=None, business_id=1
-                )
+                response, attempts, error = router.generate(contents=[], config=None, business_id=1)
 
                 assert response is not None
                 assert response.text == "Respuesta Groq tras timeout"
@@ -1737,20 +1729,16 @@ class TestUnexpectedExceptionFallback:
                 "encryption_key_version": 1,
                 "created_at": "2026-01-01",
                 "updated_at": "2026-01-01",
-            },
+            }
         ]
         mock_list.return_value = providers
         mock_get_by_name.return_value = providers[0]
         router.clear_cache()
 
-        with patch(
-            "services.ai_providers.gemini.GeminiProvider.generate"
-        ) as mock_gemini_gen:
+        with patch("services.ai_providers.gemini.GeminiProvider.generate") as mock_gemini_gen:
             mock_gemini_gen.side_effect = ValueError("error de configuración")
 
-            response, attempts, error = router.generate(
-                contents=[], config=None, business_id=1
-            )
+            response, attempts, error = router.generate(contents=[], config=None, business_id=1)
 
             assert response is None
             assert error is not None
@@ -1798,17 +1786,13 @@ class TestUnexpectedExceptionFallback:
         mock_get_by_name.side_effect = providers
         router.clear_cache()
 
-        with patch(
-            "services.ai_providers.gemini.GeminiProvider.generate"
-        ) as mock_gemini_gen:
+        with patch("services.ai_providers.gemini.GeminiProvider.generate") as mock_gemini_gen:
             mock_gemini_gen.side_effect = httpx.ConnectError("gemini down")
 
             with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
                 mock_groq_gen.side_effect = httpx.ConnectError("groq down")
 
-                response, attempts, error = router.generate(
-                    contents=[], config=None, business_id=1
-                )
+                response, attempts, error = router.generate(contents=[], config=None, business_id=1)
 
                 assert response is None
                 assert error is not None
@@ -1819,9 +1803,7 @@ class TestUnexpectedExceptionFallback:
         """_classify_unexpected_exception clasifica httpx.ConnectError como recuperable."""
         from services.ai_router import AIProviderRouter
 
-        error = AIProviderRouter._classify_unexpected_exception(
-            httpx.ConnectError("conn failed")
-        )
+        error = AIProviderRouter._classify_unexpected_exception(httpx.ConnectError("conn failed"))
         assert error.category == "server"
         assert error.retry_same_provider is True
         assert error.fallback_next_provider is True
@@ -1832,9 +1814,7 @@ class TestUnexpectedExceptionFallback:
         """_classify_unexpected_exception clasifica httpx.TimeoutException como recuperable."""
         from services.ai_router import AIProviderRouter
 
-        error = AIProviderRouter._classify_unexpected_exception(
-            httpx.TimeoutException("timeout")
-        )
+        error = AIProviderRouter._classify_unexpected_exception(httpx.TimeoutException("timeout"))
         assert error.category == "timeout"
         assert error.retry_same_provider is True
         assert error.fallback_next_provider is True
@@ -1863,8 +1843,7 @@ class TestGeminiUnknownErrorFallback:
         class MockGeminiError(genai_errors.APIError):
             def __init__(self, status=None, code=None):
                 super().__init__(
-                    code=code or 0,
-                    response_json={"status": status, "error": {"code": code}},
+                    code=code or 0, response_json={"status": status, "error": {"code": code}}
                 )
 
         return MockGeminiError(status, code)
@@ -1977,13 +1956,13 @@ class TestGeminiUnknownErrorFallback:
         mock_get_by_name.side_effect = providers
         router.clear_cache()
 
-        with patch(
-            "services.ai_providers.gemini.GeminiProvider.generate"
-        ) as mock_gemini_gen:
+        with patch("services.ai_providers.gemini.GeminiProvider.generate") as mock_gemini_gen:
             mock_gemini_gen.return_value = (
                 None,
                 1,
-                ProviderError("server", "503", retry_same_provider=True, fallback_next_provider=True),
+                ProviderError(
+                    "server", "503", retry_same_provider=True, fallback_next_provider=True
+                ),
             )
 
             with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
@@ -1991,9 +1970,7 @@ class TestGeminiUnknownErrorFallback:
                 mock_response.text = "Respuesta Groq tras 503 de Gemini"
                 mock_groq_gen.return_value = (mock_response, 1, None)
 
-                response, attempts, error = router.generate(
-                    contents=[], config=None, business_id=1
-                )
+                response, attempts, error = router.generate(contents=[], config=None, business_id=1)
 
                 assert response is not None
                 assert response.text == "Respuesta Groq tras 503 de Gemini"

@@ -302,10 +302,7 @@ def _classify_gemini_api_error(error):
         # de servidor potencialmente transitorios: permiten fallback.
         if status_str.isdigit() and 500 <= int(status_str) < 600:
             return ProviderError(
-                "server",
-                status_str,
-                retry_same_provider=True,
-                fallback_next_provider=True,
+                "server", status_str, retry_same_provider=True, fallback_next_provider=True
             )
         return ProviderError(
             "unknown", status_str, retry_same_provider=False, fallback_next_provider=False
