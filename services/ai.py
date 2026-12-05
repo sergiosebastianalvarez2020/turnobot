@@ -297,8 +297,18 @@ def _classify_gemini_api_error(error):
     if code == 403:
         return classify_status_code(403)
     if status is not None:
+        status_str = str(status).strip()
+        # Códigos HTTP 5xx no contemplados por las reglas son errores
+        # de servidor potencialmente transitorios: permiten fallback.
+        if status_str.isdigit() and 500 <= int(status_str) < 600:
+            return ProviderError(
+                "server",
+                status_str,
+                retry_same_provider=True,
+                fallback_next_provider=True,
+            )
         return ProviderError(
-            "unknown", str(status), retry_same_provider=False, fallback_next_provider=False
+            "unknown", status_str, retry_same_provider=False, fallback_next_provider=False
         )
     display = str(code) if code is not None else "APIError"
     return ProviderError(

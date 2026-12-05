@@ -1584,3 +1584,419 @@ class TestSimulatedProviderIsolation:
         assert response is None
         assert attempts == 0
         assert error == ("unknown", "NoProvidersAvailable")
+
+
+# ------------------------------------------------------------------
+# Pruebas C-1: Excepciones inesperadas y fallback
+# ------------------------------------------------------------------
+
+
+class TestUnexpectedExceptionFallback:
+    """C-1: Excepciones inesperadas del proveedor deben permitir fallback
+    cuando son técnicamente recuperables, y no hacerlo cuando no lo son."""
+
+    @patch("services.ai_router.get_ai_provider_by_name")
+    @patch("services.ai_router.list_ai_providers")
+    @patch("services.ai_router.get_decrypted_api_key")
+    def test_unexpected_connection_exception_triggers_fallback(
+        self, mock_decrypt, mock_list, mock_get_by_name, monkeypatch
+    ):
+        """Proveedor A lanza httpx.ConnectError; router falla a proveedor B."""
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        mock_decrypt.return_value = "decrypted-key"
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "priority": 1,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "gemini-2.5-flash",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+            {
+                "id": 2,
+                "provider": "groq",
+                "priority": 2,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "llama-3.1-8b-instant",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+        ]
+        mock_list.return_value = providers
+        mock_get_by_name.side_effect = providers
+        router.clear_cache()
+
+        with patch(
+            "services.ai_providers.gemini.GeminiProvider.generate"
+        ) as mock_gemini_gen:
+            mock_gemini_gen.side_effect = httpx.ConnectError("connection failed")
+
+            with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
+                mock_response = MagicMock()
+                mock_response.text = "Respuesta Groq tras excepción de conexión"
+                mock_groq_gen.return_value = (mock_response, 1, None)
+
+                response, attempts, error = router.generate(
+                    contents=[], config=None, business_id=1
+                )
+
+                assert response is not None
+                assert response.text == "Respuesta Groq tras excepción de conexión"
+                assert error is None
+                mock_gemini_gen.assert_called_once()
+                mock_groq_gen.assert_called_once()
+
+    @patch("services.ai_router.get_ai_provider_by_name")
+    @patch("services.ai_router.list_ai_providers")
+    @patch("services.ai_router.get_decrypted_api_key")
+    def test_unexpected_timeout_exception_triggers_fallback(
+        self, mock_decrypt, mock_list, mock_get_by_name, monkeypatch
+    ):
+        """Proveedor A lanza httpx.TimeoutException; router falla a proveedor B."""
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        mock_decrypt.return_value = "decrypted-key"
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "priority": 1,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "gemini-2.5-flash",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+            {
+                "id": 2,
+                "provider": "groq",
+                "priority": 2,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "llama-3.1-8b-instant",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+        ]
+        mock_list.return_value = providers
+        mock_get_by_name.side_effect = providers
+        router.clear_cache()
+
+        with patch(
+            "services.ai_providers.gemini.GeminiProvider.generate"
+        ) as mock_gemini_gen:
+            mock_gemini_gen.side_effect = httpx.TimeoutException("timeout")
+
+            with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
+                mock_response = MagicMock()
+                mock_response.text = "Respuesta Groq tras timeout"
+                mock_groq_gen.return_value = (mock_response, 1, None)
+
+                response, attempts, error = router.generate(
+                    contents=[], config=None, business_id=1
+                )
+
+                assert response is not None
+                assert response.text == "Respuesta Groq tras timeout"
+                assert error is None
+                mock_gemini_gen.assert_called_once()
+                mock_groq_gen.assert_called_once()
+
+    @patch("services.ai_router.get_ai_provider_by_name")
+    @patch("services.ai_router.list_ai_providers")
+    @patch("services.ai_router.get_decrypted_api_key")
+    def test_unexpected_non_recoverable_exception_no_fallback(
+        self, mock_decrypt, mock_list, mock_get_by_name, monkeypatch
+    ):
+        """Excepción no recuperable (ValueError) no activa fallback."""
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        mock_decrypt.return_value = "decrypted-key"
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "priority": 1,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "gemini-2.5-flash",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+        ]
+        mock_list.return_value = providers
+        mock_get_by_name.return_value = providers[0]
+        router.clear_cache()
+
+        with patch(
+            "services.ai_providers.gemini.GeminiProvider.generate"
+        ) as mock_gemini_gen:
+            mock_gemini_gen.side_effect = ValueError("error de configuración")
+
+            response, attempts, error = router.generate(
+                contents=[], config=None, business_id=1
+            )
+
+            assert response is None
+            assert error is not None
+            assert error.category == "unknown"
+            assert error.fallback_next_provider is False
+            mock_gemini_gen.assert_called_once()
+
+    @patch("services.ai_router.get_ai_provider_by_name")
+    @patch("services.ai_router.list_ai_providers")
+    @patch("services.ai_router.get_decrypted_api_key")
+    def test_all_providers_unexpected_exception_contingency(
+        self, mock_decrypt, mock_list, mock_get_by_name, monkeypatch
+    ):
+        """Todos los proveedores fallan con excepciones inesperadas → contingencia."""
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        mock_decrypt.return_value = "decrypted-key"
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "priority": 1,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "gemini-2.5-flash",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+            {
+                "id": 2,
+                "provider": "groq",
+                "priority": 2,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "llama-3.1-8b-instant",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+        ]
+        mock_list.return_value = providers
+        mock_get_by_name.side_effect = providers
+        router.clear_cache()
+
+        with patch(
+            "services.ai_providers.gemini.GeminiProvider.generate"
+        ) as mock_gemini_gen:
+            mock_gemini_gen.side_effect = httpx.ConnectError("gemini down")
+
+            with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
+                mock_groq_gen.side_effect = httpx.ConnectError("groq down")
+
+                response, attempts, error = router.generate(
+                    contents=[], config=None, business_id=1
+                )
+
+                assert response is None
+                assert error is not None
+                mock_gemini_gen.assert_called_once()
+                mock_groq_gen.assert_called_once()
+
+    def test_unexpected_exception_classification_recoverable(self):
+        """_classify_unexpected_exception clasifica httpx.ConnectError como recuperable."""
+        from services.ai_router import AIProviderRouter
+
+        error = AIProviderRouter._classify_unexpected_exception(
+            httpx.ConnectError("conn failed")
+        )
+        assert error.category == "server"
+        assert error.retry_same_provider is True
+        assert error.fallback_next_provider is True
+        assert "api_key" not in str(error).lower()
+        assert "authorization" not in str(error).lower()
+
+    def test_unexpected_exception_classification_timeout(self):
+        """_classify_unexpected_exception clasifica httpx.TimeoutException como recuperable."""
+        from services.ai_router import AIProviderRouter
+
+        error = AIProviderRouter._classify_unexpected_exception(
+            httpx.TimeoutException("timeout")
+        )
+        assert error.category == "timeout"
+        assert error.retry_same_provider is True
+        assert error.fallback_next_provider is True
+
+    def test_unexpected_exception_classification_non_recoverable(self):
+        """_classify_unexpected_exception clasifica ValueError como no recuperable."""
+        from services.ai_router import AIProviderRouter
+
+        error = AIProviderRouter._classify_unexpected_exception(ValueError("config"))
+        assert error.category == "unknown"
+        assert error.retry_same_provider is False
+        assert error.fallback_next_provider is False
+
+
+# ------------------------------------------------------------------
+# Pruebas C-2: Clasificación de errores desconocidos de Gemini
+# ------------------------------------------------------------------
+
+
+class TestGeminiUnknownErrorFallback:
+    """C-2: Errores HTTP 5xx desconocidos de Gemini deben permitir fallback."""
+
+    def _make_gemini_error(self, status=None, code=None):
+        from google.genai import errors as genai_errors
+
+        class MockGeminiError(genai_errors.APIError):
+            def __init__(self, status=None, code=None):
+                super().__init__(
+                    code=code or 0,
+                    response_json={"status": status, "error": {"code": code}},
+                )
+
+        return MockGeminiError(status, code)
+
+    def test_gemini_http_503_unknown_allows_fallback(self):
+        """HTTP 503 sin regla explícita → server, retry=True, fallback=True."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="503", code=503)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "server"
+        assert result.retry_same_provider is True
+        assert result.fallback_next_provider is True
+
+    def test_gemini_http_500_unknown_allows_fallback(self):
+        """HTTP 500 sin regla explícita → server, retry=True, fallback=True."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="500", code=500)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "server"
+        assert result.retry_same_provider is True
+        assert result.fallback_next_provider is True
+
+    def test_gemini_http_502_unknown_allows_fallback(self):
+        """HTTP 502 sin regla explícita → server, retry=True, fallback=True."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="502", code=502)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "server"
+        assert result.retry_same_provider is True
+        assert result.fallback_next_provider is True
+
+    def test_gemini_http_400_conserved_no_fallback(self):
+        """HTTP 400 conserva comportamiento actual: invalid_argument, sin fallback."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="INVALID_ARGUMENT", code=400)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "invalid_argument"
+        assert result.retry_same_provider is False
+
+    def test_gemini_http_404_conserved_no_retry(self):
+        """HTTP 404 conserva comportamiento actual: sin reintento."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="NOT_FOUND", code=404)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "invalid_argument"
+        assert result.retry_same_provider is False
+
+    def test_gemini_http_429_conserved_quota_fallback(self):
+        """HTTP 429 conserva comportamiento actual: quota, con fallback."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="RESOURCE_EXHAUSTED", code=429)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "quota"
+        assert result.retry_same_provider is True
+
+    def test_gemini_unknown_non_numeric_status_conservative(self):
+        """Estado desconocido no numérico → unknown, sin fallback (conservador)."""
+        from services.ai import _classify_gemini_api_error
+
+        error = self._make_gemini_error(status="UNKNOWN_STATUS", code=0)
+        result = _classify_gemini_api_error(error)
+        assert result.category == "unknown"
+        assert result.retry_same_provider is False
+
+    @patch("services.ai_router.get_ai_provider_by_name")
+    @patch("services.ai_router.list_ai_providers")
+    @patch("services.ai_router.get_decrypted_api_key")
+    def test_gemini_unknown_503_router_fallback(
+        self, mock_decrypt, mock_list, mock_get_by_name, monkeypatch
+    ):
+        """Router: Gemini devuelve error unknown 503 → fallback a Groq."""
+        from services.ai_providers.base import ProviderError
+
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-test-key")
+        mock_decrypt.return_value = "decrypted-key"
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "priority": 1,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "gemini-2.5-flash",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+            {
+                "id": 2,
+                "provider": "groq",
+                "priority": 2,
+                "active": True,
+                "has_credentials": True,
+                "api_key_encrypted": "encrypted",
+                "model": "llama-3.1-8b-instant",
+                "encryption_key_version": 1,
+                "created_at": "2026-01-01",
+                "updated_at": "2026-01-01",
+            },
+        ]
+        mock_list.return_value = providers
+        mock_get_by_name.side_effect = providers
+        router.clear_cache()
+
+        with patch(
+            "services.ai_providers.gemini.GeminiProvider.generate"
+        ) as mock_gemini_gen:
+            mock_gemini_gen.return_value = (
+                None,
+                1,
+                ProviderError("server", "503", retry_same_provider=True, fallback_next_provider=True),
+            )
+
+            with patch("services.ai_providers.groq.GroqProvider.generate") as mock_groq_gen:
+                mock_response = MagicMock()
+                mock_response.text = "Respuesta Groq tras 503 de Gemini"
+                mock_groq_gen.return_value = (mock_response, 1, None)
+
+                response, attempts, error = router.generate(
+                    contents=[], config=None, business_id=1
+                )
+
+                assert response is not None
+                assert response.text == "Respuesta Groq tras 503 de Gemini"
+                assert error is None
+                mock_gemini_gen.assert_called_once()
+                mock_groq_gen.assert_called_once()
