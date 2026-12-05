@@ -13,6 +13,7 @@
         "s3:GetLifecycleConfiguration",
         "s3:GetBucketPolicy",
         "s3:GetBucketPolicyStatus",
+        "s3:GetBucketAcl",
         "s3:ListBucket"
       ],
       "Resource": "arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an"

@@ -124,11 +124,13 @@ en systemd en esta etapa.
    `TURNOBOT_RETENTION_MANIFEST_PATH`, `--mode apply --remote-verify`). En el cutover,
    deshabilitar y retirar `turnobot-backup-prune.*` para no mantener dos mecanismos.
 4. Backup periódico de media: `turnobot-backup-media.service`/`.timer` (`*-*-* 05:00:00` UTC,
-   `TimeoutStartSec=3600`, `--media-dir /var/lib/turnobot/media --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads`).
-   Comparte `/var/lib/turnobot/.media.lock` y el directorio de estado; evita solaparse con
-   `turnobot-backup.timer` (03:30 UTC), `turnobot-backup-retention-plan.timer` (04:00 UTC),
-   `turnobot-backup-verify.timer` (domingos 04:30 UTC) y `turnobot-reminders.timer` (13:00 UTC).
-   Permanece deshabilitado hasta autorización.
+    `TimeoutStartSec=3600`, `--media-dir /var/lib/turnobot/media --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads`).
+    Comparte `/var/lib/turnobot/.media.lock` y el directorio de estado; los horarios separados reducen
+    la competencia entre tareas. No garantizan ausencia de solapamientos si una ejecución anterior
+    supera su ventana. `After=` establece orden entre unidades, pero no constituye exclusión mutua ni
+    garantiza que una ejecución prolongada haya finalizado. El lock compartido protege las operaciones
+    que efectivamente utilizan ese mismo lock. No afirmar que existe un lock global para todos los
+    backups. Permanece deshabilitado hasta autorización.
 5. `OnFailure=turnobot-failure-notify@%N.service` va inline en cada `[Unit]` (sin drop-ins
    para `OnFailure`), alineado con el template del healthcheck ya instalado en AWS. El único
    drop-in de esta propuesta es `turnobot-backup.service.d/s3-upload.conf` (`ExecStartPost`
