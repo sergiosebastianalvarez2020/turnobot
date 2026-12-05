@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from application.media_lock import (
@@ -29,9 +30,18 @@ def attempt_then_hold_shared_lock(media_dir: str, attempted, started, release) -
 
 def hold_shared_lock_until_file(media_dir: str, started_path: str, release_path: str) -> None:
     with shared_media_write_lock(media_dir):
-        Path(started_path).write_text(
-            f"{os.getpid()}|{media_lock_path(media_dir)}", encoding="utf-8"
-        )
+        started_path_obj = Path(started_path)
+        content = f"{os.getpid()}|{media_lock_path(media_dir)}"
+        started_dir = started_path_obj.parent
+        started_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = started_dir / f".{started_path_obj.name}.{os.getpid()}.tmp"
+        try:
+            tmp_path.write_text(content, encoding="utf-8")
+            os.replace(tmp_path, started_path_obj)
+        except BaseException:
+            with suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+            raise
         deadline = time.monotonic() + 90
         while not Path(release_path).exists() and time.monotonic() < deadline:
             time.sleep(0.05)
