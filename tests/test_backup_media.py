@@ -2284,16 +2284,70 @@ def test_backup_media_cli_lock_busy_returns_exit_75(
 
     monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
     monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS", "0.05")
 
-    def _busy_lock(*_args: object, **_kwargs: object):
-        raise MediaLockError("Timeout de 1s al adquirir el lock de media")
+    entered = threading.Event()
+    release = threading.Event()
 
-    monkeypatch.setattr(backup_media_script, "exclusive_media_lock", _busy_lock)
+    def _hold_lock() -> None:
+        with exclusive_media_lock(media_dir, timeout_seconds=5.0):
+            entered.set()
+            release.wait(timeout=5.0)
 
-    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+    holder = threading.Thread(target=_hold_lock, daemon=True)
+    holder.start()
+    assert entered.wait(timeout=2.0)
+    try:
+        rc = backup_media_script.main(
+            ["--media-dir", str(media_dir), "--state-dir", str(state_dir)]
+        )
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
 
     assert rc == backup_media_script.EXIT_LOCK_BUSY
     assert "BACKUP_MEDIA_LOCK_BUSY" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw_timeout", ["abc", "nan", "inf", "0", "-5"])
+def test_backup_media_cli_invalid_timeout_config_returns_exit_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    raw_timeout: str,
+) -> None:
+    """Timeouts de configuración inválidos, no finitos o <= 0 deben devolver EXIT_CONFIG."""
+    media_dir = tmp_path / "var" / "media"
+    media_dir.mkdir(parents=True)
+    state_dir = tmp_path / "state"
+    lock_path = tmp_path / "var" / ".media.lock"
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(lock_path))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS", raw_timeout)
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_CONFIG
+    assert "BACKUP_MEDIA_LOCK_ERROR" in capsys.readouterr().err
+
+
+def test_backup_media_cli_lock_path_error_returns_exit_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Una ruta de lock inválida o no canónica debe devolver EXIT_CONFIG."""
+    media_dir = tmp_path / "var" / "media"
+    media_dir.mkdir(parents=True)
+    state_dir = tmp_path / "state"
+    wrong_lock = tmp_path / "var" / "other.lock"
+
+    monkeypatch.setenv("TURNOBOT_MEDIA_DIR", str(media_dir))
+    monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", str(wrong_lock))
+
+    rc = backup_media_script.main(["--media-dir", str(media_dir), "--state-dir", str(state_dir)])
+
+    assert rc == backup_media_script.EXIT_CONFIG
+    assert "BACKUP_MEDIA_LOCK_ERROR" in capsys.readouterr().err
 
 
 def test_media_and_retention_systemd_units_alignment() -> None:

@@ -38,7 +38,12 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from application.media_lock import MediaLockError, exclusive_media_lock, resolve_media_dir
+from application.media_lock import (
+    MediaLockError,
+    MediaLockTimeoutError,
+    exclusive_media_lock,
+    resolve_media_dir,
+)
 from scripts.verify_media_backup import verify_backup
 
 try:
@@ -915,10 +920,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = backup_media(media_dir=media_dir, state_dir=state_dir, remote_verify=not no_remote)
+    except MediaLockTimeoutError as exc:
+        print(f"BACKUP_MEDIA_LOCK_BUSY: {exc}", file=sys.stderr)
+        return EXIT_LOCK_BUSY
     except MediaLockError as exc:
-        if "Timeout" in str(exc):
-            print(f"BACKUP_MEDIA_LOCK_BUSY: {exc}", file=sys.stderr)
-            return EXIT_LOCK_BUSY
         print(f"BACKUP_MEDIA_LOCK_ERROR: {exc}", file=sys.stderr)
         return EXIT_CONFIG
 
