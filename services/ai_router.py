@@ -297,7 +297,10 @@ class AIProviderRouter:
 
     @staticmethod
     def _provider_exception(exc, provider_name):
-        """Registra la excepción del proveedor (solo tipo, sin payload ni credenciales).
+        """Registra la excepción del proveedor y clasifica si permite fallback.
+
+        Clasifica excepciones inesperadas de forma deliberada en lugar de
+        depender del valor predeterminado del constructor ProviderError.
 
         Returns:
             Tupla de (response, attempts_used, error_info).
@@ -307,7 +310,60 @@ class AIProviderRouter:
             provider_name,
             exc.__class__.__name__,
         )
-        return None, 0, ProviderError("unknown", exc.__class__.__name__)
+        error_info = AIProviderRouter._classify_unexpected_exception(exc)
+        return None, 0, error_info
+
+    @staticmethod
+    def _classify_unexpected_exception(exc: Exception) -> ProviderError:
+        """Clasifica una excepción inesperada de proveedor.
+
+        Reglas:
+        - Timeouts y fallos de red/transporte son transitorios: permiten
+          reintento y fallback.
+        - El resto se trata como error desconocido no recuperable: sin
+          reintento ni fallback.
+        """
+        try:
+            import httpx
+
+            if isinstance(exc, httpx.TimeoutException):
+                return ProviderError(
+                    "timeout",
+                    exc.__class__.__name__,
+                    retry_same_provider=True,
+                    fallback_next_provider=True,
+                )
+            if isinstance(exc, (httpx.ConnectError, httpx.NetworkError)):
+                return ProviderError(
+                    "server",
+                    exc.__class__.__name__,
+                    retry_same_provider=True,
+                    fallback_next_provider=True,
+                )
+        except ImportError:
+            pass
+
+        if isinstance(exc, ConnectionError):
+            return ProviderError(
+                "server",
+                exc.__class__.__name__,
+                retry_same_provider=True,
+                fallback_next_provider=True,
+            )
+        if isinstance(exc, OSError):
+            return ProviderError(
+                "unknown",
+                exc.__class__.__name__,
+                retry_same_provider=False,
+                fallback_next_provider=False,
+            )
+
+        return ProviderError(
+            "unknown",
+            exc.__class__.__name__,
+            retry_same_provider=False,
+            fallback_next_provider=False,
+        )
 
     def _handle_attempt_result(
         self, response, error_info, provider_name, total_http_attempts, last_error
