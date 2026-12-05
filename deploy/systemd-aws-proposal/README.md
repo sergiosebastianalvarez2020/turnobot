@@ -192,8 +192,14 @@ sudo systemctl enable --now turnobot-retry-notifications.timer turnobot-reminder
   de si se repara el `PUBLIC_BASE_URL` de OCI o se apaga).
 - **Pérdida de backups**: la poda nunca borra el dump más reciente ni los del día en curso,
   ignora symlinks, no sale del directorio, aborta si el plan supera 1000 borrados y deja
-  PRESERVED todo lo que no matchee el patrón automático. Retención resultante: 7 diarios +
-  4 semanales + 6 mensuales por formato.
+  PRESERVED todo lo que no matchee el patrón automático. Retención legacy (OCI, `prune_backups.py`):
+  7 diarios + 4 semanales + 6 mensuales por formato. Retención AWS (`backup_retention.py`): política 3/2/2
+  (3 diarios + 2 semanales + 2 mensuales = máx. 7 puntos disjuntos). `backup_retention.py`
+  genera inicialmente un plan no destructivo. Aplica únicamente con manifiesto firmado y verificación
+  remota. Protege los siete dumps baseline definidos en `INITIAL_PROTECTED` mientras
+  `replacement_ready` sea false. Durante esa transición, `keep` puede superar temporalmente
+  siete cuando existen backups diarios adicionales. El objetivo normal de hasta siete puntos
+  disjuntos se aplica una vez completada la transición.
 - **Backoff de reintentos**: el intervalo real vive en BD (`next_retry_at` por fila,
   calculado con `retry_count`), el timer de 15 min solo actúa como poller — no reenvía
   más rápido que el backoff configurado.
@@ -310,8 +316,8 @@ sin otorgar permisos de escritura ni modificación, usar la política mínima pr
 `deploy/systemd-aws-proposal/turnobot-backup-s3-audit-readonly-policy.proposal.json`
 (acciones `s3:GetBucketLocation`, `s3:GetBucketVersioning`, `s3:GetEncryptionConfiguration`,
 `s3:GetBucketPublicAccessBlock`, `s3:GetBucketOwnershipControls`,
-`s3:GetLifecycleConfiguration`, `s3:GetBucketPolicy`, `s3:GetBucketPolicyStatus` y
-`s3:ListBucket`, limitadas al ARN del bucket). Comandos de consulta para el administrador:
+`s3:GetLifecycleConfiguration`, `s3:GetBucketPolicy`, `s3:GetBucketPolicyStatus`,
+`s3:GetBucketAcl` y `s3:ListBucket`, limitadas al ARN del bucket). Comandos de consulta para el administrador:
 
 ```bash
 BUCKET=turnobot-backups-528120377808-us-east-2-an
@@ -323,6 +329,7 @@ aws s3api get-bucket-ownership-controls --bucket "$BUCKET" --region us-east-2
 aws s3api get-bucket-lifecycle-configuration --bucket "$BUCKET" --region us-east-2
 aws s3api get-bucket-policy --bucket "$BUCKET" --region us-east-2
 aws s3api get-bucket-policy-status --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-acl --bucket "$BUCKET" --region us-east-2
 ```
 
 ### Alertas IAM relacionadas

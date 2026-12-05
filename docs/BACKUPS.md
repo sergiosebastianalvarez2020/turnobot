@@ -2,7 +2,7 @@
 
 ## Resumen
 
-Sistema automático de backup PostgreSQL con subida a S3, verificación de integridad y política de retención 3/2/2 (3 diarios + 2 semanales + 2 mensuales = máx. 7 puntos de recuperación).
+Sistema automático de backup PostgreSQL con subida a S3, verificación de integridad y política de retención 3/2/2 (3 diarios + 2 semanales + 2 mensuales = máx. 7 puntos de recuperación en estado estable). Durante la transición inicial, `INITIAL_PROTECTED` protege los siete dumps baseline mientras `replacement_ready=false`; el conjunto `keep` puede superar temporalmente siete.
 
 ## Arquitectura
 
@@ -61,8 +61,8 @@ Sistema automático de backup PostgreSQL con subida a S3, verificación de integ
 2. Archivo regular (no symlink)
 3. Formato PostgreSQL custom (`pg_restore --list` OK)
 4. Sidecar `.sha256` local válido (match local)
-3. Marker `.uploaded` local válido
-4. Verificación remota S3 OK (SHA256 streaming match + sidecar S3 + metadatos)
+5. Marker `.uploaded` local válido
+6. Verificación remota S3 OK (SHA256 streaming match + sidecar S3 + metadatos)
 
 ### Dry-run vs Apply
 
@@ -99,6 +99,20 @@ python scripts/backup_retention.py --mode apply --manifest manifest.json --remot
      --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads
    ```
 4. **Rollback**: la retención solo elimina copias locales ya verificadas en S3 (objeto + sidecar + marcador). Ante cualquier necesidad de recuperar un dump podado localmente, descargarlo desde `s3://turnobot-backups-528120377808-us-east-2-an/postgres/YYYY/MM/<dump>` junto con su `.sha256` y verificar el hash antes de restaurar.
+
+### Transición inicial: INITIAL_PROTECTED y replacement_ready
+
+`backup_retention.py` define `INITIAL_PROTECTED` como el conjunto de siete dumps baseline que deben
+permanecer protegidos durante la primera aplicación de la política 3/2/2. Mientras
+`replacement_ready` sea `false`, estos siete dumps no son elegibles para borrado aunque
+el algoritmo normal de retención los marcaría como candidatos. Esto permite que existan
+backups diarios adicionales (el backup más reciente de cada día) sin que el límite de
+siete puntos se aplique prematuramente. El conjunto `keep` puede así superar temporalmente
+siete elementos. Una vez que `replacement_ready` pasa a `true` (tras confirmar que los
+backups diarios recientes cubren los mismos días que los baseline), la protección se
+levanta y el objetivo normal de hasta siete puntos disjuntos (3 diarios + 2 semanales +
+2 mensuales) entra en vigor. No aplicar una poda basándose únicamente en el límite
+normal de siete sin revisar el estado de transición.
 
 ### Conciliación de marcadores, punteros y dumps históricos (verificado 2026-12-05)
 

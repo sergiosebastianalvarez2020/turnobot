@@ -95,7 +95,7 @@ o filesystem que la contiene. La documentación no identifica si
 `/var/lib/turnobot/media` está en el filesystem raíz, dentro de un volumen o en
 un punto de montaje independiente; no asumir que existe un EBS dedicado. Las
 unidades propuestas omiten intencionalmente `RequiresMountsFor=` hasta que el
-El montaje previsto debe confirmarse en una ventana operativa autorizada. Los backups
+montaje previsto se confirme en una ventana operativa autorizada. Los backups
 de PostgreSQL y el envío de dumps a S3 no incluyen `/var/lib/turnobot/media`; la
 propuesta de backup periódico de media vive en
 `deploy/systemd-aws-proposal/turnobot-backup-media.service` y `.timer` (05:00 UTC,
