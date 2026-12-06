@@ -49,15 +49,13 @@ def test_d15_statement_timeout_triggers_rollback_and_reexecution(
     hacer rollback completo y permitir reejecución exitosa.
 
     Pasos:
-    1. Configurar PG_STATEMENT_TIMEOUT corto (1s) vía monkeypatch.
-    2. Aplicar baseline 001 (sin migraciones lentas).
+    1. Aplicar baseline 001 con timeout normal.
+    2. Configurar PG_STATEMENT_TIMEOUT corto (1s) vía monkeypatch.
     3. Añadir migración lenta (pg_sleep(5)) y ejecutar -> debe fallar por timeout.
     4. Verificar: tabla no existe, schema_migrations sin versión 2.
-    5. Restaurar timeout original, reejecutar con pg_sleep(0.1) -> éxito.
+    5. Restaurar el timeout normal y comprobar la reejecución.
     """
     import database.pg_pool as pg_pool
-
-    monkeypatch.setattr(pg_pool, "PG_STATEMENT_TIMEOUT", "1s")
 
     pg_enabled = os.getenv(
         "TURNOBOT_PG_URL", "postgresql://turnobot_test:turnobot_test_pass@127.0.0.1:5433/postgres"
@@ -73,12 +71,14 @@ def test_d15_statement_timeout_triggers_rollback_and_reexecution(
         tmp_migrations.mkdir()
         shutil.copy(INITIAL_SCHEMA_PATH, tmp_migrations / "001_initial_schema.sql")
 
-        # PASO 1: Solo baseline 001
+        # PASO 1: Solo baseline 001 (timeout normal)
         result1 = pgm.run_migrations(conninfo, migrations_dir=tmp_migrations, allow_external=True)
         assert [item.version for item in result1.applied] == [1]
 
         # PASO 2: Añadir migración lenta y ejecutar -> debe fallar por timeout
         (tmp_migrations / "002_slow.sql").write_text("SELECT pg_sleep(5);", encoding="utf-8")
+
+        monkeypatch.setattr(pg_pool, "PG_STATEMENT_TIMEOUT", "1s")
 
         try:
             pgm.run_migrations(conninfo, migrations_dir=tmp_migrations, allow_external=True)
