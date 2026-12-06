@@ -1,0 +1,12 @@
+[Unit]
+Description=TurnoBot - Planificación diaria no destructiva de retención (04:00 UTC)
+# Propuesta AWS: debe permanecer deshabilitado hasta autorización y cutover.
+# Solo ejecuta planificación (--mode plan --remote-verify); nunca elimina backups.
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+Unit=turnobot-backup-retention-plan.service
+
+[Install]
+WantedBy=timers.target

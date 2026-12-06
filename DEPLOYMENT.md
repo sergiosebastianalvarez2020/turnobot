@@ -96,10 +96,11 @@ o filesystem que la contiene. La documentación no identifica si
 un punto de montaje independiente; no asumir que existe un EBS dedicado. Las
 unidades propuestas omiten intencionalmente `RequiresMountsFor=` hasta que el
 montaje previsto se confirme en una ventana operativa autorizada. Los backups
-de PostgreSQL y el envío de dumps a S3 no incluyen
-este directorio; definir y verificar por separado una política de backup y
-restauración de media. La configuración actualmente activa en AWS no se puede
-confirmar desde este repositorio.
+de PostgreSQL y el envío de dumps a S3 no incluyen `/var/lib/turnobot/media`; la
+propuesta de backup periódico de media vive en
+`deploy/systemd-aws-proposal/turnobot-backup-media.service` y `.timer` (05:00 UTC,
+deshabilitado hasta aprobación y cutover). Ver [docs/BACKUPS.md](docs/BACKUPS.md)
+y [deploy/systemd-aws-proposal/README.md](deploy/systemd-aws-proposal/README.md).
 
 Las cargas conservan los topes por campo: logo 512 KB, favicon 64 KB y portada
 y fondo de cabecera 2 MB cada uno. El máximo global de 512 KB sigue vigente
@@ -351,8 +352,11 @@ producción aborta con error sin tocarla. El mismo nombre en otro servidor no
 se considera peligroso.
 
 En OCI, los units `turnobot-backup*` programan el backup y su verificación.
-El timer `turnobot-backup-prune.timer` ejecuta el pruner SQLite sobre
-`database/backups`; no retiene ni elimina dumps de `backups_pg/`.
+El timer `turnobot-backup-prune.timer` en OCI ejecuta `prune_backups.py` sobre
+`database/backups`; en AWS, `turnobot-backup-prune.timer` está deshabilitado y
+debe reemplazarse por `backup_retention.py` (política 3/2/2, unidades propuestas
+`turnobot-backup-retention-plan.*` y `turnobot-backup-retention-apply.service`).
+Ver [docs/BACKUPS.md](docs/BACKUPS.md).
 
 ### SQLite legacy
 

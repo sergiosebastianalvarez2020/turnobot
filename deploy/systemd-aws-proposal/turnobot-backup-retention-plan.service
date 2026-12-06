@@ -1,0 +1,19 @@
+[Unit]
+Description=TurnoBot - Planificación no destructiva de retención 3/2/2 (PostgreSQL)
+# Propuesta AWS: reemplaza a turnobot-backup-prune.service (prune_backups.py legacy).
+# Nunca ejecuta --mode apply ni --emit-manifest; solo reporta el plan en JSON.
+Wants=network-online.target
+After=network-online.target turnobot-backup.service
+OnFailure=turnobot-failure-notify@%N.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/turnobot
+EnvironmentFile=/etc/turnobot.env
+Environment=PYTHONPATH=/home/ubuntu/turnobot
+TimeoutStartSec=900
+ExecStart=/home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_retention.py --mode plan --remote-verify --backups-dir /home/ubuntu/turnobot/backups_pg --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads --json
+NoNewPrivileges=true
+PrivateTmp=true

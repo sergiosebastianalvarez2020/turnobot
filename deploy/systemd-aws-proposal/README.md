@@ -11,13 +11,21 @@ commit `f200b7d5d024b44bc5e3cf3ce35375ea6eab026d` (`main`). Esta evidencia corre
 solo a la base indicada, no a los cambios de esta rama. La instalación en AWS requiere
 autorización explícita y ventana de cutover.
 
+**Evidencia de CI de la rama `ops/backup-media-retention-recovery-alignment`:**
+[GitHub Actions run del merge de `origin/main`](https://github.com/sergiosebastianalvarez2020/turnobot/actions) (commit
+`580538747c488a335cc0ed2f327efdbc2e42c5b7`). Esta evidencia corresponde a la fusión de
+`origin/main` (que incluye los cambios de la PR #51 y la PR #50) en la rama de backups. La
+instalación en AWS requiere autorización explícita y ventana de cutover.
+
 ## Contenido
 
 | Tarea | Servicio | Timer | Horario (paridad con OCI) |
 |---|---|---|---|
 | Recordatorios diarios | `turnobot-reminders.service` | `turnobot-reminders.timer` | `*-*-* 13:00:00` UTC |
 | Reintento notificaciones (15 min) | `turnobot-retry-notifications.service` | `turnobot-retry-notifications.timer` | `*:0/15` |
-| Poda de backups PG | `turnobot-backup-prune.service` | `turnobot-backup-prune.timer` | `*-*-* 04:00:00` UTC |
+| Poda / retención PG (planificación) | `turnobot-backup-retention-plan.service` | `turnobot-backup-retention-plan.timer` | `*-*-* 04:00:00` UTC (no destructivo) |
+| Poda / retención PG (aplicación) | `turnobot-backup-retention-apply.service` | ejecución manual | exige manifiesto HMAC + `--remote-verify` |
+| Backup periódico de media | `turnobot-backup-media.service` | `turnobot-backup-media.timer` | `*-*-* 05:00:00` UTC |
 | Verificación backup PG | `turnobot-backup-verify.service` | `turnobot-backup-verify.timer` | `Sun *-*-* 04:30:00` UTC |
 | Subida backup PG a S3 | `turnobot-backup-s3.service` | drop-in `ExecStartPost` en `turnobot-backup.service` | tras backup local exitoso; reintenta pendientes por marcadores |
 | Recuperación S3 pendientes | `turnobot-backup-s3-recovery.service` | `turnobot-backup-s3-recovery.timer` | cada 30 min; `Persistent=true` + `OnBootSec=5min` |
@@ -115,15 +123,25 @@ en systemd en esta etapa.
    `/etc/turnobot.env` (DATABASE_URL y config de app) **más** `/etc/turnobot-monitoring.env`
    (SMTP_*), porque en AWS los secretos SMTP están solo en el segundo. En OCI están en un solo
    archivo. Así **no se modifican los archivos de entorno existentes**.
-3. Poda: se añade explícito `--dir /home/ubuntu/turnobot/backups_pg`. La plantilla OCI (y la
-   unidad activa en OCI) corren sin `--dir`, con lo cual operan sobre `database/backups`
-   (SQLite heredado) y **no podan** los dumps PostgreSQL (evidenciado en OCI: journal prune
-   del 26/10 solo preserva, y `backups_pg` acumula 29 dumps).
-4. `OnFailure=turnobot-failure-notify@%N.service` va inline en cada `[Unit]` (sin drop-ins
+3. Retención PostgreSQL 3/2/2: reemplaza `turnobot-backup-prune.*` (`prune_backups.py` legacy)
+   por `turnobot-backup-retention-plan.service`/`.timer` (solo `--mode plan --remote-verify`,
+   nunca elimina ni emite manifiestos) y `turnobot-backup-retention-apply.service` (manual,
+   exige `/etc/turnobot-retention-apply.env` con `TURNOBOT_RETENTION_MANIFEST_KEY` y
+   `TURNOBOT_RETENTION_MANIFEST_PATH`, `--mode apply --remote-verify`). En el cutover,
+   deshabilitar y retirar `turnobot-backup-prune.*` para no mantener dos mecanismos.
+4. Backup periódico de media: `turnobot-backup-media.service`/`.timer` (`*-*-* 05:00:00` UTC,
+    `TimeoutStartSec=3600`, `--media-dir /var/lib/turnobot/media --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads`).
+    Comparte `/var/lib/turnobot/.media.lock` y el directorio de estado; los horarios separados reducen
+    la competencia entre tareas. No garantizan ausencia de solapamientos si una ejecución anterior
+    supera su ventana. `After=` establece orden entre unidades, pero no constituye exclusión mutua ni
+    garantiza que una ejecución prolongada haya finalizado. El lock compartido protege las operaciones
+    que efectivamente utilizan ese mismo lock. No afirmar que existe un lock global para todos los
+    backups. Permanece deshabilitado hasta autorización.
+5. `OnFailure=turnobot-failure-notify@%N.service` va inline en cada `[Unit]` (sin drop-ins
    para `OnFailure`), alineado con el template del healthcheck ya instalado en AWS. El único
    drop-in de esta propuesta es `turnobot-backup.service.d/s3-upload.conf` (`ExecStartPost`
    que dispara la subida S3).
-5. Timer de poda: `After=network.target turnobot-backup.service` mantenido (paridad OCI).
+6. Timer de planificación de retención: `After=network-online.target turnobot-backup.service`.
 
 ## Comandos de instalación propuestos (NO ejecutar sin autorización)
 
@@ -147,7 +165,8 @@ sudo systemctl daemon-reload
 # drop-in) y systemd carga turnobot-backup.service.d/s3-upload.conf desde la
 # ruta de drop-ins.
 systemd-analyze verify \
-  /etc/systemd/system/turnobot-{reminders,retry-notifications,backup-prune,backup-verify}.{service,timer} \
+  /etc/systemd/system/turnobot-{reminders,retry-notifications,backup-retention-plan,backup-verify,backup-media}.{service,timer} \
+  /etc/systemd/system/turnobot-backup-retention-apply.service \
   /etc/systemd/system/turnobot-backup.service \
   /etc/systemd/system/turnobot-backup-s3.service \
   /etc/systemd/system/turnobot-backup-s3-recovery.service \
@@ -156,12 +175,14 @@ systemd-analyze verify \
 # 2) Prueba de una sola pasada de cada script SIN tocar scheduling (sudo del operador)
 sudo -u ubuntu env $(cat /etc/turnobot.env | xargs) $(cat /etc/turnobot-monitoring.env | xargs) \
   /home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/send_reminders.py     # dry: notifica y sale
-sudo -u ubuntu /home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/prune_backups.py \
-  --dir /home/ubuntu/turnobot/backups_pg    # DRY-RUN por defecto: solo muestra plan
+sudo -u ubuntu /home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_retention.py \
+  --mode plan --remote-verify --backups-dir /home/ubuntu/turnobot/backups_pg --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads
 
 # 3) Activación (recién con aprobación explícita y ventana de cutover)
+#    Nota: mantener turnobot-backup-prune.timer deshabilitado/retirado y NO activar
+#    turnobot-backup-media.timer ni turnobot-backup-s3-recovery.timer sin aprobación.
 sudo systemctl enable --now turnobot-retry-notifications.timer turnobot-reminders.timer \
-  turnobot-backup-prune.timer turnobot-backup-verify.timer turnobot-backup-s3-recovery.timer
+  turnobot-backup-retention-plan.timer turnobot-backup-verify.timer
 
 # 4) En cutover (con autorización): desactivar los 4 timers equivalentes en OCI
 #    sudo systemctl disable --now turnobot-{reminders,retry-notifications}-{*}t* ...
@@ -177,8 +198,14 @@ sudo systemctl enable --now turnobot-retry-notifications.timer turnobot-reminder
   de si se repara el `PUBLIC_BASE_URL` de OCI o se apaga).
 - **Pérdida de backups**: la poda nunca borra el dump más reciente ni los del día en curso,
   ignora symlinks, no sale del directorio, aborta si el plan supera 1000 borrados y deja
-  PRESERVED todo lo que no matchee el patrón automático. Retención resultante: 7 diarios +
-  4 semanales + 6 mensuales por formato.
+  PRESERVED todo lo que no matchee el patrón automático. Retención legacy (OCI, `prune_backups.py`):
+  7 diarios + 4 semanales + 6 mensuales por formato. Retención AWS (`backup_retention.py`): política 3/2/2
+  (3 diarios + 2 semanales + 2 mensuales = máx. 7 puntos disjuntos). `backup_retention.py`
+  genera inicialmente un plan no destructivo. Aplica únicamente con manifiesto firmado y verificación
+  remota. Protege los siete dumps baseline definidos en `INITIAL_PROTECTED` mientras
+  `replacement_ready` sea false. Durante esa transición, `keep` puede superar temporalmente
+  siete cuando existen backups diarios adicionales. El objetivo normal de hasta siete puntos
+  disjuntos se aplica una vez completada la transición.
 - **Backoff de reintentos**: el intervalo real vive en BD (`next_retry_at` por fila,
   calculado con `retry_count`), el timer de 15 min solo actúa como poller — no reenvía
   más rápido que el backoff configurado.
@@ -288,6 +315,29 @@ Si Versioning está habilitado, DeleteObject sin VersionId crea un delete marker
 upload_file usa multipart a partir del umbral configurado; para SSE-KMS AWS requiere kms:GenerateDataKey en cargas simples, y kms:GenerateDataKey más kms:Decrypt para multipart. Descargar objetos SSE-KMS requiere kms:Decrypt. Para SSE-S3 no hacen falta permisos KMS. No se conoce el ARN ni tipo de clave efectivo, así que no se inventa un recurso KMS en el JSON; si el bucket usa SSE-KMS, preparar una declaración separada con ARN real, región correcta y permiso en la key policy.
 
 Fuentes oficiales: HeadObject (https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html), acciones S3 (https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html), Versioning (https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), DeleteObject (https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html), Object Lock (https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html) y permisos SSE-KMS (https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html).
+### Auditoría administrativa S3/IAM de solo lectura
+
+Para verificar el estado real del bucket `turnobot-backups-528120377808-us-east-2-an`
+sin otorgar permisos de escritura ni modificación, usar la política mínima propuesta en
+`deploy/systemd-aws-proposal/turnobot-backup-s3-audit-readonly-policy.proposal.json`
+(acciones `s3:GetBucketLocation`, `s3:GetBucketVersioning`, `s3:GetEncryptionConfiguration`,
+`s3:GetBucketPublicAccessBlock`, `s3:GetBucketOwnershipControls`,
+`s3:GetLifecycleConfiguration`, `s3:GetBucketPolicy`, `s3:GetBucketPolicyStatus`,
+`s3:GetBucketAcl` y `s3:ListBucket`, limitadas al ARN del bucket). Comandos de consulta para el administrador:
+
+```bash
+BUCKET=turnobot-backups-528120377808-us-east-2-an
+aws s3api get-bucket-location --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-versioning --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-encryption --bucket "$BUCKET" --region us-east-2
+aws s3api get-public-access-block --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-ownership-controls --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-lifecycle-configuration --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-policy --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-policy-status --bucket "$BUCKET" --region us-east-2
+aws s3api get-bucket-acl --bucket "$BUCKET" --region us-east-2
+```
+
 ### Alertas IAM relacionadas
 
 Ver `BACKUP_S3_ALERTING_PROPOSAL.md` §3: `AccessDenied`, `InvalidAccessKeyId`,

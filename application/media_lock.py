@@ -20,6 +20,10 @@ class MediaLockError(RuntimeError):
     """El bloqueo de media no se pudo adquirir de forma segura."""
 
 
+class MediaLockTimeoutError(MediaLockError):
+    """Expiró el tiempo de espera al intentar adquirir el lock de media."""
+
+
 class _LockState:
     def __init__(self) -> None:
         self.condition = threading.Condition()
@@ -100,8 +104,10 @@ def _resolve_timeout(
     return timeout, time.monotonic() + timeout
 
 
-def _timeout_error(path: Path, timeout_seconds: float) -> MediaLockError:
-    return MediaLockError(f"Timeout de {timeout_seconds:g}s al adquirir el lock de media: {path}")
+def _timeout_error(path: Path, timeout_seconds: float) -> MediaLockTimeoutError:
+    return MediaLockTimeoutError(
+        f"Timeout de {timeout_seconds:g}s al adquirir el lock de media: {path}"
+    )
 
 
 def _wait_for_lock_retry(path: Path, deadline: float, timeout_seconds: float) -> None:

@@ -1,0 +1,22 @@
+[Unit]
+Description=TurnoBot - Aplicación manual de retención 3/2/2 con manifiesto HMAC (PostgreSQL)
+# Propuesta AWS: ejecución exclusivamente manual (sin timer asociado).
+# Requiere /etc/turnobot-retention-apply.env con:
+#   TURNOBOT_RETENTION_MANIFEST_KEY=<clave HMAC>
+#   TURNOBOT_RETENTION_MANIFEST_PATH=/ruta/al/manifest.json (TTL 900s)
+Wants=network-online.target
+After=network-online.target turnobot-backup.service
+OnFailure=turnobot-failure-notify@%N.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/turnobot
+EnvironmentFile=/etc/turnobot.env
+EnvironmentFile=/etc/turnobot-retention-apply.env
+Environment=PYTHONPATH=/home/ubuntu/turnobot
+TimeoutStartSec=900
+ExecStart=/bin/bash -c 'set -euo pipefail; [ -n "${TURNOBOT_RETENTION_MANIFEST_KEY:-}" ] || { echo "ERROR: falta TURNOBOT_RETENTION_MANIFEST_KEY" >&2; exit 2; }; [ -n "${TURNOBOT_RETENTION_MANIFEST_PATH:-}" ] || { echo "ERROR: falta TURNOBOT_RETENTION_MANIFEST_PATH" >&2; exit 2; }; [ ! -L "$TURNOBOT_RETENTION_MANIFEST_PATH" ] && [ -f "$TURNOBOT_RETENTION_MANIFEST_PATH" ] || { echo "ERROR: manifiesto invalido: $TURNOBOT_RETENTION_MANIFEST_PATH" >&2; exit 3; }; exec /home/ubuntu/turnobot/.venv312/bin/python /home/ubuntu/turnobot/scripts/backup_retention.py --mode apply --manifest "$TURNOBOT_RETENTION_MANIFEST_PATH" --remote-verify --backups-dir /home/ubuntu/turnobot/backups_pg --state-dir /home/ubuntu/turnobot/state/s3_backup_uploads'
+NoNewPrivileges=true
+PrivateTmp=true
