@@ -11,6 +11,12 @@ commit `f200b7d5d024b44bc5e3cf3ce35375ea6eab026d` (`main`). Esta evidencia corre
 solo a la base indicada, no a los cambios de esta rama. La instalación en AWS requiere
 autorización explícita y ventana de cutover.
 
+**Evidencia de CI de la rama `ops/backup-media-retention-recovery-alignment`:**
+[GitHub Actions run del merge de `origin/main`](https://github.com/sergiosebastianalvarez2020/turnobot/actions) (commit
+`580538747c488a335cc0ed2f327efdbc2e42c5b7`). Esta evidencia corresponde a la fusión de
+`origin/main` (que incluye los cambios de la PR #51 y la PR #50) en la rama de backups. La
+instalación en AWS requiere autorización explícita y ventana de cutover.
+
 ## Contenido
 
 | Tarea | Servicio | Timer | Horario (paridad con OCI) |

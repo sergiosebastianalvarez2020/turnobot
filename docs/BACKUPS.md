@@ -108,11 +108,25 @@ permanecer protegidos durante la primera aplicación de la política 3/2/2. Mien
 el algoritmo normal de retención los marcaría como candidatos. Esto permite que existan
 backups diarios adicionales (el backup más reciente de cada día) sin que el límite de
 siete puntos se aplique prematuramente. El conjunto `keep` puede así superar temporalmente
-siete elementos. Una vez que `replacement_ready` pasa a `true` (tras confirmar que los
-backups diarios recientes cubren los mismos días que los baseline), la protección se
-levanta y el objetivo normal de hasta siete puntos disjuntos (3 diarios + 2 semanales +
-2 mensuales) entra en vigor. No aplicar una poda basándose únicamente en el límite
-normal de siete sin revisar el estado de transición.
+siete elementos.
+
+`replacement_ready` pasa a `true` cuando, entre los backups **no protegidos** (es decir, excluidos
+los de `INITIAL_PROTECTED`), existen al menos:
+- 3 puntos diarios (el backup más reciente de cada uno de los últimos 3 días),
+- 2 puntos semanales (el más reciente de cada una de las últimas 2 semanas ISO),
+- 2 puntos mensuales (el más reciente de cada uno de los últimos 2 meses ISO),
+
+todos con formato CUSTOM, integridad verificada (`pg_restore --list`), sidecar válido, marcador
+`.uploaded` válido y evidencia remota verificada (SHA-256 del objeto remoto coincidente con el
+sidecar y el manifiesto).
+
+No se verifica emparejamiento fecha a fecha contra los baseline protegidos; se verifica la
+disponibilidad de puntos diarios, semanales y mensuales disjuntos entre los no protegidos.
+
+Una vez que `replacement_ready` es `true`, la protección de `INITIAL_PROTECTED` se levanta y el
+objetivo normal de hasta siete puntos disjuntos (3 diarios + 2 semanales + 2 mensuales) entra en
+vigor. No aplicar una poda basándose únicamente en el límite normal de siete sin revisar el
+estado de transición.
 
 ### Conciliación de marcadores, punteros y dumps históricos (verificado 2026-12-05)
 

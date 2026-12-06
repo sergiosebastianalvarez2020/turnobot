@@ -1,8 +1,10 @@
 [Unit]
 Description=TurnoBot - Backup periódico de media a S3
 # Propuesta AWS: no instalado ni activado en producción.
-# Se ejecuta tras los jobs de PostgreSQL y no se solapa con backup_recovery_set
-# porque comparte /var/lib/turnobot/.media.lock y el directorio de estado.
+# After= solo establece orden de arranque entre unidades; no inicia ni espera
+# por sí mismo una unidad independiente. El lock de media protege la captura
+# local de negocio; no impide el solapamiento de toda la ejecución ni de las
+# subidas S3 ajenas a este lock.
 Wants=network-online.target
 After=network-online.target turnobot-backup.service turnobot-backup-recovery-set.service
 OnFailure=turnobot-failure-notify@%N.service

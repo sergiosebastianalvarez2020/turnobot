@@ -1,7 +1,10 @@
 [Unit]
 Description=TurnoBot - Backup periódico diario de media (05:00 UTC)
 # Propuesta AWS: debe permanecer deshabilitado hasta autorización y cutover.
-# Horario elegido (05:00 UTC) evita solaparse con:
+# Horario elegido (05:00 UTC): separación nominal de horarios para reducir
+# la competencia habitual entre tareas. No garantiza ausencia de solapamientos
+# si una ejecución previa supera su ventana programada.
+# Referencia horaria:
 # - turnobot-backup.timer (03:30 UTC)
 # - turnobot-backup-retention-plan.timer (04:00 UTC)
 # - turnobot-backup-verify.timer (domingos 04:30 UTC)
