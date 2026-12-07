@@ -439,7 +439,10 @@ class AIProviderRouter:
                     provider_name, start_global, total_http_attempts, last_error
                 )
 
-            provider_timeout = min(time_per_provider, remaining)
+            if provider_name == "gemini" and remaining >= 10.0:
+                provider_timeout = min(max(time_per_provider, 10.0), remaining)
+            else:
+                provider_timeout = min(time_per_provider, remaining)
 
             prepared = self._prepare_attempt(provider_entry, model)
             if prepared is None:

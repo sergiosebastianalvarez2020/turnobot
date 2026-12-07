@@ -831,7 +831,7 @@ def superadmin_ia_probar(provider_id):
         instance = provider_cls()
         contents = [{"role": "user", "parts": [{"text": "Responde únicamente con la palabra OK."}]}]
         response, _attempt, error_info = instance.generate(
-            contents, None, api_key=api_key, model=provider.get("model") or None, timeout_s=5.0
+            contents, None, api_key=api_key, model=provider.get("model") or None, timeout_s=10.0
         )
         if response is None:
             category, error_type = error_info or ("unknown", "UnknownError")

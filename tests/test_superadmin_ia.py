@@ -209,3 +209,35 @@ def test_guardar_editar_campo_active_ausente_preserva(ia_env, monkeypatch):
 
     assert response.status_code == 302
     assert update.call_args.kwargs["active"] is None
+
+
+def test_probar_conexion_usa_timeout_10s(ia_env, monkeypatch):
+    application, superadmin_routes = ia_env
+    captured = {}
+
+    class FakeGeminiProvider:
+        def generate(self, contents, config, **kwargs):
+            captured["timeout_s"] = kwargs.get("timeout_s")
+            return MagicMock(text="OK"), 1, None
+
+    monkeypatch.setitem(superadmin_routes._TEST_PROVIDER_CLASSES, "gemini", FakeGeminiProvider)
+    monkeypatch.setattr(
+        superadmin_routes,
+        "get_ai_provider",
+        lambda pid: {
+            "id": pid,
+            "provider": "gemini",
+            "model": "gemini-3.5-flash",
+            "has_credentials": True,
+        },
+    )
+    monkeypatch.setattr(superadmin_routes, "get_decrypted_api_key", lambda pid: "AIza-fake-key")
+    monkeypatch.setattr(superadmin_routes.platform_service, "log_platform_action", MagicMock())
+
+    with application.test_request_context(
+        "/superadmin/ia/probar/1", method="POST", data={"csrf_token": "token"}
+    ):
+        response = superadmin_routes.superadmin_ia_probar(1)
+
+    assert response.status_code == 302
+    assert captured["timeout_s"] == 10.0
