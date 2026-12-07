@@ -37,7 +37,7 @@ logger = logging.getLogger("turnobot.ai.router")
 # Tiempo máximo global de ejecución en segundos (backoff acotado incluido).
 # Presupuesto total: 20s. Se reserva tiempo suficiente para que cada
 # proveedor activo tenga una oportunidad real de responder.
-_MAX_GLOBAL_TIMEOUT_S = 20
+_MAX_GLOBAL_TIMEOUT_S = 30
 
 # Mensaje de contingencia cuando todos los proveedores fallan.
 _CONTINGENCY_MESSAGE = (
@@ -439,7 +439,10 @@ class AIProviderRouter:
                     provider_name, start_global, total_http_attempts, last_error
                 )
 
-            provider_timeout = min(time_per_provider, remaining)
+            if provider_name == "gemini" and remaining >= 10.0:
+                provider_timeout = min(max(time_per_provider, 10.0), remaining)
+            else:
+                provider_timeout = min(time_per_provider, remaining)
 
             prepared = self._prepare_attempt(provider_entry, model)
             if prepared is None:

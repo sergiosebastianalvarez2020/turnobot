@@ -949,10 +949,10 @@ class TestTimeoutBudget:
     """E: Timeouts y presupuesto total."""
 
     def test_router_global_timeout_is_20s(self):
-        """E: El timeout global del router es 20 segundos."""
+        """E: El timeout global del router es 30 segundos."""
         from services.ai_router import _MAX_GLOBAL_TIMEOUT_S
 
-        assert _MAX_GLOBAL_TIMEOUT_S == 20
+        assert _MAX_GLOBAL_TIMEOUT_S == 30
 
     def test_gemini_default_timeout_is_8s(self):
         """E: El timeout por defecto de Gemini es 8 segundos."""
@@ -1977,3 +1977,205 @@ class TestGeminiUnknownErrorFallback:
                 assert error is None
                 mock_gemini_gen.assert_called_once()
                 mock_groq_gen.assert_called_once()
+
+
+# ------------------------------------------------------------------
+# Pruebas: Timeout mínimo de 10s para Gemini
+# ------------------------------------------------------------------
+
+
+class TestGeminiMinimumTimeout:
+    """Verifica que Gemini nunca reciba un deadline menor a 10.000 ms."""
+
+    def test_default_gemini_timeout_is_10000_ms(self, monkeypatch):
+        from services import ai as ai_service
+
+        monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
+        ai_service._clients.clear()
+        captured = {}
+
+        def fake_client(api_key=None, http_options=None):
+            captured["timeout"] = getattr(http_options, "timeout", None)
+            return MagicMock()
+
+        monkeypatch.setattr(ai_service.genai, "Client", fake_client)
+        ai_service.get_gemini_client(api_key="test-key-default")
+        assert captured["timeout"] == 10000
+
+    def test_call_gemini_clamps_timeout_to_10000_ms(self, monkeypatch):
+        from services import ai as ai_service
+
+        monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
+        captured = {}
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = MagicMock(text="OK")
+
+        def fake_get_client(api_key=None, timeout_ms=None):
+            captured["timeout_ms"] = timeout_ms
+            return mock_client
+
+        monkeypatch.setattr(ai_service, "get_gemini_client", fake_get_client)
+        resp, attempts, err = ai_service._call_gemini_with_retry(
+            [], None, api_key="k", timeout_s=5.0, deadline_s=None
+        )
+        assert resp is not None
+        assert attempts == 1
+        assert err is None
+        assert captured["timeout_ms"] == 10000
+
+    def test_call_gemini_aborts_when_remaining_below_10000_ms(self, monkeypatch):
+        from services import ai as ai_service
+
+        mock_get_client = MagicMock()
+        monkeypatch.setattr(ai_service, "get_gemini_client", mock_get_client)
+        monkeypatch.setattr(ai_service, "monotonic", lambda: 100.0)
+
+        resp, attempts, err = ai_service._call_gemini_with_retry(
+            [], None, api_key="k", timeout_s=10.0, deadline_s=104.0
+        )
+        assert resp is None
+        assert attempts == 0
+        assert err is not None
+        assert err[1] == "GlobalTimeout"
+        assert err.fallback_next_provider is True
+        mock_get_client.assert_not_called()
+
+    def test_router_gives_gemini_10s_with_multiple_providers_and_preserves_others(
+        self, monkeypatch
+    ):
+        from services.ai_router import ProviderError
+
+        r = router
+
+        providers = [
+            {
+                "id": 1,
+                "provider": "gemini",
+                "model": "gemini-3.5-flash",
+                "priority": 1,
+                "active": True,
+            },
+            {
+                "id": 2,
+                "provider": "groq",
+                "model": "llama-3.1-8b-instant",
+                "priority": 2,
+                "active": True,
+            },
+            {
+                "id": 3,
+                "provider": "openrouter",
+                "model": "openrouter/auto",
+                "priority": 3,
+                "active": True,
+            },
+            {
+                "id": 4,
+                "provider": "cerebras",
+                "model": "llama3.1-8b",
+                "priority": 4,
+                "active": True,
+            },
+        ]
+        monkeypatch.setattr(r, "_get_active_providers", lambda: providers)
+        recorded_timeouts = {}
+
+        class FakeGemini:
+            def generate(self, contents, config, **kwargs):
+                recorded_timeouts["gemini"] = kwargs.get("timeout_s")
+                return (
+                    None,
+                    1,
+                    ProviderError("rate_limit", "RateLimit", fallback_next_provider=True),
+                )
+
+        class FakeGroq:
+            def generate(self, contents, config, **kwargs):
+                recorded_timeouts["groq"] = kwargs.get("timeout_s")
+                return MagicMock(text="OK"), 1, None
+
+        monkeypatch.setattr(
+            r,
+            "_prepare_attempt",
+            lambda entry, model: (
+                (FakeGemini() if entry["provider"] == "gemini" else FakeGroq()),
+                "k",
+                entry["model"],
+            ),
+        )
+        now = {"t": 100.0}
+        monkeypatch.setattr("services.ai_router.time.monotonic", lambda: now["t"])
+
+        resp, attempts, err = r.generate([], None, business_id=1)
+        assert resp is not None
+        assert err is None
+        assert recorded_timeouts["gemini"] == 10.0
+        assert recorded_timeouts["groq"] == 7.5
+
+    def test_global_timeout_budget_is_30_seconds_with_2_3_4_providers(self, monkeypatch):
+        from services.ai_router import _MAX_GLOBAL_TIMEOUT_S, ProviderError
+
+        assert _MAX_GLOBAL_TIMEOUT_S == 30
+        r = router
+
+        for count, expected_other in [(2, 10.0), (3, 10.0), (4, 7.5)]:
+            providers = [
+                {
+                    "id": 1,
+                    "provider": "gemini",
+                    "model": "gemini-3.5-flash",
+                    "priority": 1,
+                    "active": True,
+                },
+                {
+                    "id": 2,
+                    "provider": "groq",
+                    "model": "llama-3.1-8b-instant",
+                    "priority": 2,
+                    "active": True,
+                },
+                {
+                    "id": 3,
+                    "provider": "openrouter",
+                    "model": "openrouter/auto",
+                    "priority": 3,
+                    "active": True,
+                },
+                {
+                    "id": 4,
+                    "provider": "cerebras",
+                    "model": "llama3.1-8b",
+                    "priority": 4,
+                    "active": True,
+                },
+            ][:count]
+            monkeypatch.setattr(r, "_get_active_providers", lambda p=providers: p)
+            recorded = {}
+
+            class FakeProvider:
+                def __init__(self, name, rec=recorded):
+                    self.name = name
+                    self.rec = rec
+
+                def generate(self, contents, config, **kwargs):
+                    self.rec[self.name] = (kwargs.get("timeout_s"), kwargs.get("deadline_s"))
+                    if self.name == "gemini":
+                        return (
+                            None,
+                            1,
+                            ProviderError("rate_limit", "RateLimit", fallback_next_provider=True),
+                        )
+                    return MagicMock(text="OK"), 1, None
+
+            monkeypatch.setattr(
+                r,
+                "_prepare_attempt",
+                lambda entry, model: (FakeProvider(entry["provider"]), "k", entry["model"]),
+            )
+            monkeypatch.setattr("services.ai_router.time.monotonic", lambda: 100.0)
+
+            resp, _, err = r.generate([], None, business_id=1)
+            assert resp is not None
+            assert err is None
+            assert recorded["gemini"] == (10.0, 130.0)
+            assert recorded["groq"] == (expected_other, 130.0)

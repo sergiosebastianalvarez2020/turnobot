@@ -77,6 +77,10 @@ def _client_cache_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
 
 
+_DEFAULT_GEMINI_TIMEOUT_MS = 10000
+_MIN_GEMINI_TIMEOUT_MS = 10000
+
+
 def get_gemini_client(api_key: str | None = None, timeout_ms: int | None = None):
     """Obtiene un cliente de Gemini aislado por credencial.
 
@@ -91,7 +95,7 @@ def get_gemini_client(api_key: str | None = None, timeout_ms: int | None = None)
 
     # La clave de caché incluye el timeout_ms para evitar reutilizar un cliente
     # con un timeout diferente cuando se solicita un tiempo menor.
-    timeout_ms = timeout_ms or int(os.getenv("GEMINI_TIMEOUT_MS", "8000"))
+    timeout_ms = timeout_ms or int(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS)))
     cache_key = _client_cache_key(key) + f":{timeout_ms}"
 
     with _clients_lock:
@@ -112,7 +116,7 @@ def invalidate_gemini_client(api_key: str | None = None):
     key = api_key or API_KEY
     if not key:
         return
-    timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "8000"))
+    timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS)))
     cache_key = _client_cache_key(key) + f":{timeout_ms}"
     with _clients_lock:
         _clients.pop(cache_key, None)
@@ -511,9 +515,11 @@ def _call_gemini_with_retry(
     model=None,
 ):
     """Llama a Gemini con reintentos acotados y devuelve solicitudes HTTP reales."""
-    configured_timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", "8000"))
+    configured_timeout_ms = max(
+        _MIN_GEMINI_TIMEOUT_MS, int(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS)))
+    )
     requested_timeout_ms = _resolve_requested_timeout_ms(timeout_s, configured_timeout_ms)
-    base_timeout_ms = min(requested_timeout_ms, configured_timeout_ms)
+    base_timeout_ms = max(_MIN_GEMINI_TIMEOUT_MS, min(requested_timeout_ms, configured_timeout_ms))
     resolved_model = model or MODEL
     http_attempts = 0
     last_error: ProviderError | None = None
@@ -521,9 +527,10 @@ def _call_gemini_with_retry(
     for attempt in range(1, MAX_RETRIES + 1):
         if deadline_s is not None:
             remaining = deadline_s - monotonic()
-            if remaining <= 0:
+            remaining_ms = int(remaining * 1000)
+            if remaining_ms < _MIN_GEMINI_TIMEOUT_MS:
                 return None, http_attempts, _gemini_deadline_error(last_error)
-            timeout_ms = min(base_timeout_ms, int(remaining * 1000))
+            timeout_ms = min(base_timeout_ms, remaining_ms)
         else:
             timeout_ms = base_timeout_ms
 
