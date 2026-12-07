@@ -1459,3 +1459,100 @@ def test_repair_mode_aborts_when_remote_is_new_upload(
 
     assert rc != EXIT_OK
     assert "repair_mode_requires_repair_required" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "unit_relpath",
+    [
+        "deploy/systemd-aws-proposal/turnobot-backup-s3.service",
+        "deploy/systemd-aws-proposal/turnobot-backup-s3-recovery.service",
+    ],
+)
+def test_systemd_s3_service_execstart_matches_upload_cli(unit_relpath: str) -> None:
+    """Los ExecStart de las unidades S3 deben invocar upload_s3_backup.py con --mode recover y --dump."""
+    import re
+    import shlex
+
+    unit_path = Path(__file__).resolve().parents[1] / unit_relpath
+    content = unit_path.read_text(encoding="utf-8")
+    exec_line = next(line for line in content.splitlines() if line.startswith("ExecStart="))
+    match = re.search(r"upload_s3_backup\.py\s+([^\n;]+)", exec_line)
+    assert match is not None, f"No se encontró invocación a upload_s3_backup.py en {unit_relpath}"
+
+    raw_args = (
+        match.group(1)
+        .replace('"$f"', "/tmp/turnobot-pg-20261206-033055.dump")
+        .replace('"$state"', "/home/ubuntu/turnobot/state/s3_backup_uploads")
+    )
+    argv = shlex.split(raw_args)
+    parsed = upload_s3_backup_script.parse_args(argv)
+    assert parsed.mode == "recover"
+    assert parsed.dump == Path("/tmp/turnobot-pg-20261206-033055.dump")
+    assert parsed.state_dir == Path("/home/ubuntu/turnobot/state/s3_backup_uploads")
+    upload_s3_backup_script.validate_args(parsed)
+
+
+def test_upload_cli_rejects_missing_mode_missing_dump_and_invalid_mode() -> None:
+    """El parser/CLI debe rechazar ausencia de --mode, ausencia de --dump y modos inválidos."""
+    with pytest.raises(SystemExit):
+        upload_s3_backup_script.parse_args(["/tmp/a.dump", "--state-dir", "/tmp/state"])
+    with pytest.raises(SystemExit):
+        upload_s3_backup_script.parse_args(["--mode", "invalid", "--dump", "/tmp/a.dump"])
+    parsed_no_dump = upload_s3_backup_script.parse_args(["--mode", "recover"])
+    assert s3_backup_main(["--mode", "recover"]) == 2
+    assert parsed_no_dump.dump is None
+
+
+def _interpret_s3_service_exit_codes(exit_codes: list[int]) -> tuple[int, int, int, int]:
+    """Replica la lógica de contadores y salida final de turnobot-backup-s3*.service."""
+    uploaded = 0
+    busy = 0
+    failed = 0
+    for rc in exit_codes:
+        if rc == 0 or rc == EXIT_ALREADY_OK:
+            uploaded += 1
+        elif rc == EXIT_LOCK_BUSY:
+            busy += 1
+        else:
+            failed += 1
+    service_rc = 0 if failed == 0 else 1
+    return uploaded, busy, failed, service_rc
+
+
+@pytest.mark.parametrize(
+    "unit_relpath",
+    [
+        "deploy/systemd-aws-proposal/turnobot-backup-s3.service",
+        "deploy/systemd-aws-proposal/turnobot-backup-s3-recovery.service",
+    ],
+)
+def test_systemd_s3_service_handles_exit_already_ok_and_lock_busy(unit_relpath: str) -> None:
+    """Los ExecStart de las unidades S3 deben tratar rc=9 como éxito, rc=75 como busy y otros como fallo."""
+    unit_path = Path(__file__).resolve().parents[1] / unit_relpath
+    exec_line = next(
+        line
+        for line in unit_path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("ExecStart=")
+    )
+    assert 'if [ "$rc" -eq 9 ]; then uploaded=$((uploaded+1));' in exec_line
+    assert 'elif [ "$rc" -eq 75 ]; then' in exec_line
+    assert "failed=$((failed+1))" in exec_line
+    assert '[ "$failed" -eq 0 ]' in exec_line
+
+
+@pytest.mark.parametrize(
+    ("exit_codes", "expected"),
+    [
+        ([0], (1, 0, 0, 0)),
+        ([EXIT_ALREADY_OK], (1, 0, 0, 0)),
+        ([EXIT_LOCK_BUSY], (0, 1, 0, 0)),
+        ([EXIT_UPLOAD], (0, 0, 1, 1)),
+        ([0, EXIT_ALREADY_OK, EXIT_LOCK_BUSY], (2, 1, 0, 0)),
+        ([0, EXIT_ALREADY_OK, EXIT_LOCK_BUSY, EXIT_UPLOAD], (2, 1, 1, 1)),
+    ],
+)
+def test_s3_service_exit_code_accounting_scenarios(
+    exit_codes: list[int], expected: tuple[int, int, int, int]
+) -> None:
+    """Valida contadores de éxito, busy, fallo y salida final para 0, 9, 75 y error real."""
+    assert _interpret_s3_service_exit_codes(exit_codes) == expected
