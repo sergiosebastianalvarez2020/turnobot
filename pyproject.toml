@@ -41,9 +41,11 @@ exclude_lines = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+force-exclude = true
 exclude = [
     "venv",
     "venv312",
+    "docs/archive",
     ".venv312",
     ".kilo",
     ".github",
