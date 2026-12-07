@@ -1,0 +1,65 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SSMDescribeInstanceInformation",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeInstanceInformation"
+      ],
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:instance/*"
+    },
+    {
+      "Sid": "SSMDescribeSessions",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeSessions"
+      ],
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:session/*"
+    },
+    {
+      "Sid": "SSMGetConnectionStatus",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetConnectionStatus"
+      ],
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:instance/*"
+    },
+    {
+      "Sid": "SSMStartSessionOwnSession",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:StartSession"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-2:528120377808:session/${aws:userid}",
+        "arn:aws:ec2:us-east-2:528120377808:instance/i-008fce10e17156007"
+      ]
+    },
+    {
+      "Sid": "SSMStartSessionSSMDocument",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:StartSession"
+      ],
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:document/SSM-SessionManagerRunShell"
+    },
+    {
+      "Sid": "SSMTerminateResumeSessionOwn",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:TerminateSession",
+        "ssm:ResumeSession"
+      ],
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:session/${aws:userid}"
+    },
+    {
+      "Sid": "SSMMessagesOpenDataChannel",
+      "Effect": "Allow",
+      "Action": [
+        "ssmmessages:OpenDataChannel"
+      ],
+      "Resource": "arn:aws:ssmmessages:us-east-2:528120377808:channel/*"
+    }
+  ]
+}

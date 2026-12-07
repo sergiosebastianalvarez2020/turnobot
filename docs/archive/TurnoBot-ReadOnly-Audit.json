@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "2.2",
+  "description": "TurnoBot fixed read-only audit v1",
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "AuditStep",
+      "inputs": {
+        "timeoutSeconds": "300",
+        "runCommand": [
+          "set -u",
+          "printf '%s\\n' '=== TURNOBOT READ ONLY AUDIT ==='",
+          "printf 'Identity: '; id -un",
+          "printf 'UID: '; id",
+          "printf 'Hostname: '; hostname",
+          "printf 'Uptime: '; uptime",
+          "printf 'Disk: '; df -h /",
+          "printf 'TurnoBot: '; systemctl is-active turnobot.service || true",
+          "printf 'PostgreSQL: '; systemctl is-active postgresql || true",
+          "printf '%s\\n' '=== AUDIT COMPLETE ==='"
+        ]
+      }
+    }
+  ]
+}

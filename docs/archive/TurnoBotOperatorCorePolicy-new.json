@@ -1,0 +1,161 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InspectTurnoBotBackupBucket",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:ListBucketMultipartUploads",
+        "s3:GetBucketLocation",
+        "s3:GetBucketVersioning",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetBucketPolicyStatus",
+        "s3:GetBucketPolicy"
+      ],
+      "Resource": "arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an"
+    },
+    {
+      "Sid": "ManageTurnoBotBackupObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject",
+        "s3:PutObjectTagging",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts",
+        "s3:CompleteMultipartUpload",
+        "s3:RestoreObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an/operator-tests/*",
+        "arn:aws:s3:::turnobot-backups-528120377808-us-east-2-an/recovery-sets/*"
+      ]
+    },
+    {
+      "Sid": "SSMRunCommand",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:us-east-2:528120377808:instance/i-008fce10e17156007"
+    },
+    {
+      "Sid": "EC2DescribeInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances"
+      ],
+      "Resource": "arn:aws:ec2:us-east-2:528120377808:instance/i-008fce10e17156007"
+    },
+    {
+      "Sid": "InspectSSMOperations",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:Describe*",
+        "ssm:GetCommandInvocation",
+        "ssm:ListCommands",
+        "ssm:ListCommandInvocations",
+        "ssm:GetConnectionStatus",
+        "ssm:GetDocument",
+        "ssm:ListDocuments",
+        "ssm:ListDocumentVersions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "StartTurnoBotSession",
+      "Effect": "Allow",
+      "Action": "ssm:StartSession",
+      "Resource": [
+        "arn:aws:ec2:us-east-2:528120377808:instance/i-008fce10e17156007",
+        "arn:aws:ssm:us-east-2:528120377808:document/SSM-SessionManagerRunShell"
+      ]
+    },
+    {
+      "Sid": "StartTurnoBotSessionOwn",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:TerminateSession",
+        "ssm:ResumeSession",
+        "ssmmessages:OpenDataChannel"
+      ],
+      "Resource": "arn:aws:ssm:*:*:session/*",
+      "Condition": {
+        "StringEquals": {
+          "ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"
+        }
+      }
+    },
+    {
+      "Sid": "CloudWatchReadAccess",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:Describe*",
+        "cloudwatch:Get*",
+        "cloudwatch:List*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageTurnoBotAlarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:EnableAlarmActions",
+        "cloudwatch:DisableAlarmActions",
+        "cloudwatch:SetAlarmState"
+      ],
+      "Resource": "arn:aws:cloudwatch:us-east-2:528120377808:alarm:TurnoBot-*"
+    },
+    {
+      "Sid": "CloudWatchLogsRead",
+      "Effect": "Allow",
+      "Action": [
+        "logs:Describe*",
+        "logs:Get*",
+        "logs:FilterLogEvents",
+        "logs:StartQuery",
+        "logs:StopQuery",
+        "logs:GetQueryResults"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageTurnoBotLogGroups",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:PutRetentionPolicy"
+      ],
+      "Resource": "arn:aws:logs:us-east-2:528120377808:log-group:*turnobot*"
+    },
+    {
+      "Sid": "WriteTurnoBotLogStreams",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:us-east-2:528120377808:log-group:*turnobot*:log-stream:*"
+    },
+    {
+      "Sid": "InspectIAMPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "iam:Get*",
+        "iam:List*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "VerifyAWSIdentity",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    }
+  ]
+}

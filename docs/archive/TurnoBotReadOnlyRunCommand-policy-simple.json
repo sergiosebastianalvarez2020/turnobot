@@ -1,0 +1,23 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SendOnlyTurnoBotAuditV1ToSingleInstance",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:us-east-2:528120377808:document/TurnoBot-ReadOnly-Audit-v1"
+    },
+    {
+      "Sid": "TargetSingleInstance",
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:us-east-2:528120377808:instance/i-008fce10e17156007"
+    },
+    {
+      "Sid": "ReadCommandInvocationOutput",
+      "Effect": "Allow",
+      "Action": "ssm:GetCommandInvocation",
+      "Resource": "*"
+    }
+  ]
+}
