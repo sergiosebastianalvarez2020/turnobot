@@ -37,7 +37,7 @@ logger = logging.getLogger("turnobot.ai.router")
 # Tiempo máximo global de ejecución en segundos (backoff acotado incluido).
 # Presupuesto total: 20s. Se reserva tiempo suficiente para que cada
 # proveedor activo tenga una oportunidad real de responder.
-_MAX_GLOBAL_TIMEOUT_S = 20
+_MAX_GLOBAL_TIMEOUT_S = 30
 
 # Mensaje de contingencia cuando todos los proveedores fallan.
 _CONTINGENCY_MESSAGE = (
