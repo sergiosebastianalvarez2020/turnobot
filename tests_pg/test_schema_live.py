@@ -59,6 +59,10 @@ EXPECTED_TABLES = {
     "whatsapp_webhook_events",
     "whatsapp_onboarding_attempts",
     "whatsapp_account_update_events",
+    "whatsapp_inbox_events",
+    "whatsapp_outbox_messages",
+    "whatsapp_flow_keys",
+    "whatsapp_flow_sessions",
 }
 
 
