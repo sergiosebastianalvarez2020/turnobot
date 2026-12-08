@@ -225,9 +225,67 @@
             </section>
              {% endif %}
 
-             <!-- =================================================
-                  SMTP SETUP GUIDE
-                  ================================================= -->
+            <!-- =================================================
+                 COMPARTÍ TU NEGOCIO
+                 ================================================= -->
+
+            {% if public_business_url %}
+            <section class="settings-card" id="compartir" aria-labelledby="compartir-title">
+                <div class="section-header">
+                    <div>
+                        <h3 id="compartir-title">Compartí tu negocio</h3>
+                        <p>Tu enlace público permanente para que los clientes reserven turnos.</p>
+                    </div>
+                </div>
+
+                <div class="share-card">
+                    <div class="share-url-group">
+                        <label for="share-url" class="share-label">Enlace público</label>
+                        <div class="share-url-input-wrap">
+                            <input type="text" id="share-url" value="{{ public_business_url }}" readonly aria-label="Enlace público del negocio">
+                            <button type="button" class="share-btn share-btn-copy" onclick="copyShareUrl()" aria-label="Copiar enlace">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                                <span>Copiar</span>
+                            </button>
+                            <a class="share-btn share-btn-open" href="{{ public_business_url }}" target="_blank" rel="noopener" aria-label="Abrir en nueva pestaña">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                                <span>Abrir</span>
+                            </a>
+                        </div>
+                    </div>
+
+                    <div class="share-actions-grid">
+                        <a class="share-btn share-btn-whatsapp" href="https://wa.me/?text={{ '¡Reservá tu turno en ' + business_name + '! ' + public_business_url | urlencode }}" target="_blank" rel="noopener" aria-label="Compartir por WhatsApp">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="#25D366" aria-hidden="true"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.472.099-.174.05-.369-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.263.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.695.248-1.29.173-1.414-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378 9.86 9.86 0 0 1-.83-5.281 9.875 9.875 0 0 1 3.523-6.21 9.872 9.872 0 0 1 6.225 3.392 9.867 9.867 0 0 1 2.273 8.317c-.024.213-.072.42-.12.627-.14.585-1.134 3.315-2.739 4.385-1.467.979-3.219 1.584-4.803 1.372-.493-.067-2.167-.822-2.914-2.073-.693-1.16-1.114-2.547-.912-3.425.217-.925.775-2.415 1.254-3.63.508-1.275 1.384-2.604 2.51-3.493 1.114-.882 2.491-1.25 3.604-1.083.48.06 2.124.881 2.502 1.94.363.998.264 2.285-.177 3.268-.373.86-1.152 1.886-2.237 2.515-.709.407-1.585.72-2.523.905-.912.177-2.17.047-2.886-.106z"/></svg>
+                            <span>WhatsApp</span>
+                        </a>
+
+                        <button type="button" class="share-btn share-btn-qr" onclick="downloadQRCode()" aria-label="Descargar código QR">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                            <span>Descargar QR</span>
+                        </button>
+
+                        <button type="button" class="share-btn share-btn-preview" onclick="openPreview()" aria-label="Vista previa de la página pública">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                            <span>Vista previa</span>
+                        </button>
+                    </div>
+
+                    {% if qr_code_data_uri %}
+                    <div class="share-qr-preview">
+                        <h4>Código QR</h4>
+                        <p class="share-hint">Escaneá con el celular para probar el enlace</p>
+                        <img src="{{ qr_code_data_uri }}" alt="Código QR para {{ public_business_url }}" class="qr-code-image">
+                        <p class="share-hint">El código QR contiene tu enlace público: <code>{{ public_business_url }}</code></p>
+                    </div>
+                    {% endif %}
+                </div>
+            </section>
+            {% endif %}
+
+            <!-- =================================================
+                 SMTP SETUP GUIDE
+                 ================================================= -->
 
              {% if not smtp_configured %}
 
@@ -556,6 +614,174 @@
                 </form>
 
             </section>
+
+            <section class="settings-card" id="whatsapp" aria-labelledby="whatsapp-title"
+                     data-whatsapp-configured="{{ 'true' if whatsapp_meta_configured else 'false' }}"
+                     data-csrf="{{ csrf_token() }}"
+                     data-admin-prefix="{{ admin_prefix or '' }}">
+                <div class="section-header">
+                    <div>
+                        <h3 id="whatsapp-title">WhatsApp Business</h3>
+                        <p>Conectá el número del comercio. El canal permanece apagado hasta que lo actives.</p>
+                    </div>
+                </div>
+                {% set wa_account = whatsapp_settings.account %}
+                <p id="whatsapp-status" role="status">
+                    Estado: {{ wa_account.status if wa_account else 'desconectado' }}.
+                    {% if wa_account and wa_account.display_phone_number %} Número: {{ wa_account.display_phone_number }}.{% endif %}
+                    {% if wa_account and wa_account.is_on_biz_app %} Coexistencia con WhatsApp Business App habilitada por Meta.{% endif %}
+                </p>
+                {% if not whatsapp_meta_configured %}<p class="settings-hint">La conexión no está disponible en este entorno: falta configuración de Meta.</p>{% endif %}
+                <p><label><input id="whatsapp-enabled" type="checkbox" {% if whatsapp_settings.enabled %}checked{% endif %} {% if not wa_account or wa_account.status != 'connected' %}disabled{% endif %}> Activar WhatsApp para este comercio</label></p>
+                <div class="settings-actions">
+                    <button id="whatsapp-connect" type="button" {% if not whatsapp_meta_configured or (wa_account and wa_account.status == 'connected') %}disabled{% endif %}>Conectar con Meta</button>
+                    <button id="whatsapp-disconnect" type="button" {% if not wa_account %}disabled{% endif %}>Desconectar</button>
+                </div>
+                <p id="whatsapp-feedback" class="settings-hint" aria-live="polite"></p>
+            </section>
+
+            <script>
+            (() => {
+                const panel = document.getElementById('whatsapp');
+                if (!panel) return;
+                const csrf = panel.dataset.csrf;
+                const base = `${panel.dataset.adminPrefix}/admin/whatsapp`;
+                const feedback = document.getElementById('whatsapp-feedback');
+                const status = document.getElementById('whatsapp-status');
+                const enabled = document.getElementById('whatsapp-enabled');
+                const allowedOrigins = new Set(['https://www.facebook.com', 'https://web.facebook.com']);
+                const post = async (path, body = {}) => {
+                    const response = await fetch(`${base}/${path}`, {
+                        method: 'POST', credentials: 'same-origin',
+                        headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
+                        body: JSON.stringify(body)
+                    });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.error || 'No se pudo completar la operación');
+                    return result;
+                };
+                enabled?.addEventListener('change', async () => {
+                    try { await post('enabled', {enabled: enabled.checked}); }
+                    catch (error) { enabled.checked = !enabled.checked; feedback.textContent = error.message; }
+                });
+                document.getElementById('whatsapp-disconnect')?.addEventListener('click', async () => {
+                    try { await post('disconnect'); window.location.reload(); }
+                    catch (error) { feedback.textContent = error.message; }
+                });
+                document.getElementById('whatsapp-connect')?.addEventListener('click', async () => {
+                    try {
+                        const started = await post('onboarding/start');
+                        const sdk = document.createElement('script');
+                        sdk.src = 'https://connect.facebook.net/en_US/sdk.js';
+                        sdk.async = true;
+                        sdk.onload = () => {
+                            window.FB.init({appId: started.app_id, cookie: true, xfbml: false, version: started.graph_version});
+                            let sessionInfo = null;
+                            let authCode = null;
+                            let submitted = false;
+                            const finish = async () => {
+                                if (submitted || !sessionInfo || !authCode) return;
+                                submitted = true;
+                                try {
+                                    const data = sessionInfo.data || {};
+                                    const registrationPin = data.is_on_biz_app === true ? null : window.prompt('Ingresá el PIN de verificación de Meta de seis dígitos. No se guardará en TurnoBot.');
+                                    if (data.is_on_biz_app !== true && !/^[0-9]{6}$/.test(registrationPin || '')) {
+                                        await post('onboarding/cancel', {state: started.state}).catch(() => {});
+                                        feedback.textContent = 'Se canceló el registro. Iniciá nuevamente y usá el PIN de seis dígitos de Meta.';
+                                        return;
+                                    }
+                                    const result = await post('onboarding/complete', {
+                                        state: started.state, code: authCode, event: sessionInfo.event,
+                                        phone_number_id: data.phone_number_id,
+                                        messaging_account_ids: data.messaging_account_ids,
+                                        primary_waac_ids: data.primary_waac_ids || [],
+                                        is_on_biz_app: data.is_on_biz_app === true,
+                                        registration_pin: registrationPin
+                                    });
+                                    status.textContent = `Estado: conectado. Número: ${result.account.display_phone_number || 'conectado'}.`;
+                                    feedback.textContent = 'Cuenta conectada. WhatsApp permanece apagado hasta que lo actives.';
+                                    window.location.reload();
+                                } catch (error) { feedback.textContent = error.message; }
+                            };
+                            const listener = event => {
+                                if (!allowedOrigins.has(event.origin)) return;
+                                let payload = event.data;
+                                if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (_) { return; } }
+                                if (!payload || payload.type !== 'WA_EMBEDDED_SIGNUP') return;
+                                if (payload.event === 'CANCEL') {
+                                    post('onboarding/cancel', {state: started.state}).catch(() => {});
+                                    feedback.textContent = 'Conexión cancelada.';
+                                    window.removeEventListener('message', listener);
+                                    return;
+                                }
+                                if (payload.event === 'FINISH' || payload.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') {
+                                    sessionInfo = payload;
+                                    finish();
+                                }
+                            };
+                            window.addEventListener('message', listener);
+                            window.FB.login(response => {
+                                authCode = response?.authResponse?.code || null;
+                                if (!authCode) {
+                                    window.setTimeout(() => {
+                                        if (sessionInfo) {
+                                            post('onboarding/fail', {state: started.state}).catch(() => {});
+                                            feedback.textContent = 'Meta finalizó la pantalla, pero no entregó un código intercambiable. Iniciá nuevamente la conexión.';
+                                        } else {
+                                            post('onboarding/cancel', {state: started.state}).catch(() => {});
+                                            feedback.textContent = 'Conexión cancelada.';
+                                        }
+                                    }, 1000);
+                                    return;
+                                }
+                                finish();
+                            }, {
+                                config_id: started.config_id,
+                                response_type: 'code',
+                                override_default_response_type: true,
+                                extras: {setup: {}, version: 'v5'}
+                            });
+                        };
+                        document.head.appendChild(sdk);
+                    } catch (error) { feedback.textContent = error.message; }
+                });
+        })();
+
+        // Funciones para "Compartí tu negocio"
+        function copyShareUrl() {
+            var input = document.getElementById('share-url');
+            if (!input) return;
+            input.select();
+            try {
+                document.execCommand('copy');
+                var btn = event.target.closest('button');
+                var original = btn.innerHTML;
+                btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>¡Copiado!</span>';
+                btn.style.background = '#16a34a';
+                setTimeout(function() { btn.innerHTML = original; btn.style.background = ''; }, 2000);
+            } catch (e) {
+                console.error('Error al copiar:', e);
+            }
+        }
+
+        function downloadQRCode() {
+            var qrImg = document.querySelector('.qr-code-image');
+            if (!qrImg) return;
+            var link = document.createElement('a');
+            link.href = qrImg.src;
+            link.download = 'qr-{{ business_name | replace(" ", "-") | lower }}.png';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        function openPreview() {
+            var url = '{{ public_business_url }}';
+            if (url) {
+                window.open(url, '_blank', 'noopener,noreferrer');
+            }
+        }
+    </script>
 
             <section class="settings-card" id="identidad" aria-labelledby="identidad-title">
 

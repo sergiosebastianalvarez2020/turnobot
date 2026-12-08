@@ -42,7 +42,7 @@ La arquitectura actual no incluye integración Meta, configuración de canales p
 - `routes/admin.py:admin_update_business_settings`, `templates/admin.html` y `services/memberships.py`/acceso de membresías son el patrón existente para configuración tenant y autorización administrativa.
 - `services/ai_config.py` + `services/ai_encryption.py` cifran credenciales de proveedores IA con AES-GCM derivado de `AI_ENCRYPTION_KEY`, con versiones de llave en migración `028`. Son patrones útiles, no una solución lista para tokens OAuth de Meta: revisar separación de propósito, rotación, acceso, logs y mecanismo de secretos antes de reutilizarlos.
 - `migrations/` es el historial SQLite; `migrations_pg/` contiene baseline PostgreSQL y migraciones posteriores versionadas. Nuevas estructuras deben tener migración equivalente en ambos caminos soportados y pasar los chequeos de esquema; no alterar una migración ya aplicada.
-- No se encontró tabla o servicio WhatsApp, cliente Graph API, webhook Meta, Embedded Signup, almacenamiento de access token de negocio, Flow ni outbox de mensajes. Tampoco se verificó una dependencia WhatsApp en `requirements.txt`.
+- En la auditoría previa a Fase 1 no se encontró tabla/servicio WhatsApp, cliente Graph API, webhook Meta, Embedded Signup, almacenamiento de token de negocio ni Flow. La Fase 1 agrega únicamente persistencia y cifrado; la recepción de webhooks, el transporte y Embedded Signup siguen pendientes. No se agrega SDK de WhatsApp.
 
 ## 2. Archivos/servicios a reutilizar
 
@@ -63,7 +63,7 @@ La arquitectura actual no incluye integración Meta, configuración de canales p
 
 ### Componentes
 
-1. **WhatsApp Channel Service** (`services/whatsapp/` propuesto): cliente Graph API versionado/configurable, onboarding OAuth, validación de payload, envío y parseo de tipos, mapeo tenant y políticas de mensajes. No se encontró este paquete existente.
+1. **WhatsApp Channel Service** (`services/whatsapp/`): existe ahora como módulo base de cifrado, estado de conexión, eventos y ledger. Cliente Graph API, onboarding OAuth, recepción de webhooks, envío y parseo de tipos siguen pendientes.
 2. **Conexión por tenant**: persistir WABA ID, phone number ID, display phone, estado, token de negocio cifrado, fecha/estado de autorización, versión Graph API, timestamps y datos de onboarding requeridos. La clave de lookup entrante será phone number ID (único globalmente si Meta lo garantiza para el scope confirmado), con restricción única y consulta que devuelva un solo `business_id`.
 3. **Webhook ingress**: `GET` de verificación según Meta y `POST` de notificaciones en ruta pública dedicada. Validar `X-Hub-Signature-256` sobre los bytes originales con HMAC-SHA256 y comparación constante; limitar tamaño; parsear y validar esquema; deduplicar por Meta message ID/evento; responder rápido tras persistencia y procesar fuera de request cuando la infraestructura disponible lo permita. No se encontró cola durable en repositorio: decidir entre tabla inbox + worker/cron o introducir una cola administrada revisada antes de producción.
 4. **Inbox/outbox durable**: guardar ID externo único, tenant, tipo, estado, payload mínimo necesario/redactado, intentos y errores no secretos. Ack solo después de persistir; procesar con reintentos acotados y backoff. Outbox controla orden/idempotencia, estado de envío/entrega y límites.
@@ -168,6 +168,88 @@ Los Flows no necesitan IA: su modo debe estar disponible con todos los proveedor
 - La BD app tiene un seam Postgres, pero queries actuales usan placeholders SQLite `?`; soporte real para una nueva capa debe ser implementado y verificado para backend activo.
 - No se verificó sistema de colas ni scheduling de trabajadores. Un webhook síncrono que invoque IA y Graph en cadena arriesga timeout, duplicados y pérdida de eventos.
 
+## 8. Evidencia de soporte SQLite/PostgreSQL en la infraestructura actual
+
+### Qué hace realmente GitHub Actions
+
+Revisión del workflow `.github/workflows/tests.yml` y sus logs en GitHub Actions (consultado el 2026-12-08):
+
+- Job `test (3.12)` sobre `ubuntu-latest`, servicio `postgres:16-alpine`, y diagnóstico de conexión real mediante `SELECT version()`, `current_database()` y `SELECT 1`.
+- Inyecta `TURNOBOT_PG_URL` tanto en `tests_pg` como en la suite general. El workflow ejecuta `tests_pg` primero y luego `tests` en paralelo (`-n 8`) en push/PR; `workflow_dispatch` también tiene modo secuencial.
+- El paso `tests_pg` corre `python -m pytest tests_pg -v --tb=short -p no:cacheprovider --no-cov`, con un guard que falla si no hay tests, skips o deselections. No genera cobertura de `tests_pg` (`--no-cov`).
+- Las pruebas generales reciben la misma variable. En `tests/conftest.py:pg_isolate_module_app`, cada test que no esté marcado `no_pg` y no suministre una app fixture propia obtiene una BD PostgreSQL temporal, schema/seed y pool dedicado. `pg_test_database` hace lo mismo para pruebas que usan explícitamente ese fixture. Tests `no_pg` y tests con `sqlite_temp_db` son SQLite/independientes intencionalmente; por eso no debe afirmarse que cada prueba de `tests/` cubre ambos backends.
+- `tests_pg/_helpers.py:apply_current_schema` aplica el baseline `migrations_pg/001_initial_schema.sql` y todos los SQL `migrations_pg/NNN_*.sql` en bases descartables. A su vez, `tests_pg/test_pg_migrator_live.py` prueba el runner incremental real (orden, idempotencia, checksum, rollback, gaps, locks, dry-run y CLI). `tests_pg/test_schema_live.py` inspecciona el schema y constraints reales.
+
+### Cobertura real inspeccionada
+
+En `tests_pg/` hay 17 módulos de test y 129 funciones/métodos de test declarados por búsqueda estática (los parámetros de pytest elevan el número de casos ejecutados). En el último run completo los 145 casos de `tests_pg` pasaron. Los módulos cubren:
+
+- Esquema/DDL, tipos PostgreSQL, PK/FK/índices/idempotencia: `test_schema_live.py`.
+- Bootstrap, pool, proxy/lifecycle, UTC/lock/statement timeouts: `test_session_live.py`, `test_pool_live.py`.
+- Runner de migraciones PostgreSQL, recuperación/serialización: `test_pg_migrator_live.py`, `test_migrator_advisory_lock_d14.py`, `test_migrator_d15_timeout.py`.
+- Locks por tenant/día, concurrencia de reserva/reprogramación/cancelación e idempotencia: `test_advisory_lock_live.py`, `test_business_write_lock_live.py`, `test_concurrency.py`, `test_reschedule_admin_lock_live.py`.
+- Dominios tenant, FTS, métricas y secuencias: `test_business_domains_live.py`, `test_knowledge_search_live.py`, `test_metrics_live.py`, `test_seed_sequences.py`.
+- Migración de datos SQLite → PostgreSQL: `test_migrator.py` (IDs, FK, booleanos, tipos, nulls, secuencias, columnas generated, FTS, rollback, dry-run, base representativa).
+- Helpers de seguridad de DB y tests auxiliares de política de retry: `test_helpers_security.py`, `test_notification_retry_policy.py`; no todos los casos de estos dos módulos son consultas a servidor PostgreSQL.
+
+`tests_pg` es buena cobertura de compatibilidad de infraestructura, adaptador y casos base del dominio, pero no sustituye pruebas específicas de cada servicio nuevo/cada SQL nueva. El JUnit/cobertura publicados por el job pertenecen a la suite general: el paso de `tests_pg` explícitamente usa `--no-cov`; no hay porcentaje separado de cobertura PostgreSQL. El reporte global medido no permite inferir cobertura de tablas/servicios de WhatsApp que todavía no existen.
+
+### Evidencia de runs consultados
+
+| Ejecución | Estado/resultados observables | Alcance |
+|---|---|---|
+| [GitHub Actions #295](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48092114234) | PR `fix/admin-responsive`, SHA `58311be08281a2b6de27b72df829dc1da078375b`; el run más nuevo al consultar seguía en curso. Ruff check, Ruff format, MyPy, diagnóstico PostgreSQL y `tests_pg` ya concluían en success; `tests_pg` pasó su guard sin skips/deselections. `tests` paralelo seguía en curso y faltaban guard final y pasos posteriores. Por tanto, no es evidencia de suite completa aprobada todavía. | Run más reciente para el HEAD del checkout (mismo SHA), pero GitHub ejecuta el commit y no incorpora los cambios locales sin commit. La conclusión definitiva de `tests_pg` (cantidad de casos/logs) no estaba disponible en el log del job mientras ese workflow seguía activo; el conteo se cita abajo para el último run completo. |
+| [GitHub Actions #294](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/47997253413) | `main`, SHA `2e59ca4be95225d4722cb21b51c5e4029e26662e`, completed/success. PostgreSQL 16.16; `tests_pg`: **145 passed**, sin skips/deselections; suite general: **2220 passed, 2 skipped, 35 subtests passed**; Ruff check OK, format OK (237 archivos), MyPy OK; `visual-tests` y SonarCloud success. | Evidencia completa más reciente disponible al momento de consulta. Este SHA de `main` es anterior al PR #295/SHA actual, así que no valida esos cambios locales ni la auditoría no comprometida. |
+
+La conclusión correcta al cierre de esta inspección es: CI ya ofrece una ruta real para validar PostgreSQL 16 además de SQLite, y la infraestructura actual tiene evidencia reciente positiva; el run más nuevo ya pasó la parte PostgreSQL, pero aún no había terminado la suite general. El workspace también contenía modificaciones locales sin commit, que el run no incluye. No se ejecutó una nueva suite desde este agente. No es evidencia de que las futuras migraciones/servicios WhatsApp estén implementadas o validadas.
+
+### Comentario histórico vs comportamiento observable
+
+`database/database.py:get_connection` conserva un comentario que dice que el seam no reescribe queries/`?` y que PostgreSQL no está operativo hasta migrar queries. Ese texto no describe el comportamiento completo actual: `database/pg_pool.py:PgConnectionProxy.execute` usa `adapt_query_for_postgres` para adaptar placeholders, sentencias SQLite compatibles, booleanos y otras diferencias. `database/database.py:init_database`/`_init_postgresql`, el pool real y sus adaptadores se ejercitan en tests; los runs citados conectaron a PostgreSQL 16 y completaron casos generales y específicos. Por eso no se debe concluir desde ese comentario que todas las queries siguen siendo exclusivamente SQLite.
+
+La misma evidencia tampoco demuestra paridad total: el adaptador cubre transformaciones conocidas, algunas pruebas seleccionan explícitamente SQLite, algunas APIs o consultas pueden no tener casos PG, y el backend configurado en producción no se determina por CI. La prueba para una función nueva debe ejecutar el caso funcional en PostgreSQL a través de `get_connection`/pool y en SQLite mediante la fixture correspondiente cuando ambos backends son soportados.
+
+### Implicaciones para las tablas/servicios WhatsApp
+
+- Se puede desarrollar con seguridad razonable sobre la infraestructura existente siempre que cada cambio tenga migración SQLite y migración incremental PostgreSQL (`migrations/` + `migrations_pg/`) y pruebas para bootstrap/baseline y runner incremental donde aplique.
+- Tipos y sintaxis deben ser compatibles con ambas bases: evitar basarse solo en `AUTOINCREMENT`, `INTEGER`-como-boolean, `INSERT OR IGNORE`, placeholders `?`, funciones SQLite, defaults/fechas o índices parciales sin verificar su adaptación/esquema equivalente en `migrations_pg/`.
+- Añadir casos específicos de WhatsApp para unicidad de `phone_number_id`, claves idempotentes de webhook/outbox, aislamiento tenant, cifrado/token version, update/retry, y migración de sesiones con canal; incluir tanto pruebas PG reales (`tests_pg` o fixtures PG en `tests/`) como pruebas SQLite aisladas. Verificar tipos/constraints en `test_schema_live.py` o equivalente y ejecutar migraciones incrementales con el runner en la base descartable.
+- El workflow actual ya arranca PostgreSQL 16 y no requiere cambiar infraestructura para esa validación. Para el alcance completo bastaría con que los nuevos tests formen parte de `tests_pg`/`tests` y el CI existente siga recibiendo `TURNOBOT_PG_URL`; no se ha comprobado compatibilidad PostgreSQL de código WhatsApp nuevo porque aún no existe.
+
+## 9. Implementación Fase 1 — infraestructura base
+
+**Rama:** `feature/whatsapp-foundation-phase1`. La implementación funcional se validó en el commit `49e9443800c8326fd9f493d33967c591fefd7af1`, con el run #298 de GitHub Actions descrito abajo. Este apartado registra también el resultado del primer run que descubrió una incompatibilidad del adaptador PostgreSQL.
+
+### Código y esquema agregados
+
+- `services/whatsapp/crypto.py`: AES-256-GCM, HKDF-SHA256 y AAD tenant-scoped para secretos; usa las variables dedicadas `WHATSAPP_ENCRYPTION_KEY` y `WHATSAPP_ENCRYPTION_KEY_PREVIOUS`, con versión embebida en el ciphertext. La llave de WhatsApp no comparte el dominio HKDF de IA. El guardado falla cerrado si falta una llave válida.
+- `services/whatsapp/accounts.py`: alta/actualización de una conexión por `business_id`, lectura de configuración sin exponer ciphertext, recuperación server-side del token, activación/desactivación y desconexión local. El canal nace apagado; activarlo requiere conexión `connected` con credencial. La cuenta se persiste sin habilitar automáticamente el canal.
+- `services/whatsapp/messaging.py`: deduplicación de eventos por `(phone_number_id, external_event_id)`, verificación del mapeo phone-number/tenant, hash SHA-256 sin guardar el body del webhook, estados de procesamiento, registro de mensajes y payload opcional cifrado. Reutilizar una clave de idempotencia con contenido distinto se rechaza. No se hace POST a Meta ni se recibe HTTP.
+- `migrations/029_whatsapp_foundation.sql` (SQLite) y `migrations_pg/007_whatsapp_foundation.sql` (PostgreSQL): tablas equivalentes `business_whatsapp_settings`, `business_whatsapp_accounts`, `whatsapp_webhook_events` y `whatsapp_messages`. Incluyen FK/índices/checks, unicidad de ID externo/idempotencia, unicidad phone-number global, y FK compuesta `(account_id,business_id)` para impedir registrar un mensaje de un tenant en la cuenta de otro. V1 permite una conexión/número por comercio.
+- `requirements.txt`: pin explícito `cryptography==50.0.1`, ya usada por la capa de cifrado existente pero no declarada directamente. No se incorporó SDK de WhatsApp ni cliente HTTP Meta.
+- `pyproject.toml`: `mypy.files` incluye explícitamente los tres módulos Python nuevos. `tests_pg/test_schema_live.py` incorpora las tablas a su inventario.
+- `tests/test_whatsapp_storage.py`: seis pruebas SQLite para cifrado/AAD/rotación, apagado por defecto, credenciales, tenant, eventos y mensajes idempotentes, y desconexión.
+- `tests_pg/test_whatsapp_storage_live.py`: tres pruebas PostgreSQL reales para cuenta/settings, restricciones tenant, deduplicación y payload cifrado. Está escrito para el fixture/PG16 de Actions y no fue ejecutado fuera de CI.
+
+### Resultados locales y límites de validación
+
+- SQLite puntual: `python -m pytest tests/test_whatsapp_storage.py -v --tb=short -p no:cacheprovider` — **6 passed** en Python 3.13/Windows. Ejercita `sqlite_temp_db`, que inicializa las migraciones SQLite reales.
+- **GitHub Actions #298** ([run](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48102296879)), `workflow_dispatch`, rama `feature/whatsapp-foundation-phase1`, SHA probado `49e9443800c8326fd9f493d33967c591fefd7af1`, finalizado en success el 2026-12-08. PostgreSQL 16.16 y Python 3.12 en Linux.
+- `tests_pg`: **148 passed**, 0 failed, 0 skipped. Incluye las tres nuevas pruebas PostgreSQL de WhatsApp y el guard CI confirmó que no hubo skips ni deselections.
+- Suite general: **2236 passed, 2 skipped, 0 failed, 35 subtests passed**. Los dos skips están permitidos por las reglas del workflow: la integración opcional de Gemini y el contrato SQLite cuya escritura se verifica en PostgreSQL. T4–T6: **3 passed**.
+- Ruff check global sobre los archivos Python versionados — **OK**; Ruff format check global — **OK**; MyPy global (Python 3.12, archivos de `[tool.mypy].files`, incluidos los tres módulos nuevos) — **OK**. También finalizaron en success `visual-tests` y `sonarqube_analysis`.
+- El primer run, [#297](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48101309502), falló en la prueba PostgreSQL que habilita la configuración: el adaptador agrega `RETURNING id` a los `INSERT`, mientras que `business_whatsapp_settings` no tenía columna `id`. Se ajustaron las migraciones SQLite y PostgreSQL para agregar una PK `id` y mantener `business_id` único. El run #298 validó la corrección.
+- No se ejecutó la suite completa en Windows; la validación integral reportada es el run Linux/Python 3.12 de Actions. La prueba SQLite específica sí pasó localmente.
+
+### Funcionalidad que queda fuera de Fase 1
+
+- No hay ruta/pantalla administrativa conectada a `get_business_whatsapp_settings`/`set_business_whatsapp_enabled`; la configuración existe como API de servicio y esquema. La UI de conexión/toggle se debe añadir en la etapa de Embedded Signup/onboarding, para evitar presentar una conexión usable cuando aún no existe transporte.
+- No hay Embedded Signup, cliente Graph API, endpoint HTTP webhook, worker/cola, envío, templates, WhatsApp Flows ni integración IA.
+- Se almacena metadata de eventos, no el body; los eventos no se pueden reprocesar desde el body en una fase posterior. El ledger puede guardar payload de mensaje solo si quien llama lo provee, y lo almacena cifrado.
+- No se añadió política de retención/pruning, auditoría de accesos a tokens/payloads ni rotación operacional de `WHATSAPP_ENCRYPTION_KEY`; definir antes de producción. La llave debe inyectarse desde el gestor de secretos del entorno, que no se configuró aquí.
+- El servicio de token devuelve texto claro solo a código backend y el acceso a payload requiere `business_id`; futuros handlers deben mantener autorización y evitar logs. No está conectado aún a una ruta.
+- La migración PostgreSQL `007` se aplicó y ejercitó mediante el bootstrap de `tests_pg` en Actions; el run #298 pasó 148 pruebas, incluidas las tres pruebas WhatsApp. La migración SQLite `029` se ejercitó en las seis pruebas locales específicas. Esto confirma la ruta de ambos motores para el alcance de Fase 1; no demuestra rutas funcionales aún no implementadas (webhooks, transporte o reservas por WhatsApp).
+
 ## Referencias de código revisadas
 
 - `application/__init__.py`, `application/tenant.py`
@@ -188,3 +270,67 @@ Los Flows no necesitan IA: su modo debe estar disponible con todos los proveedor
 - [Send messages and customer service windows](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages) — ventana de 24h, templates fuera de ventana y opt-in.
 - [WhatsApp Platform pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing/) — precios y políticas de facturación publicados, sujetos a cambios.
 
+## 10. Sincronización, hardening y Fase 2 Embedded Signup v5
+
+**Estado del trabajo:** rama `feature/whatsapp-foundation-phase1`, sincronizada mediante merge local `5534203` con `origin/main` en `3b3684a`. El merge se conserva en esta rama; esta implementación no se integra a `main`. Los archivos locales ajenos `check_status.sh`, `commit_msg.txt` y `pr_body.txt` permanecen sin modificar.
+
+### Hardening de Fase 1
+
+- `services/whatsapp/messaging.py:update_whatsapp_webhook_event` exige un `business_id` explícito y limita el `UPDATE` al tenant; `business_id=None` solo modifica eventos aún no asignados. Los eventos mapeados a otro negocio no se pueden actualizar por ID.
+- `record_whatsapp_message` rechaza la reutilización de una clave idempotente si difiere cualquier dato inmutable guardado: negocio, cuenta, ID externo, dirección, destinatario, tipo o existencia/contenido del payload. El estado de entrega sigue siendo mutable.
+- Cobertura añadida a `tests/test_whatsapp_storage.py` y `tests_pg/test_whatsapp_storage_live.py` para evento de otro tenant, evento sin asignar y replay con campos distintos.
+
+### Cambios Fase 2 locales
+
+- `migrations/030_whatsapp_embedded_signup.sql` y `migrations_pg/008_whatsapp_embedded_signup.sql` agregan a la cuenta `messaging_account_id`, `primary_waac_id` e `is_on_biz_app`, con índices únicos separados para Messaging Account y WAAC. La columna legada `waba_id` se conserva como alias de Messaging Account ID por compatibilidad; no representa un WAAC. Se añaden `whatsapp_onboarding_attempts` (hash de state y hash del binding de sesión; sin código OAuth; índice único parcial de intento iniciado por comercio) y `whatsapp_account_update_events` (dedupe por cuenta/evento, tenant nullable y sin body almacenado). V1 sigue limitado a una cuenta/número por comercio; una extensión futura debe modelar una fila por número y una relación del tenant con las cuentas, y revisar la idempotencia y ajustes admin asociados.
+- `services/whatsapp/embedded_signup.py` gestiona state aleatorio de un solo uso ligado a `business_id`, usuario y CSRF/session binding; versión Graph configurable por `META_GRAPH_API_VERSION` (fallback `WHATSAPP_GRAPH_API_VERSION`, default `v27.0`); intercambio server-to-server; validación del ID de Messaging Account y pertenencia del `phone_number_id` a su edge `phone_numbers`; `subscribed_apps`; registro del número normal con PIN transitorio de seis dígitos; coexistencia omite registro y conserva `is_on_biz_app`; token guardado con cifrado Fase 1. Si Meta envía información final sin código intercambiable (por ejemplo, cerrar la pantalla final en vez de presionar Finish), se registra como fallo recuperable y se puede iniciar otra vez. Ningún bearer token, App Secret, PIN ni código se devuelve a la UI.
+- `routes/whatsapp.py` define endpoints admin con membresía owner/admin, CSRF y tenant del contexto autenticado (no del JSON): inicio, cancelación, fallo recuperable sin código, completion, toggle y desconexión. Desconectar intenta retirar `subscribed_apps` y siempre desactiva/revoca la copia local aunque Meta no responda.
+- `routes/register_admin.py` registra esas rutas para `/admin` y `/b/<slug>/admin`; `templates/admin.html` muestra estado, número, coexistencia y toggle apagado por defecto, y carga el SDK JavaScript oficial al iniciar conexión. `extras.version` se envía como `v5`; el listener acepta solo `https://www.facebook.com` y `https://web.facebook.com` como orígenes exactos y procesa `FINISH`/`FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`.
+- `services/whatsapp/webhooks.py` verifica firma HMAC-SHA256 de `X-Hub-Signature-256` sobre bytes originales con comparación constante. El GET valida challenge/token. El POST persiste/deduplica únicamente `account_update`, mapea `entry.id` (Messaging Account ID) contra datos previamente guardados y registra en estado de negocio nulo cualquier cuenta desconocida. No confía en `business_id` del webhook ni guarda el body. Los eventos de desvinculación conocidos apagan el canal y eliminan el token local.
+- `tests/test_whatsapp_meta.py` prueba SQLite: alta/cifrado y apagado por defecto, flujo normal, coexistencia, vínculo tenant/usuario/sesión, cancelación y fallo recuperable de un solo uso, CSRF y que el `business_id` del navegador se ignora, pertenencia de número, firma y deduplicación de eventos desconocidos. `tests_pg/test_whatsapp_storage_live.py` suma pruebas PostgreSQL de onboarding simulado, cancelación y eventos sin asignar; `tests_pg/test_schema_live.py` exige las nuevas tablas. `pyproject.toml` incorpora explícitamente los módulos nuevos a `mypy.files`.
+
+El código Graph usa `urllib` de la biblioteca estándar; no incorpora un cliente o SDK externo. Los tests reemplazan Graph con mocks: no usan credenciales o cuentas reales de Meta. No se implementaron envío de mensajes, Flows, IA, handoff humano ni cambios a reservas/agenda.
+
+### Verificación ejecutada y evidencia pendiente
+
+- SQLite específico, Python 3.12/Windows: `python -m pytest tests/test_whatsapp_storage.py tests/test_whatsapp_meta.py -q --no-cov` — **13 passed**, 0 failed. Inicializa las migraciones SQLite reales. Pytest emitió un warning de permisos al intentar actualizar `.pytest_cache`; no afectó el resultado.
+- PostgreSQL real: `python -m pytest tests_pg/test_whatsapp_storage_live.py tests_pg/test_schema_live.py -q --no-cov` — **19 passed**, 0 failed. El módulo de schema comprueba `server_version_num >= 160000`; el entorno de prueba satisface PostgreSQL 16 y aplica migraciones versionadas completas en una base descartable. No es la suite integral de `tests_pg/`.
+- Ruff check del alcance editado: una primera ejecución encontró imports, formato y una referencia mal ubicada en pruebas PostgreSQL. Se corrigieron; Ruff volvió a aplicarse con `--fix` y formatter. MyPy: `python -m mypy` — **Success**, 31 source files, incluidos `routes/whatsapp.py`, `services/whatsapp/embedded_signup.py` y `services/whatsapp/webhooks.py`.
+- **PostgreSQL real todavía no ejecutado para estos cambios.** Hay pruebas para Actions en `tests_pg`, pero sin nuevo commit/push CI no puede ejecutar este árbol de trabajo. El último resultado citado arriba, Actions #298 en SHA `49e9443…`, solo valida Fase 1; no valida merge `5534203`, hardening ni Fase 2. La validación integral de ambas suites sigue pendiente en una ejecución Linux/Python 3.12/PostgreSQL 16 de GitHub Actions.
+- Ruff y formatter se corrieron sobre archivos afectados (no se ejecutó Ruff global). MyPy usó la lista explícita actualizada de `pyproject.toml`. No se corrió la suite general local ni una prueba manual de UI/SDK.
+
+### Configuración Meta y dependencias externas
+
+
+### Límites y riesgos pendientes antes de habilitar comercios
+
+- El flujo de número normal solicita el PIN en una ventana del navegador, lo envía por HTTPS una vez y no lo conserva. Confirmar en una cuenta de prueba de Meta el orden exacto, requisitos de PIN y elegibilidad de registro; coexistencia no ejecuta `/register`.
+- Las operaciones de onboarding Graph son síncronas y tienen timeout de 8 segundos, sin retry automático. Un fallo después de consumir el state/código requiere iniciar un nuevo Embedded Signup; la UI muestra error recuperable mediante un nuevo intento. Validar el comportamiento final del SDK v5 real, el `postMessage` en dominios de Meta y cancelaciones en browser QA.
+- El edge de números se consulta en páginas de hasta 100 elementos con cursor, limitado a diez páginas por petición para acotar el trabajo. Cuentas con más de 1.000 números requieren ampliar explícitamente ese límite.
+- El webhook almacena metadata mínima y responde tras persistencia, sin cola/worker ni reintento interno. Las reentregas Meta quedan deduplicadas, pero una falla transitoria de aplicación devuelve error HTTP para que Meta reintente. Definir observabilidad, política de retención, rate limiting y alertas antes de producción.
+- Se manejan explícitamente eventos de desvinculación conocidos; falta validar contra payloads reales qué eventos de restricciones, calidad, tokens/permisos o cambios de número deben llevar el estado a “requiere atención”. La tabla de intentos registra `last_error_code`, pero los errores de onboarding todavía se devuelven al navegador sin persistir una taxonomía por intento.
+- PostgreSQL aún no está validado en CI para las migraciones `008`, servicios, o consultas nuevas. El estado para conectar se debe considerar experimental hasta que una Actions integral pase `tests_pg`, `tests`, Ruff, formato y MyPy con el SHA publicado.
+- El manejo de `primary_waac_ids` es opcional y conserva el ID por separado. Meta indica que el modelo de cuentas evoluciona por fases; validar de nuevo los endpoints Graph WAAC cuando Meta habilite su fase correspondiente. No usar el WAAC para sustituir `phone_number_id` en APIs actuales.
+
+### Referencias oficiales de Meta para esta implementación
+
+- [Embedded Signup versions](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions/) y [Embedded Signup v5](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5/) — versión vigente, `extras.version`, eventos FINISH, coexistencia y campos v5.
+- [Embedded Signup implementation](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation/) — flujo SDK, callback/session info, requisitos del dominio y exchange code.
+- [Onboarding customers as a Tech Provider](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider/) — exchange, subscription y registro de número.
+- [Account model evolution](https://developers.facebook.com/documentation/business-messaging/whatsapp/account-model-evolution/) — distinción Messaging Account/WAAC y fases.
+- [Webhook signature validation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started) y [account_update](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update/) — firma y evento recibido.
+
+
+
+## Fase 3 — Recepción de mensajes, Inbox/Outbox durable y WhatsApp Flows
+
+Estado: Implementado en rama `feature/whatsapp-foundation-phase1` (4/5 pruebas locales en verde, 1 en depuración; pendiente de CI integral y verificación con cuenta real de Meta).
+
+Componentes implementados:
+- Migraciones `031_whatsapp_phase3.sql` (SQLite y PostgreSQL): `whatsapp_inbox_events`, `whatsapp_outbox_messages`, `whatsapp_flow_keys`, `whatsapp_flow_sessions` y columna `appointments.external_customer_id` para soporte BSUID sin teléfono.
+- Webhook extendido (`services/whatsapp/webhooks.py`, `routes/whatsapp.py`): recepción de `messages`, `statuses`, `interactive.nfm_reply` y `flows`, con deduplicación y persistencia cifrada previa a HTTP 200.
+- Worker asíncrono (`services/whatsapp/worker.py`) y outbox (`services/whatsapp/outbox.py`): procesamiento seguro, clasificación de errores definitivos vs ambiguos, y actualización de estados.
+- Flow Endpoint (`services/whatsapp/flows.py`, `/webhooks/whatsapp/flows/<endpoint_token>`): par RSA-2048 por Messaging Account, descifrado RSA-OAEP/AES-GCM, IV invertido en respuesta, manejo de `INIT`, `data_exchange`, `BACK`, `ping` y `error_notification`, conectado al motor `services/appointments.py`.
+
+Limitaciones conocidas:
+- La verificación en cuentas reales de Meta (Embedded Signup v5, Flows publicados y mensajería saliente real) queda pendiente de credenciales y aprobación externa.

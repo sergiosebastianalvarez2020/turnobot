@@ -98,6 +98,12 @@ files = [
     "routes/media.py",
     "routes/admin.py",
     "services/visual_identity.py",
+    "services/whatsapp/accounts.py",
+    "services/whatsapp/crypto.py",
+    "services/whatsapp/messaging.py",
+    "services/whatsapp/embedded_signup.py",
+    "services/whatsapp/webhooks.py",
+    "routes/whatsapp.py",
     "tests/test_visual_identity_uploads.py",
     "tests_pg/_helpers.py",
 ]

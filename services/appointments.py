@@ -740,6 +740,7 @@ def create_appointment(
     resource_id=None,
     idempotency_key=None,
     enforce_contact_limit=True,
+    external_customer_id=None,
 ):
     """
     Crea un turno.
@@ -822,8 +823,13 @@ def create_appointment(
     # VALIDAR TELÉFONO
     # --------------------------------------------------------
 
-    if not validate_phone(phone):
-        return {"success": False, "appointment_id": None, "reason": "invalid_phone"}
+    has_external_id = isinstance(external_customer_id, str) and bool(external_customer_id.strip())
+    clean_external_id = external_customer_id.strip() if has_external_id else None
+    has_phone = isinstance(phone, str) and bool(phone.strip())
+    if has_phone or not has_external_id:
+        if not validate_phone(phone):
+            return {"success": False, "appointment_id": None, "reason": "invalid_phone"}
+    normalized_phone = normalize_phone(phone) if has_phone else None
 
     # --------------------------------------------------------
     # VALIDAR EMAIL (si se provee)
@@ -1046,12 +1052,12 @@ def create_appointment(
                 INSERT INTO appointments
                 (customer_name, phone, customer_email, service, appointment_date,
                  appointment_time, appointment_end, duration, business_id,
-                 resource_id, management_token_hash, idempotency_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 resource_id, management_token_hash, idempotency_key, external_customer_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     customer_name,
-                    normalize_phone(phone),
+                    normalized_phone,
                     customer_email or None,
                     service,
                     appointment_date,
@@ -1062,6 +1068,7 @@ def create_appointment(
                     resource_id_validated,
                     management_token_hash,
                     idempotency_key or None,
+                    clean_external_id,
                 ),
             )
 

@@ -362,6 +362,34 @@
             </div>
         </div>
 
+        {% if public_business_url %}
+        <div class="card">
+            <h2 class="card-title">Enlace público del comercio</h2>
+            <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:12px;">
+                <div style="flex:1; min-width:280px;">
+                    <label style="font-size:11px; font-weight:700; color:#9DB4D6; text-transform:uppercase; letter-spacing:.8px;">URL pública</label>
+                    <input type="text" id="public-url-input" value="{{ public_business_url }}" readonly
+                           style="width:100%; padding:11px 14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); border-radius:10px; color:#fff; font-family:'DM Sans',sans-serif; font-size:14px;">
+                </div>
+                <button type="button" class="btn btn-primary" onclick="copyPublicUrl()">Copiar enlace</button>
+                <a class="btn btn-light" href="{{ public_business_url }}" target="_blank" rel="noopener">Abrir en nueva pestaña</a>
+            </div>
+            <p class="muted" style="margin-top:8px;">Este es el enlace permanente que los clientes usan para reservar turnos. Compártelo en redes sociales, WhatsApp o tu sitio web.</p>
+        </div>
+        <script>
+        function copyPublicUrl() {
+            const input = document.getElementById('public-url-input');
+            input.select();
+            document.execCommand('copy');
+            const btn = event.target;
+            const original = btn.textContent;
+            btn.textContent = '¡Copiado!';
+            btn.style.background = '#16a34a';
+            setTimeout(() => { btn.textContent = original; btn.style.background = ''; }, 2000);
+        }
+        </script>
+        {% endif %}
+
         {% if business_settings %}
         <div class="card">
             <h2 class="card-title">Configuración</h2>
