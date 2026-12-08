@@ -1002,10 +1002,14 @@ def update_business_settings_scoped(
     opcionales: si se pasan como None, la columna correspondiente NO cambia
     (COALESCE). La operación está scoped por business_id: un tenant jamás
     modifica la configuración de otro tenant.
+
+    Devuelve True si el UPDATE afectó exactamente una fila (configuración
+    existente del negocio). Devuelve False si no existe fila para ese
+    business_id, para que el llamador no reporte un falso éxito.
     """
     connection = get_connection()
     try:
-        connection.execute(
+        cursor = connection.execute(
             """
             UPDATE business_settings
             SET business_name = ?,
@@ -1039,6 +1043,7 @@ def update_business_settings_scoped(
             ),
         )
         connection.commit()
+        return cursor.rowcount == 1
     finally:
         connection.close()
 
