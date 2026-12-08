@@ -3,10 +3,10 @@
 import base64
 from io import BytesIO
 
-import qrcode
-from qrcode.image.styledpil import StyledPilImage
-from qrcode.image.styles.colormasks import SolidFillColorMask
-from qrcode.image.styles.moduledrawers import RoundedModuleDrawer
+import qrcode  # type: ignore[import-untyped]
+from qrcode.image.styledpil import StyledPilImage  # type: ignore[import-untyped]
+from qrcode.image.styles.colormasks import SolidFillColorMask  # type: ignore[import-untyped]
+from qrcode.image.styles.moduledrawers import RoundedModuleDrawer  # type: ignore[import-untyped]
 
 
 def generate_qr_code(data: str, *, box_size: int = 10, border: int = 4) -> str:
@@ -52,7 +52,7 @@ def generate_qr_code_svg(data: str, *, box_size: int = 10, border: int = 4) -> s
     Returns:
         An SVG string suitable for inline embedding or download.
     """
-    from qrcode.image.svg import SvgPathImage
+    from qrcode.image.svg import SvgPathImage  # type: ignore[import-untyped]
 
     qr = qrcode.QRCode(
         version=None,
