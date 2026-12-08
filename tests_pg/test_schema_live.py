@@ -32,6 +32,8 @@ EXPECTED_TABLES = {
     "business_users",
     "businesses",
     "business_visual_identity",
+    "business_whatsapp_accounts",
+    "business_whatsapp_settings",
     "conversation_analytics",
     "conversation_messages",
     "conversation_sessions",
@@ -53,6 +55,8 @@ EXPECTED_TABLES = {
     "services",
     "users",
     "weekly_schedules",
+    "whatsapp_messages",
+    "whatsapp_webhook_events",
 }
 
 
