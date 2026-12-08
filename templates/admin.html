@@ -1208,7 +1208,7 @@
 
                 <div class="table-container">
 
-                    <table>
+                    <table class="appointments-table">
 
                         <thead>
 
@@ -1247,9 +1247,9 @@
 
                             {% for appointment in appointments %}
 
-                            <tr>
+                            <tr class="appointment-row">
 
-                                <td>
+                                <td class="appointment-cell customer-cell" data-label="Cliente">
 
                                     <div class="customer">
 
@@ -1279,7 +1279,7 @@
 
                                 </td>
 
-                                <td>
+                                <td class="appointment-cell service-cell" data-label="Servicio">
 
                                     <span class="service">
 
@@ -1290,7 +1290,7 @@
                                 </td>
 
 
-                                <td>
+                                <td class="appointment-cell date-cell" data-label="Fecha">
 
                                     <strong>
                                         {{ appointment.appointment_date }}
@@ -1299,7 +1299,7 @@
                                 </td>
 
 
-                                <td>
+                                <td class="appointment-cell time-cell" data-label="Horario">
 
                                     <span class="time">
 
@@ -1311,7 +1311,7 @@
                                 </td>
 
 
-                                <td>
+                                <td class="appointment-cell status-cell" data-label="Estado">
 
                                     <span class="status
                                         {%- if appointment.status == 'cancelled' %} cancelled
@@ -1334,45 +1334,50 @@
 
                                 </td>
 
-                                <td>
+                                <td class="appointment-cell resource-cell{% if appointment.resource_name %} has-resource{% else %} is-empty{% endif %}" data-label="Recurso">
                                      {% if appointment.resource_name %}
                                      <span class="service">{{ appointment.resource_name }}</span>
                                      {% endif %}
                                  </td>
 
-                                 <td>
-                                     {% if appointment.status == "confirmed" %}
-                                    <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/estado" class="service-row admin-actions">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <select name="status" class="admin-status-select" aria-label="Nuevo estado para {{ appointment.customer_name }}">
-                                            <option value="completed">Completado</option>
-                                            <option value="no_show">No se presentó</option>
-                                            <option value="cancelled">Cancelar</option>
-                                        </select>
-                                        <button type="submit" class="refresh-button" aria-label="Aplicar nuevo estado a {{ appointment.customer_name }}">Aplicar</button>
-                                    </form>
-                                    <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/reprogramar/con-recurso" class="service-row admin-actions">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <label class="sr-only">Recurso</label>
-                                        <select name="resource_id" class="admin-status-select">
-                                            <option value="">Sin recurso</option>
-                                            {% for r in resources %}
-                                            <option value="{{ r.id }}" {% if appointment.resource_id == r.id %}selected{% endif %}>{{ r.name }}</option>
-                                            {% endfor %}
-                                        </select>
-                                        <input type="date" name="new_date" class="admin-date-input" required aria-label="Fecha de reprogramación para {{ appointment.customer_name }}">
-                                        <input type="time" name="new_time" class="admin-time-input" required aria-label="Hora de reprogramación para {{ appointment.customer_name }}">
-                                        <button type="submit" class="refresh-button" aria-label="Reprogramar turno de {{ appointment.customer_name }}">Reprogramar</button>
-                                    </form>
-                                    {% else %}
-                                    <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/estado" class="service-row admin-actions">
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                        <select name="status" class="admin-status-select" aria-label="Nuevo estado para {{ appointment.customer_name }}">
-                                            <option value="confirmed">Confirmar</option>
-                                        </select>
-                                        <button type="submit" class="refresh-button" aria-label="Aplicar nuevo estado a {{ appointment.customer_name }}">Aplicar</button>
-                                    </form>
-                                    {% endif %}
+                                <td class="appointment-cell actions-cell" data-label="Acciones">
+                                    <div class="actions-wrap">
+                                        {% if appointment.status == "confirmed" %}
+                                        <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/estado" class="service-row admin-actions quick-actions">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <select name="status" class="admin-status-select" aria-label="Nuevo estado para {{ appointment.customer_name }}">
+                                                <option value="completed">Completado</option>
+                                                <option value="no_show">No se presentó</option>
+                                                <option value="cancelled">Cancelar</option>
+                                            </select>
+                                            <button type="submit" class="refresh-button" aria-label="Aplicar nuevo estado a {{ appointment.customer_name }}">Aplicar</button>
+                                        </form>
+                                        <details class="actions-menu">
+                                            <summary class="refresh-button actions-menu-toggle" aria-label="Reprogramar turno de {{ appointment.customer_name }}">Reprogramar</summary>
+                                            <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/reprogramar/con-recurso" class="service-row admin-actions reschedule-actions">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <label class="sr-only">Recurso</label>
+                                                <select name="resource_id" class="admin-status-select" aria-label="Recurso para reprogramar turno de {{ appointment.customer_name }}">
+                                                    <option value="">Sin recurso</option>
+                                                    {% for r in resources %}
+                                                    <option value="{{ r.id }}" {% if appointment.resource_id == r.id %}selected{% endif %}>{{ r.name }}</option>
+                                                    {% endfor %}
+                                                </select>
+                                                <input type="date" name="new_date" class="admin-date-input" required aria-label="Fecha de reprogramación para {{ appointment.customer_name }}">
+                                                <input type="time" name="new_time" class="admin-time-input" required aria-label="Hora de reprogramación para {{ appointment.customer_name }}">
+                                                <button type="submit" class="refresh-button" aria-label="Reprogramar turno de {{ appointment.customer_name }}">Reprogramar</button>
+                                            </form>
+                                        </details>
+                                        {% else %}
+                                        <form method="POST" action="{{ admin_prefix or '' }}/admin/turnos/{{ appointment.id }}/estado" class="service-row admin-actions quick-actions">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <select name="status" class="admin-status-select" aria-label="Nuevo estado para {{ appointment.customer_name }}">
+                                                <option value="confirmed">Confirmar</option>
+                                            </select>
+                                            <button type="submit" class="refresh-button" aria-label="Aplicar nuevo estado a {{ appointment.customer_name }}">Aplicar</button>
+                                        </form>
+                                        {% endif %}
+                                    </div>
                                 </td>
 
                             </tr>

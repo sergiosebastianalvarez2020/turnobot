@@ -21,9 +21,11 @@ from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 RESOLUTIONS = [
-    {"name": "desktop", "width": 1440, "height": 900},
-    {"name": "tablet", "width": 768, "height": 1024},
-    {"name": "mobile", "width": 390, "height": 844},
+    {"name": "mobile-360", "width": 360, "height": 800},
+    {"name": "mobile-390", "width": 390, "height": 844},
+    {"name": "mobile-412", "width": 412, "height": 915},
+    {"name": "desktop-1366", "width": 1366, "height": 768},
+    {"name": "desktop-1920", "width": 1920, "height": 1080},
 ]
 
 TEST_ADMIN_EMAIL = "owner@test.local"
@@ -396,6 +398,19 @@ try:
     connection.execute(
         "INSERT OR IGNORE INTO businesses(id, name, slug) VALUES(1, 'El Corte', 'el-corte')"
     )
+    for customer, phone, service, date, time, end, status in (
+        ("Sebastián Fernández", "+54 9 11 5555 1234", "Corte clásico", "2027-01-12", "17:00", "17:30", "confirmed"),
+        ("María del Carmen Rodríguez", "+54 9 11 8888 7777", "Coloración y tratamiento capilar", "2027-01-12", "18:00", "19:30", "cancelled"),
+        ("Juan Pérez", "+54 9 11 4444 3333", "Barba", "2027-01-13", "10:30", "11:00", "completed"),
+        ("Cliente con número largo", "+54 9 11 1234 5678 9012", "Corte y arreglo de barba", "2027-01-13", "11:30", "12:30", "no_show"),
+    ):
+        connection.execute(
+            "INSERT INTO appointments "
+            "(customer_name, phone, service, appointment_date, appointment_time, "
+            "appointment_end, duration, status, business_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, 60, ?, 1)",
+            (customer, phone, service, date, time, end, status),
+        )
     connection.commit()
 finally:
     connection.close()
@@ -518,9 +533,98 @@ def test_admin_responsive_visual(axe_scan, axe_asset_available):
                 _assert_sidebar_and_navigation(page, width, name)
                 _assert_responsive_breakpoints(page, width, height)
 
+                # Verify every current status filter and the corresponding card content.
+                status_filter = page.locator(".appointments-card > .filters select[name='status']")
+                filter_form = page.locator(".appointments-card > .filters")
+                for status_value, customer_full, status_text in (
+                    ("confirmed", "Sebastián Fernández", "Confirmado"),
+                    ("cancelled", "María del Carmen Rodríguez", "Cancelado"),
+                    ("completed", "Juan Pérez", "Completado"),
+                    ("no_show", "Cliente con número largo", "No se presentó"),
+                ):
+                    status_filter.select_option(status_value)
+                    with page.expect_navigation(timeout=15000):
+                        filter_form.locator("button[type='submit']").click()
+                    card = page.locator(".appointments-table .appointment-row")
+                    expect(card).to_have_count(1)
+                    expect(card).to_contain_text(customer_full)
+                    expect(card.locator(".status")).to_contain_text(status_text)
+
+                    # The full customer name must be readable, not clipped or ellipsised.
+                    name_el = card.locator(".customer strong")
+                    expect(name_el).to_be_visible()
+                    assert name_el.inner_text().strip() == customer_full, (
+                        f"{name}: unexpected customer name {name_el.inner_text()!r}"
+                    )
+                    card_right = card.evaluate("element => element.getBoundingClientRect().right")
+                    name_metrics = name_el.evaluate(
+                        "el => ({scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,"
+                        " right: el.getBoundingClientRect().right})"
+                    )
+                    assert name_metrics["scrollWidth"] <= name_metrics["clientWidth"] + 1, (
+                        f"{name}: customer name is truncated ({customer_full})"
+                    )
+                    assert name_metrics["right"] <= card_right + 1, (
+                        f"{name}: customer name overflows its appointment card"
+                    )
+
+                    if status_value == "no_show":
+                        phone = card.locator(".customer small")
+                        expect(phone).to_be_visible()
+                        phone_metrics = phone.evaluate(
+                            "el => ({scrollWidth: el.scrollWidth, clientWidth: el.clientWidth,"
+                            " right: el.getBoundingClientRect().right})"
+                        )
+                        assert phone_metrics["scrollWidth"] <= phone_metrics["clientWidth"] + 1, (
+                            f"{name}: long phone number is truncated"
+                        )
+                        assert phone_metrics["right"] <= card_right + 1, (
+                            f"{name}: long phone number exceeds its appointment card"
+                        )
+
+                    if status_value == "confirmed":
+                        expect(card.locator("form[action*='/estado']")).to_be_visible()
+                        # Rescheduling lives behind an accessible disclosure menu.
+                        card.locator(".actions-menu > summary").click()
+                        expect(
+                            card.locator("form[action*='/reprogramar/con-recurso']")
+                        ).to_be_visible()
+
+                # Restore the default view for the screenshot and check layout fields.
+                status_filter.select_option("confirmed")
+                with page.expect_navigation(timeout=15000):
+                    filter_form.locator("button[type='submit']").click()
+                card = page.locator(".appointments-table .appointment-row")
+                expect(card).to_have_count(1)
+                expect(card.locator(".customer strong")).to_be_visible()
+                expect(card.locator(".date-cell strong")).to_be_visible()
+                expect(card.locator(".time-cell .time")).to_be_visible()
+                if width <= 850:
+                    assert page.locator(".appointments-table thead").is_hidden()
+                    card_box = card.bounding_box()
+                    assert card_box and card_box["width"] <= width, (
+                        f"{name}: appointment card exceeds viewport"
+                    )
+                    assert card_box["height"] <= 320, (
+                        f"{name}: appointment card is unexpectedly tall ({card_box['height']}px)"
+                    )
+                    expect(card.locator(".actions-menu-toggle")).to_be_visible()
+                else:
+                    expect(page.locator(".appointments-table thead")).to_be_visible()
+                    select_box = card.locator(".quick-actions select").bounding_box()
+                    button_box = card.locator(".quick-actions button").bounding_box()
+                    assert select_box and button_box
+                    assert abs(select_box["y"] - button_box["y"]) <= 8, (
+                        f"{name}: status action is not horizontally aligned"
+                    )
+                    row_box = card.bounding_box()
+                    assert row_box and row_box["height"] <= 130, (
+                        f"{name}: desktop row is too tall ({row_box['height']}px)"
+                    )
+
                 # Check for horizontal overflow
                 has_overflow = _has_horizontal_overflow(page)
-                if name == "mobile":
+                if name.startswith("mobile"):
                     print(f"  Mobile overflow diagnostics: {_overflow_diagnostics(page)}")
 
                 # Capture screenshot
