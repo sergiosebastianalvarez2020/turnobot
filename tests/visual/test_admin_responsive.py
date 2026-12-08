@@ -602,9 +602,8 @@ def test_admin_responsive_visual(axe_scan, axe_asset_available):
                 if width <= 850:
                     assert page.locator(".appointments-table thead").is_hidden()
                     card_box = card.bounding_box()
-                    assert card_box and card_box["width"] <= width, (
-                        f"{name}: appointment card exceeds viewport"
-                    )
+                    assert card_box is not None, f"{name}: appointment card exceeds viewport"
+                    assert card_box["width"] <= width, f"{name}: appointment card exceeds viewport"
                     assert card_box["height"] <= 320, (
                         f"{name}: appointment card is unexpectedly tall ({card_box['height']}px)"
                     )
@@ -613,12 +612,14 @@ def test_admin_responsive_visual(axe_scan, axe_asset_available):
                     expect(page.locator(".appointments-table thead")).to_be_visible()
                     select_box = card.locator(".quick-actions select").bounding_box()
                     button_box = card.locator(".quick-actions button").bounding_box()
-                    assert select_box and button_box
+                    assert select_box is not None
+                    assert button_box is not None
                     assert abs(select_box["y"] - button_box["y"]) <= 8, (
                         f"{name}: status action is not horizontally aligned"
                     )
                     row_box = card.bounding_box()
-                    assert row_box and row_box["height"] <= 130, (
+                    assert row_box is not None, f"{name}: desktop row is too tall"
+                    assert row_box["height"] <= 130, (
                         f"{name}: desktop row is too tall ({row_box['height']}px)"
                     )
 
