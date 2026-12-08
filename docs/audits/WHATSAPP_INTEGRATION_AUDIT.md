@@ -320,3 +320,17 @@ El código Graph usa `urllib` de la biblioteca estándar; no incorpora un client
 - [Account model evolution](https://developers.facebook.com/documentation/business-messaging/whatsapp/account-model-evolution/) — distinción Messaging Account/WAAC y fases.
 - [Webhook signature validation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started) y [account_update](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update/) — firma y evento recibido.
 
+
+
+## Fase 3 — Recepción de mensajes, Inbox/Outbox durable y WhatsApp Flows
+
+Estado: Implementado en rama `feature/whatsapp-foundation-phase1` (4/5 pruebas locales en verde, 1 en depuración; pendiente de CI integral y verificación con cuenta real de Meta).
+
+Componentes implementados:
+- Migraciones `031_whatsapp_phase3.sql` (SQLite y PostgreSQL): `whatsapp_inbox_events`, `whatsapp_outbox_messages`, `whatsapp_flow_keys`, `whatsapp_flow_sessions` y columna `appointments.external_customer_id` para soporte BSUID sin teléfono.
+- Webhook extendido (`services/whatsapp/webhooks.py`, `routes/whatsapp.py`): recepción de `messages`, `statuses`, `interactive.nfm_reply` y `flows`, con deduplicación y persistencia cifrada previa a HTTP 200.
+- Worker asíncrono (`services/whatsapp/worker.py`) y outbox (`services/whatsapp/outbox.py`): procesamiento seguro, clasificación de errores definitivos vs ambiguos, y actualización de estados.
+- Flow Endpoint (`services/whatsapp/flows.py`, `/webhooks/whatsapp/flows/<endpoint_token>`): par RSA-2048 por Messaging Account, descifrado RSA-OAEP/AES-GCM, IV invertido en respuesta, manejo de `INIT`, `data_exchange`, `BACK`, `ping` y `error_notification`, conectado al motor `services/appointments.py`.
+
+Limitaciones conocidas:
+- La verificación en cuentas reales de Meta (Embedded Signup v5, Flows publicados y mensajería saliente real) queda pendiente de credenciales y aprobación externa.

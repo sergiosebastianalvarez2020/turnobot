@@ -56,6 +56,7 @@ def register(app):
     """
     from routes.whatsapp import (
         disconnect_channel,
+        flow_endpoint,
         onboarding_cancel,
         onboarding_complete,
         onboarding_fail,
@@ -106,6 +107,12 @@ def register(app):
         endpoint="whatsapp_webhook",
         view_func=webhook,
         methods=["GET", "POST"],
+    )
+    app.add_url_rule(
+        "/webhooks/whatsapp/flows/<endpoint_token>",
+        endpoint="whatsapp_flow_endpoint",
+        view_func=flow_endpoint,
+        methods=["POST"],
     )
 
     # Admin routes - panel, configuration, services, appointments

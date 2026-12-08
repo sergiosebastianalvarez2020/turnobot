@@ -11,6 +11,7 @@ from extensions import valid_csrf_token
 from routes.admin import _require_admin_membership
 from routes.auth import get_current_business_id
 from services.whatsapp.accounts import get_business_whatsapp_settings, set_business_whatsapp_enabled
+from services.whatsapp.crypto import decrypt_secret
 from services.whatsapp.embedded_signup import (
     EmbeddedSignupError,
     cancel_onboarding,
@@ -21,7 +22,15 @@ from services.whatsapp.embedded_signup import (
     is_meta_configured,
     meta_configuration,
 )
-from services.whatsapp.webhooks import process_account_update_webhook, valid_meta_signature
+from services.whatsapp.flows import (
+    FlowDecryptionError,
+    FlowTokenError,
+    decrypt_flow_request,
+    encrypt_flow_response,
+    get_flow_key_by_endpoint_token,
+    handle_flow_action,
+)
+from services.whatsapp.webhooks import process_whatsapp_webhook, valid_meta_signature
 
 
 def _admin_business():
@@ -165,7 +174,33 @@ def webhook():
         payload = json.loads(raw_body)
         if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
             return "Bad Request", 400
-        process_account_update_webhook(payload, raw_body)
+        process_whatsapp_webhook(payload, raw_body)
     except (ValueError, UnicodeDecodeError):
         return "Bad Request", 400
     return "", 200
+
+
+def flow_endpoint(endpoint_token: str):
+    raw_body = request.get_data(cache=False, as_text=False)
+    if not valid_meta_signature(raw_body, request.headers.get("X-Hub-Signature-256")):
+        return "Forbidden", 403
+    key_record = get_flow_key_by_endpoint_token(endpoint_token)
+    if key_record is None:
+        return "Not Found", 404
+    try:
+        body = json.loads(raw_body)
+        if not isinstance(body, dict):
+            return "Bad Request", 400
+    except (ValueError, UnicodeDecodeError):
+        return "Bad Request", 400
+    try:
+        private_pem = decrypt_secret(key_record["private_key_encrypted"])
+        aes_key, iv, decrypted = decrypt_flow_request(private_pem, body)
+    except FlowDecryptionError:
+        return "Decryption Failed", 421
+    try:
+        response_obj = handle_flow_action(int(key_record["business_id"]), decrypted)
+    except FlowTokenError:
+        return "Unauthorized", 401
+    encrypted_b64 = encrypt_flow_response(aes_key, iv, response_obj)
+    return encrypted_b64, 200, {"Content-Type": "text/plain"}
