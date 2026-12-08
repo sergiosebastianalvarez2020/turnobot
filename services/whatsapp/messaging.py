@@ -101,29 +101,35 @@ def record_whatsapp_webhook_event(
 
 
 def update_whatsapp_webhook_event(
-    event_id: int, status: str, *, error_code: str | None = None
+    event_id: int, status: str, *, business_id: int | None, error_code: str | None = None
 ) -> bool:
-    """Actualiza el estado de procesamiento sin aceptar datos de error libres."""
+    """Update only an event owned by this tenant or explicitly unassigned."""
     try:
         event_id = int(event_id)
     except (TypeError, ValueError):
         raise WhatsAppMessagingError("event_id debe ser entero") from None
     if event_id <= 0 or not isinstance(status, str) or status not in _EVENT_STATUSES:
         raise WhatsAppMessagingError("event_id o estado de evento inválido")
+    if business_id is not None:
+        business_id = _positive_business_id(business_id)
     if error_code is not None:
         error_code = _required_text(error_code, "error_code", max_length=100)
 
     connection = get_connection()
     try:
+        tenant_filter = "business_id IS NULL" if business_id is None else "business_id = ?"
+        parameters: tuple[Any, ...] = (status, error_code, status, event_id)
+        if business_id is not None:
+            parameters = (*parameters, business_id)
         cursor = connection.execute(
-            """
+            f"""
             UPDATE whatsapp_webhook_events
             SET status = ?, attempts = attempts + 1, last_error_code = ?,
                 processed_at = CASE WHEN ? IN ('processed', 'failed', 'ignored')
                                     THEN CURRENT_TIMESTAMP ELSE NULL END
-            WHERE id = ?
+            WHERE id = ? AND {tenant_filter}
             """,
-            (status, error_code, status, event_id),
+            parameters,
         )
         connection.commit()
         return cursor.rowcount == 1
@@ -272,17 +278,34 @@ def record_whatsapp_message(
             ).fetchone()
         if row is None:
             raise WhatsAppMessagingError("No se pudo leer el mensaje persistido")
-        if not created and payload_json is not None:
-            if row["payload_encrypted"] is None:
-                raise WhatsAppMessagingError("La clave de idempotencia ya se usó con otro payload")
-            stored_payload = decrypt_secret(
-                row["payload_encrypted"],
-                associated_data=(
-                    f"whatsapp:business:{business_id}:message:{correlation_key}"
-                ).encode(),
+        if not created:
+            immutable_fields = (
+                ("business_id", business_id),
+                ("account_id", account_id),
+                ("external_message_id", external_message_id),
+                ("direction", direction),
+                ("recipient_wa_id", recipient_wa_id),
+                ("message_type", message_type),
             )
-            if json.loads(stored_payload) != payload:
-                raise WhatsAppMessagingError("La clave de idempotencia ya se usó con otro payload")
+            if any(row[field] != expected for field, expected in immutable_fields):
+                raise WhatsAppMessagingError(
+                    "La clave de idempotencia ya se usó con datos diferentes"
+                )
+            if row["payload_encrypted"] is not None or payload_json is not None:
+                if row["payload_encrypted"] is None or payload_json is None:
+                    raise WhatsAppMessagingError(
+                        "La clave de idempotencia ya se usó con otro payload"
+                    )
+                stored_payload = decrypt_secret(
+                    row["payload_encrypted"],
+                    associated_data=(
+                        f"whatsapp:business:{business_id}:message:{correlation_key}"
+                    ).encode(),
+                )
+                if json.loads(stored_payload) != payload:
+                    raise WhatsAppMessagingError(
+                        "La clave de idempotencia ya se usó con otro payload"
+                    )
         return _message_dict(row), created
     except sqlite3.IntegrityError as exc:
         connection.rollback()

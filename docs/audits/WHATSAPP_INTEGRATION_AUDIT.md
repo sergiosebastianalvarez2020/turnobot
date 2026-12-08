@@ -270,3 +270,53 @@ La misma evidencia tampoco demuestra paridad total: el adaptador cubre transform
 - [Send messages and customer service windows](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages) — ventana de 24h, templates fuera de ventana y opt-in.
 - [WhatsApp Platform pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing/) — precios y políticas de facturación publicados, sujetos a cambios.
 
+## 10. Sincronización, hardening y Fase 2 Embedded Signup v5
+
+**Estado del trabajo:** rama `feature/whatsapp-foundation-phase1`, sincronizada mediante merge local `5534203` con `origin/main` en `3b3684a`. El merge se conserva en esta rama; esta implementación no se integra a `main`. Los archivos locales ajenos `check_status.sh`, `commit_msg.txt` y `pr_body.txt` permanecen sin modificar.
+
+### Hardening de Fase 1
+
+- `services/whatsapp/messaging.py:update_whatsapp_webhook_event` exige un `business_id` explícito y limita el `UPDATE` al tenant; `business_id=None` solo modifica eventos aún no asignados. Los eventos mapeados a otro negocio no se pueden actualizar por ID.
+- `record_whatsapp_message` rechaza la reutilización de una clave idempotente si difiere cualquier dato inmutable guardado: negocio, cuenta, ID externo, dirección, destinatario, tipo o existencia/contenido del payload. El estado de entrega sigue siendo mutable.
+- Cobertura añadida a `tests/test_whatsapp_storage.py` y `tests_pg/test_whatsapp_storage_live.py` para evento de otro tenant, evento sin asignar y replay con campos distintos.
+
+### Cambios Fase 2 locales
+
+- `migrations/030_whatsapp_embedded_signup.sql` y `migrations_pg/008_whatsapp_embedded_signup.sql` agregan a la cuenta `messaging_account_id`, `primary_waac_id` e `is_on_biz_app`, con índices únicos separados para Messaging Account y WAAC. La columna legada `waba_id` se conserva como alias de Messaging Account ID por compatibilidad; no representa un WAAC. Se añaden `whatsapp_onboarding_attempts` (hash de state y hash del binding de sesión; sin código OAuth; índice único parcial de intento iniciado por comercio) y `whatsapp_account_update_events` (dedupe por cuenta/evento, tenant nullable y sin body almacenado). V1 sigue limitado a una cuenta/número por comercio; una extensión futura debe modelar una fila por número y una relación del tenant con las cuentas, y revisar la idempotencia y ajustes admin asociados.
+- `services/whatsapp/embedded_signup.py` gestiona state aleatorio de un solo uso ligado a `business_id`, usuario y CSRF/session binding; versión Graph configurable por `META_GRAPH_API_VERSION` (fallback `WHATSAPP_GRAPH_API_VERSION`, default `v27.0`); intercambio server-to-server; validación del ID de Messaging Account y pertenencia del `phone_number_id` a su edge `phone_numbers`; `subscribed_apps`; registro del número normal con PIN transitorio de seis dígitos; coexistencia omite registro y conserva `is_on_biz_app`; token guardado con cifrado Fase 1. Si Meta envía información final sin código intercambiable (por ejemplo, cerrar la pantalla final en vez de presionar Finish), se registra como fallo recuperable y se puede iniciar otra vez. Ningún bearer token, App Secret, PIN ni código se devuelve a la UI.
+- `routes/whatsapp.py` define endpoints admin con membresía owner/admin, CSRF y tenant del contexto autenticado (no del JSON): inicio, cancelación, fallo recuperable sin código, completion, toggle y desconexión. Desconectar intenta retirar `subscribed_apps` y siempre desactiva/revoca la copia local aunque Meta no responda.
+- `routes/register_admin.py` registra esas rutas para `/admin` y `/b/<slug>/admin`; `templates/admin.html` muestra estado, número, coexistencia y toggle apagado por defecto, y carga el SDK JavaScript oficial al iniciar conexión. `extras.version` se envía como `v5`; el listener acepta solo `https://www.facebook.com` y `https://web.facebook.com` como orígenes exactos y procesa `FINISH`/`FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`.
+- `services/whatsapp/webhooks.py` verifica firma HMAC-SHA256 de `X-Hub-Signature-256` sobre bytes originales con comparación constante. El GET valida challenge/token. El POST persiste/deduplica únicamente `account_update`, mapea `entry.id` (Messaging Account ID) contra datos previamente guardados y registra en estado de negocio nulo cualquier cuenta desconocida. No confía en `business_id` del webhook ni guarda el body. Los eventos de desvinculación conocidos apagan el canal y eliminan el token local.
+- `tests/test_whatsapp_meta.py` prueba SQLite: alta/cifrado y apagado por defecto, flujo normal, coexistencia, vínculo tenant/usuario/sesión, cancelación y fallo recuperable de un solo uso, CSRF y que el `business_id` del navegador se ignora, pertenencia de número, firma y deduplicación de eventos desconocidos. `tests_pg/test_whatsapp_storage_live.py` suma pruebas PostgreSQL de onboarding simulado, cancelación y eventos sin asignar; `tests_pg/test_schema_live.py` exige las nuevas tablas. `pyproject.toml` incorpora explícitamente los módulos nuevos a `mypy.files`.
+
+El código Graph usa `urllib` de la biblioteca estándar; no incorpora un cliente o SDK externo. Los tests reemplazan Graph con mocks: no usan credenciales o cuentas reales de Meta. No se implementaron envío de mensajes, Flows, IA, handoff humano ni cambios a reservas/agenda.
+
+### Verificación ejecutada y evidencia pendiente
+
+- SQLite específico, Python 3.12/Windows: `python -m pytest tests/test_whatsapp_storage.py tests/test_whatsapp_meta.py -q --no-cov` — **13 passed**, 0 failed. Inicializa las migraciones SQLite reales. Pytest emitió un warning de permisos al intentar actualizar `.pytest_cache`; no afectó el resultado.
+- PostgreSQL real: `python -m pytest tests_pg/test_whatsapp_storage_live.py tests_pg/test_schema_live.py -q --no-cov` — **19 passed**, 0 failed. El módulo de schema comprueba `server_version_num >= 160000`; el entorno de prueba satisface PostgreSQL 16 y aplica migraciones versionadas completas en una base descartable. No es la suite integral de `tests_pg/`.
+- Ruff check del alcance editado: una primera ejecución encontró imports, formato y una referencia mal ubicada en pruebas PostgreSQL. Se corrigieron; Ruff volvió a aplicarse con `--fix` y formatter. MyPy: `python -m mypy` — **Success**, 31 source files, incluidos `routes/whatsapp.py`, `services/whatsapp/embedded_signup.py` y `services/whatsapp/webhooks.py`.
+- **PostgreSQL real todavía no ejecutado para estos cambios.** Hay pruebas para Actions en `tests_pg`, pero sin nuevo commit/push CI no puede ejecutar este árbol de trabajo. El último resultado citado arriba, Actions #298 en SHA `49e9443…`, solo valida Fase 1; no valida merge `5534203`, hardening ni Fase 2. La validación integral de ambas suites sigue pendiente en una ejecución Linux/Python 3.12/PostgreSQL 16 de GitHub Actions.
+- Ruff y formatter se corrieron sobre archivos afectados (no se ejecutó Ruff global). MyPy usó la lista explícita actualizada de `pyproject.toml`. No se corrió la suite general local ni una prueba manual de UI/SDK.
+
+### Configuración Meta y dependencias externas
+
+
+### Límites y riesgos pendientes antes de habilitar comercios
+
+- El flujo de número normal solicita el PIN en una ventana del navegador, lo envía por HTTPS una vez y no lo conserva. Confirmar en una cuenta de prueba de Meta el orden exacto, requisitos de PIN y elegibilidad de registro; coexistencia no ejecuta `/register`.
+- Las operaciones de onboarding Graph son síncronas y tienen timeout de 8 segundos, sin retry automático. Un fallo después de consumir el state/código requiere iniciar un nuevo Embedded Signup; la UI muestra error recuperable mediante un nuevo intento. Validar el comportamiento final del SDK v5 real, el `postMessage` en dominios de Meta y cancelaciones en browser QA.
+- El edge de números se consulta en páginas de hasta 100 elementos con cursor, limitado a diez páginas por petición para acotar el trabajo. Cuentas con más de 1.000 números requieren ampliar explícitamente ese límite.
+- El webhook almacena metadata mínima y responde tras persistencia, sin cola/worker ni reintento interno. Las reentregas Meta quedan deduplicadas, pero una falla transitoria de aplicación devuelve error HTTP para que Meta reintente. Definir observabilidad, política de retención, rate limiting y alertas antes de producción.
+- Se manejan explícitamente eventos de desvinculación conocidos; falta validar contra payloads reales qué eventos de restricciones, calidad, tokens/permisos o cambios de número deben llevar el estado a “requiere atención”. La tabla de intentos registra `last_error_code`, pero los errores de onboarding todavía se devuelven al navegador sin persistir una taxonomía por intento.
+- PostgreSQL aún no está validado en CI para las migraciones `008`, servicios, o consultas nuevas. El estado para conectar se debe considerar experimental hasta que una Actions integral pase `tests_pg`, `tests`, Ruff, formato y MyPy con el SHA publicado.
+- El manejo de `primary_waac_ids` es opcional y conserva el ID por separado. Meta indica que el modelo de cuentas evoluciona por fases; validar de nuevo los endpoints Graph WAAC cuando Meta habilite su fase correspondiente. No usar el WAAC para sustituir `phone_number_id` en APIs actuales.
+
+### Referencias oficiales de Meta para esta implementación
+
+- [Embedded Signup versions](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions/) y [Embedded Signup v5](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5/) — versión vigente, `extras.version`, eventos FINISH, coexistencia y campos v5.
+- [Embedded Signup implementation](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation/) — flujo SDK, callback/session info, requisitos del dominio y exchange code.
+- [Onboarding customers as a Tech Provider](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider/) — exchange, subscription y registro de número.
+- [Account model evolution](https://developers.facebook.com/documentation/business-messaging/whatsapp/account-model-evolution/) — distinción Messaging Account/WAAC y fases.
+- [Webhook signature validation](https://developers.facebook.com/docs/graph-api/webhooks/getting-started) y [account_update](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update/) — firma y evento recibido.
+

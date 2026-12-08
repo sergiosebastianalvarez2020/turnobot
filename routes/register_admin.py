@@ -54,6 +54,60 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes.whatsapp import (
+        disconnect_channel,
+        onboarding_cancel,
+        onboarding_complete,
+        onboarding_fail,
+        onboarding_start,
+        toggle_channel,
+        webhook,
+    )
+
+    for suffix, slug_rule in (("", "/admin/whatsapp"), ("_slug", "/b/<slug>/admin/whatsapp")):
+        app.add_url_rule(
+            slug_rule + "/onboarding/start",
+            endpoint="whatsapp_onboarding_start" + suffix,
+            view_func=onboarding_start,
+            methods=["POST"],
+        )
+        app.add_url_rule(
+            slug_rule + "/onboarding/complete",
+            endpoint="whatsapp_onboarding_complete" + suffix,
+            view_func=onboarding_complete,
+            methods=["POST"],
+        )
+        app.add_url_rule(
+            slug_rule + "/onboarding/cancel",
+            endpoint="whatsapp_onboarding_cancel" + suffix,
+            view_func=onboarding_cancel,
+            methods=["POST"],
+        )
+        app.add_url_rule(
+            slug_rule + "/onboarding/fail",
+            endpoint="whatsapp_onboarding_fail" + suffix,
+            view_func=onboarding_fail,
+            methods=["POST"],
+        )
+        app.add_url_rule(
+            slug_rule + "/enabled",
+            endpoint="whatsapp_toggle" + suffix,
+            view_func=toggle_channel,
+            methods=["POST"],
+        )
+        app.add_url_rule(
+            slug_rule + "/disconnect",
+            endpoint="whatsapp_disconnect" + suffix,
+            view_func=disconnect_channel,
+            methods=["POST"],
+        )
+    app.add_url_rule(
+        "/webhooks/whatsapp",
+        endpoint="whatsapp_webhook",
+        view_func=webhook,
+        methods=["GET", "POST"],
+    )
+
     # Admin routes - panel, configuration, services, appointments
     app.add_url_rule("/admin", endpoint="admin", view_func=admin, methods=["GET"])
     app.add_url_rule(

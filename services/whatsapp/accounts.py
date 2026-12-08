@@ -48,6 +48,9 @@ def _account_summary(row: Any) -> dict[str, Any] | None:
         "id": row["id"],
         "business_id": row["business_id"],
         "waba_id": row["waba_id"],
+        "messaging_account_id": row["messaging_account_id"] or row["waba_id"],
+        "primary_waac_id": row["primary_waac_id"],
+        "is_on_biz_app": bool(row["is_on_biz_app"]),
         "phone_number_id": row["phone_number_id"],
         "display_phone_number": row["display_phone_number"],
         "status": row["status"],
@@ -65,7 +68,8 @@ def get_business_whatsapp_settings(business_id: int) -> dict[str, Any]:
         row = connection.execute(
             """
             SELECT s.business_id, s.enabled, s.created_at, s.updated_at,
-                   a.id AS account_id, a.waba_id, a.phone_number_id,
+                   a.id AS account_id, a.waba_id, a.messaging_account_id,
+                   a.primary_waac_id, a.is_on_biz_app, a.phone_number_id,
                    a.display_phone_number, a.status AS account_status,
                    a.access_token_encrypted
             FROM business_whatsapp_settings s
@@ -77,7 +81,8 @@ def get_business_whatsapp_settings(business_id: int) -> dict[str, Any]:
         if row is None:
             account_row = connection.execute(
                 """
-                SELECT id, business_id, waba_id, phone_number_id, display_phone_number,
+                SELECT id, business_id, waba_id, messaging_account_id, primary_waac_id,
+                       is_on_biz_app, phone_number_id, display_phone_number,
                        status, access_token_encrypted, created_at, updated_at
                 FROM business_whatsapp_accounts WHERE business_id = ?
                 """,
@@ -95,6 +100,9 @@ def get_business_whatsapp_settings(business_id: int) -> dict[str, Any]:
                 "id": row["account_id"],
                 "business_id": business_id,
                 "waba_id": row["waba_id"],
+                "messaging_account_id": row["messaging_account_id"] or row["waba_id"],
+                "primary_waac_id": row["primary_waac_id"],
+                "is_on_biz_app": bool(row["is_on_biz_app"]),
                 "phone_number_id": row["phone_number_id"],
                 "display_phone_number": row["display_phone_number"],
                 "status": row["account_status"],
@@ -120,6 +128,9 @@ def save_business_whatsapp_account(
     phone_number_id: str,
     access_token: str,
     display_phone_number: str | None = None,
+    messaging_account_id: str | None = None,
+    primary_waac_id: str | None = None,
+    is_on_biz_app: bool = False,
 ) -> dict[str, Any]:
     """Guarda/actualiza una conexión sin activar el canal.
 
@@ -128,6 +139,11 @@ def save_business_whatsapp_account(
     """
     business_id = _positive_business_id(business_id)
     waba_id = _required_text(waba_id, "waba_id")
+    messaging_account_id = _required_text(messaging_account_id or waba_id, "messaging_account_id")
+    if primary_waac_id is not None:
+        primary_waac_id = _required_text(primary_waac_id, "primary_waac_id")
+    if not isinstance(is_on_biz_app, bool):
+        raise WhatsAppConfigurationError("is_on_biz_app debe ser booleano")
     phone_number_id = _required_text(phone_number_id, "phone_number_id")
     access_token = _required_text(access_token, "access_token", max_length=8192)
     if display_phone_number is not None:
@@ -142,11 +158,15 @@ def save_business_whatsapp_account(
         connection.execute(
             """
             INSERT INTO business_whatsapp_accounts
-                (business_id, waba_id, phone_number_id, display_phone_number,
+                (business_id, waba_id, messaging_account_id, primary_waac_id,
+                 is_on_biz_app, phone_number_id, display_phone_number,
                  status, access_token_encrypted, credential_key_version)
-            VALUES (?, ?, ?, ?, 'connected', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'connected', ?, ?)
             ON CONFLICT (business_id) DO UPDATE SET
                 waba_id = excluded.waba_id,
+                messaging_account_id = excluded.messaging_account_id,
+                primary_waac_id = excluded.primary_waac_id,
+                is_on_biz_app = excluded.is_on_biz_app,
                 phone_number_id = excluded.phone_number_id,
                 display_phone_number = excluded.display_phone_number,
                 status = 'connected',
@@ -158,6 +178,9 @@ def save_business_whatsapp_account(
             (
                 business_id,
                 waba_id,
+                messaging_account_id,
+                primary_waac_id,
+                is_on_biz_app,
                 phone_number_id,
                 display_phone_number,
                 token_encrypted,

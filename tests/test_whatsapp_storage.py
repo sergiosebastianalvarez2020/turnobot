@@ -139,7 +139,13 @@ def test_events_are_deduplicated_and_reject_cross_tenant_mapping(sqlite_temp_db,
         record_whatsapp_webhook_event(
             "phone-1", "wamid.event.other", "message", digest, business_id=2
         )
-    assert update_whatsapp_webhook_event(event["id"], "processed") is True
+    assert update_whatsapp_webhook_event(event["id"], "processed", business_id=2) is False
+    assert update_whatsapp_webhook_event(event["id"], "processed", business_id=1) is True
+    unassigned, _ = record_whatsapp_webhook_event(
+        "unknown-phone", "unassigned-1", "account_update", digest
+    )
+    assert update_whatsapp_webhook_event(unassigned["id"], "ignored", business_id=1) is False
+    assert update_whatsapp_webhook_event(unassigned["id"], "ignored", business_id=None) is True
 
 
 def test_message_payload_is_encrypted_and_replay_is_idempotent(sqlite_temp_db, whatsapp_key):
@@ -170,6 +176,39 @@ def test_message_payload_is_encrypted_and_replay_is_idempotent(sqlite_temp_db, w
             idempotency_key="send-1",
             recipient_wa_id="5491112345678",
             payload={"text": "otro valor que no debe reemplazar el primero"},
+        )
+    with pytest.raises(WhatsAppMessagingError, match="datos diferentes"):
+        record_whatsapp_message(
+            1,
+            account_id=account["id"],
+            direction="inbound",
+            message_type="text",
+            status="queued",
+            idempotency_key="send-1",
+            recipient_wa_id="5491112345678",
+            payload=payload,
+        )
+    with pytest.raises(WhatsAppMessagingError, match="datos diferentes"):
+        record_whatsapp_message(
+            1,
+            account_id=account["id"],
+            direction="outbound",
+            message_type="template",
+            status="queued",
+            idempotency_key="send-1",
+            recipient_wa_id="5491112345678",
+            payload=payload,
+        )
+    with pytest.raises(WhatsAppMessagingError, match="datos diferentes"):
+        record_whatsapp_message(
+            1,
+            account_id=account["id"],
+            direction="outbound",
+            message_type="text",
+            status="queued",
+            idempotency_key="send-1",
+            recipient_wa_id="5491198765432",
+            payload=payload,
         )
     replay, created = record_whatsapp_message(
         1,

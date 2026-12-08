@@ -80,6 +80,8 @@ from services.knowledge import (
     update_knowledge_scoped,
 )
 from services.notifications import smtp_configured
+from services.whatsapp.accounts import get_business_whatsapp_settings
+from services.whatsapp.embedded_signup import is_meta_configured
 
 logger = logging.getLogger(__name__)
 
@@ -367,6 +369,8 @@ def _render_admin():
         can_manage_memberships=can_manage_memberships,
         is_owner=is_owner,
         smtp_configured=smtp_configured(),
+        whatsapp_settings=get_business_whatsapp_settings(business_id),
+        whatsapp_meta_configured=is_meta_configured(),
         pagination={
             "page": page,
             "per_page": per_page,

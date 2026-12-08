@@ -57,6 +57,8 @@ EXPECTED_TABLES = {
     "weekly_schedules",
     "whatsapp_messages",
     "whatsapp_webhook_events",
+    "whatsapp_onboarding_attempts",
+    "whatsapp_account_update_events",
 }
 
 
