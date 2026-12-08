@@ -2181,6 +2181,426 @@ tr.needs-human td {
     white-space: nowrap;
 }
 
+/* Turnos: tabla legible en escritorio y tarjetas compactas en móvil. */
+.appointments-card {
+    min-width: 0;
+}
+
+.appointments-card > .section-header {
+    padding: 20px 24px;
+}
+
+.appointments-table {
+    min-width: 0;
+    table-layout: fixed;
+}
+
+.appointments-table th,
+.appointments-table td {
+    padding: 12px 14px;
+    vertical-align: middle;
+}
+
+.appointments-table th:first-child { width: 21%; }
+.appointments-table th:nth-child(2) { width: 14%; }
+.appointments-table th:nth-child(3) { width: 11%; }
+.appointments-table th:nth-child(4) { width: 9%; }
+.appointments-table th:nth-child(5) { width: 12%; }
+.appointments-table th:nth-child(6) { width: 10%; }
+.appointments-table th:nth-child(7) { width: 23%; }
+
+.appointments-table .customer {
+    min-width: 0;
+    gap: 9px;
+}
+
+.appointments-table .customer > div:last-child {
+    min-width: 0;
+}
+
+.appointments-table .customer strong,
+.appointments-table .customer small {
+    display: block;
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+}
+
+.appointments-table .customer strong {
+    line-height: 1.3;
+}
+
+.appointments-table .service {
+    overflow-wrap: anywhere;
+}
+
+.appointments-table .actions-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.appointments-table .admin-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.appointments-table .admin-actions > * {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.appointments-table .admin-actions select,
+.appointments-table .admin-actions input {
+    min-width: 0;
+}
+
+.appointments-table .admin-actions .refresh-button {
+    white-space: nowrap;
+}
+
+.appointments-table .quick-actions {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+}
+
+.appointments-table .quick-actions select {
+    flex: 1 1 auto;
+}
+
+.appointments-table .quick-actions .refresh-button {
+    flex: 0 0 auto;
+}
+
+.appointments-table .reschedule-actions {
+    width: 100%;
+}
+
+/* Menú de acciones secundarias (reprogramar) */
+.actions-menu {
+    flex: 0 1 auto;
+    width: auto;
+    margin: 0;
+}
+
+.actions-menu[open] {
+    flex-basis: 100%;
+}
+
+.actions-menu > summary {
+    list-style: none;
+    width: fit-content;
+}
+
+.actions-menu > summary::-webkit-details-marker {
+    display: none;
+}
+
+.actions-menu > summary::after {
+    content: "";
+    width: 0;
+    height: 0;
+    margin-left: 6px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid currentColor;
+    transition: transform .2s;
+}
+
+.actions-menu[open] > summary::after {
+    transform: rotate(180deg);
+}
+
+.actions-menu .admin-actions {
+    margin-top: 8px;
+}
+
+.appointment-cell[data-label]::before {
+    content: attr(data-label);
+    display: none;
+}
+
+@media (max-width: 850px) {
+    .appointments-card > .section-header {
+        padding: 16px;
+        flex-direction: row;
+        align-items: center;
+    }
+
+    .appointments-card > .section-header h3 {
+        font-size: 18px;
+    }
+
+    .appointments-card > .section-header p {
+        margin-top: 3px;
+    }
+
+    .appointments-card > .section-header .refresh-button {
+        flex-shrink: 0;
+        padding: 8px 10px;
+    }
+
+    .appointments-card > .filters {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        align-items: end;
+        gap: 10px;
+        padding: 14px 16px;
+    }
+
+    .appointments-card > .filters label,
+    .appointments-card > .filters select,
+    .appointments-card > .filters input[type="date"] {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .appointments-card > .filters label {
+        font-size: 10px;
+    }
+
+    .appointments-card > .filters .refresh-button {
+        justify-content: center;
+        min-height: 38px;
+    }
+
+    .appointments-card .table-container {
+        overflow: visible;
+        padding: 12px;
+        background: #F5F8FE;
+    }
+
+    .appointments-table,
+    .appointments-table tbody {
+        display: block;
+        width: 100%;
+    }
+
+    .appointments-table thead {
+        display: none;
+    }
+
+    .appointments-table .appointment-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-areas:
+            "customer status"
+            "service service"
+            "date time"
+            "resource resource"
+            "actions actions";
+        gap: 0 12px;
+        margin: 0 0 12px;
+        padding: 14px;
+        border: 1px solid #DCE7F5;
+        border-radius: 14px;
+        background: #FFFFFF;
+        box-shadow: 0 2px 8px rgba(11, 27, 58, .045);
+    }
+
+    .appointments-table .appointment-row:last-child {
+        margin-bottom: 0;
+    }
+
+    .appointments-table .appointment-row > td {
+        display: block;
+        width: auto;
+        max-width: none;
+        min-width: 0;
+        padding: 7px 0;
+        border: 0;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+    }
+
+    .appointments-table .customer-cell { grid-area: customer; }
+    .appointments-table .service-cell { grid-area: service; }
+    .appointments-table .date-cell { grid-area: date; }
+    .appointments-table .time-cell { grid-area: time; }
+    .appointments-table .status-cell {
+        grid-area: status;
+        justify-self: end;
+        align-self: start;
+        padding-top: 3px;
+    }
+    .appointments-table .resource-cell { grid-area: resource; }
+    .appointments-table .resource-cell.is-empty { display: none; }
+    .appointments-table .actions-cell {
+        grid-area: actions;
+        margin-top: 5px;
+        padding-top: 10px;
+        border-top: 1px solid #E8EEF7;
+    }
+
+    .appointments-table .actions-wrap {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .appointments-table .customer {
+        gap: 8px;
+        align-items: center;
+    }
+
+    .appointments-table .avatar {
+        width: 34px;
+        height: 34px;
+    }
+
+    .appointments-table .customer strong {
+        max-width: 100%;
+        color: #0B1B3A;
+        font-size: 14px;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: anywhere;
+    }
+
+    .appointments-table .customer small {
+        max-width: 100%;
+        margin-top: 3px;
+        font-size: 11px;
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+        overflow-wrap: anywhere;
+    }
+
+    .appointments-table .service-cell::before,
+    .appointments-table .date-cell::before,
+    .appointments-table .time-cell::before,
+    .appointments-table .resource-cell.has-resource::before {
+        display: block;
+        margin-bottom: 3px;
+        color: #64748B;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: .04em;
+        text-transform: uppercase;
+    }
+
+    .appointments-table .service-cell .service {
+        display: block;
+        font-size: 14px;
+        font-weight: 600;
+    }
+
+    .appointments-table .date-cell strong,
+    .appointments-table .time-cell .time {
+        display: inline-block;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .appointments-table .status {
+        gap: 5px;
+        padding: 5px 8px;
+        font-size: 11px;
+        white-space: nowrap;
+    }
+
+    .appointments-table .quick-actions,
+    .appointments-table .reschedule-actions {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        width: 100%;
+        gap: 7px;
+    }
+
+    .appointments-table .reschedule-actions {
+        margin-top: 8px;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+
+    .appointments-table .reschedule-actions select {
+        grid-column: 1 / -1;
+    }
+
+    .appointments-table .reschedule-actions .refresh-button {
+        grid-column: 1 / -1;
+    }
+
+    .appointments-table .admin-actions select,
+    .appointments-table .admin-actions input {
+        width: 100%;
+        min-width: 0;
+        font-size: 12px;
+    }
+
+    .appointments-table .admin-actions .refresh-button {
+        min-height: 34px;
+        padding: 6px 9px;
+        white-space: nowrap;
+    }
+
+    .appointments-table .actions-menu {
+        width: 100%;
+    }
+
+    .appointments-table .actions-menu[open] {
+        flex-basis: auto;
+    }
+
+    .appointments-table .actions-menu-toggle {
+        width: 100%;
+        justify-content: center;
+        min-height: 36px;
+    }
+
+    .appointments-card .pagination {
+        gap: 8px;
+        padding: 14px 10px;
+    }
+
+    .appointments-card .pagination-link {
+        min-width: 40px;
+        height: 40px;
+        padding: 0 9px;
+        font-size: 12px;
+    }
+
+    .appointments-card .pagination-info {
+        font-size: 11px;
+        text-align: center;
+        white-space: normal;
+    }
+}
+
+@media (max-width: 390px) {
+    .appointments-card > .section-header {
+        align-items: flex-start;
+    }
+
+    .appointments-card > .section-header .refresh-button {
+        font-size: 11px;
+    }
+
+    .appointments-card .table-container {
+        padding: 9px;
+    }
+
+    .appointments-table .appointment-row {
+        padding: 11px;
+        column-gap: 8px;
+    }
+
+    .appointments-table .status {
+        font-size: 10px;
+        padding: 5px 6px;
+    }
+}
+
 /* Toast notifications (inyectados por JS) */
 #toast-container {
     pointer-events: none;
