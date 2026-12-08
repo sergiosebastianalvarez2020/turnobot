@@ -231,6 +231,7 @@ def superadmin_negocios_detalle(business_id):
     invitations = [dict(i) for i in platform_service.list_invitations(business_id)]
     message = request.args.get("message", "")
     error = request.args.get("error", "")
+    public_business_url = public_url(f"/b/{business['slug']}")
     return render_template(
         "superadmin.html",
         superadmin=user,
@@ -241,6 +242,7 @@ def superadmin_negocios_detalle(business_id):
         invitations=invitations,
         message=message,
         error=error,
+        public_business_url=public_business_url,
     )
 
 

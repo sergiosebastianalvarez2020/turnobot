@@ -18,6 +18,8 @@ from werkzeug.security import generate_password_hash
 
 from application.media import delete_business_image, save_business_image, validate_image_file
 from application.media_lock import shared_media_write_lock
+from application.public_urls import public_url
+from application.qr_code import generate_qr_code
 from application.requests import _human_reschedule_error
 from application.security import _is_json_request, _json_error
 from application.theme_colors import contrast_pairs, palette_summary
@@ -333,6 +335,10 @@ def _render_admin():
         limit=per_page,
         offset=offset,
     )
+    business = g.current_business
+    slug = business.get("slug") if business else None
+    public_business_url = public_url(f"/b/{slug}") if slug else None
+    qr_code_data_uri = generate_qr_code(public_business_url) if public_business_url else None
     return render_template(
         "admin.html",
         appointments=appointments_list,
@@ -379,6 +385,8 @@ def _render_admin():
             "has_prev": page > 1,
             "has_next": page < total_pages,
         },
+        public_business_url=public_business_url,
+        qr_code_data_uri=qr_code_data_uri,
     )
 
 
