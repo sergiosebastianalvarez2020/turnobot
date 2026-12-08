@@ -218,7 +218,7 @@ La misma evidencia tampoco demuestra paridad total: el adaptador cubre transform
 
 ## 9. Implementación Fase 1 — infraestructura base
 
-**Rama local:** `feature/whatsapp-foundation-phase1`. El trabajo está en el árbol de trabajo y todavía no tiene commit; por eso no hay un SHA de esta implementación ni un run de GitHub Actions que la contenga.
+**Rama:** `feature/whatsapp-foundation-phase1`. La implementación funcional se validó en el commit `49e9443800c8326fd9f493d33967c591fefd7af1`, con el run #298 de GitHub Actions descrito abajo. Este apartado registra también el resultado del primer run que descubrió una incompatibilidad del adaptador PostgreSQL.
 
 ### Código y esquema agregados
 
@@ -234,10 +234,12 @@ La misma evidencia tampoco demuestra paridad total: el adaptador cubre transform
 ### Resultados locales y límites de validación
 
 - SQLite puntual: `python -m pytest tests/test_whatsapp_storage.py -v --tb=short -p no:cacheprovider` — **6 passed** en Python 3.13/Windows. Ejercita `sqlite_temp_db`, que inicializa las migraciones SQLite reales.
-- Ruff check: archivos Python WhatsApp nuevos y tests — **OK**. Ruff format check para los mismos — **OK**.
-- MyPy dirigido sobre los tres módulos (`--python-version 3.12 --no-incremental --ignore-missing-imports`) — **OK, 3 source files**. El `python -m mypy` global local no se pudo completar: el mypy instalado en el entorno Windows/Python 3.13 terminó con un INTERNAL ERROR en `typeshed/stdlib/zipimport.pyi`; no se declara como aprobación global. El run de Actions debe comprobar la configuración global y los archivos nuevos en Python 3.12.
-- PostgreSQL: todavía **sin resultado** para esta implementación. Los tests `tests_pg/test_whatsapp_storage_live.py` están agregados y el workflow actual ya ofrece PostgreSQL 16, pero GitHub Actions solo ejecuta cambios presentes en un commit/ref remoto.
-- No se ejecutó la suite completa de Windows; la fuente integral es Actions, conforme a las instrucciones del proyecto.
+- **GitHub Actions #298** ([run](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48102296879)), `workflow_dispatch`, rama `feature/whatsapp-foundation-phase1`, SHA probado `49e9443800c8326fd9f493d33967c591fefd7af1`, finalizado en success el 2026-12-08. PostgreSQL 16.16 y Python 3.12 en Linux.
+- `tests_pg`: **148 passed**, 0 failed, 0 skipped. Incluye las tres nuevas pruebas PostgreSQL de WhatsApp y el guard CI confirmó que no hubo skips ni deselections.
+- Suite general: **2236 passed, 2 skipped, 0 failed, 35 subtests passed**. Los dos skips están permitidos por las reglas del workflow: la integración opcional de Gemini y el contrato SQLite cuya escritura se verifica en PostgreSQL. T4–T6: **3 passed**.
+- Ruff check global sobre los archivos Python versionados — **OK**; Ruff format check global — **OK**; MyPy global (Python 3.12, archivos de `[tool.mypy].files`, incluidos los tres módulos nuevos) — **OK**. También finalizaron en success `visual-tests` y `sonarqube_analysis`.
+- El primer run, [#297](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48101309502), falló en la prueba PostgreSQL que habilita la configuración: el adaptador agrega `RETURNING id` a los `INSERT`, mientras que `business_whatsapp_settings` no tenía columna `id`. Se ajustaron las migraciones SQLite y PostgreSQL para agregar una PK `id` y mantener `business_id` único. El run #298 validó la corrección.
+- No se ejecutó la suite completa en Windows; la validación integral reportada es el run Linux/Python 3.12 de Actions. La prueba SQLite específica sí pasó localmente.
 
 ### Funcionalidad que queda fuera de Fase 1
 
@@ -246,7 +248,7 @@ La misma evidencia tampoco demuestra paridad total: el adaptador cubre transform
 - Se almacena metadata de eventos, no el body; los eventos no se pueden reprocesar desde el body en una fase posterior. El ledger puede guardar payload de mensaje solo si quien llama lo provee, y lo almacena cifrado.
 - No se añadió política de retención/pruning, auditoría de accesos a tokens/payloads ni rotación operacional de `WHATSAPP_ENCRYPTION_KEY`; definir antes de producción. La llave debe inyectarse desde el gestor de secretos del entorno, que no se configuró aquí.
 - El servicio de token devuelve texto claro solo a código backend y el acceso a payload requiere `business_id`; futuros handlers deben mantener autorización y evitar logs. No está conectado aún a una ruta.
-- La migración PostgreSQL se añadió como `007`; su aplicación incremental y el schema efectivo requieren el run CI pendiente. La implementación conserva soporte SQLite mediante `029` y la suite de servicio correspondiente, pero no se afirma paridad PostgreSQL hasta ver el resultado de `tests_pg` en GitHub Actions.
+- La migración PostgreSQL `007` se aplicó y ejercitó mediante el bootstrap de `tests_pg` en Actions; el run #298 pasó 148 pruebas, incluidas las tres pruebas WhatsApp. La migración SQLite `029` se ejercitó en las seis pruebas locales específicas. Esto confirma la ruta de ambos motores para el alcance de Fase 1; no demuestra rutas funcionales aún no implementadas (webhooks, transporte o reservas por WhatsApp).
 
 ## Referencias de código revisadas
 
