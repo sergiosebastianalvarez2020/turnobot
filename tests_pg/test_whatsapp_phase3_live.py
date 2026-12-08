@@ -18,7 +18,6 @@ import services.whatsapp.flows as flows_svc
 import services.whatsapp.inbox as inbox_svc
 import services.whatsapp.outbox as outbox_svc
 import services.whatsapp.webhooks as webhooks_svc
-from app import create_app
 from services.whatsapp.accounts import set_business_whatsapp_enabled
 from services.whatsapp.crypto import encrypt_secret
 from services.whatsapp.worker import process_one_inbox_event
@@ -38,6 +37,8 @@ def test_pg_whatsapp_phase3_end_to_end(pg_pool, pg_seed, monkeypatch):
     monkeypatch.setenv("WHATSAPP_ENCRYPTION_KEY", base64.urlsafe_b64encode(b"p" * 32).decode())
     for mod in (accounts_svc, inbox_svc, outbox_svc, flows_svc, webhooks_svc, appointments_svc):
         monkeypatch.setattr(mod, "get_connection", lambda: make_pg_proxy(pg_pool))
+
+    from application import create_app
 
     business_id = pg_seed["business_id"]
     pg_app_client = create_app().test_client()
