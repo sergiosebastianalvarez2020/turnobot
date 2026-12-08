@@ -74,7 +74,6 @@ class TestAdminVisualIdentity(unittest.TestCase):
             "break_between_slots": "0",
             "notifications_enabled": "1",
             "notification_email": "",
-            "logo_url": "",
             "primary_color": "",
             "secondary_color": "",
         }
@@ -169,7 +168,68 @@ class TestAdminVisualIdentity(unittest.TestCase):
         self.assertIn('type="hidden" name="primary_color"', config_section)
         self.assertIn('type="hidden" name="secondary_color"', config_section)
         self.assertNotIn('type="color" name="primary_color"', config_section)
+        self.assertNotIn('name="logo_url"', config_section)
         self.assertIn('href="#identidad"', config_section)
+
+    def test_configuracion_general_conserva_logo_de_identidad(self):
+        self._post("admin/identidad/guardar", {"logo_url": "/media/x/logo.png"})
+
+        resp = self._post_general_config({"slot_duration": "30"})
+
+        self.assertEqual(resp.status_code, 302)
+        location = resp.headers["Location"]
+        self.assertIn("config_message=", location)
+        self.assertNotIn("config_error=", location)
+        config, _locked = vi.load_identity(self.business_id)
+        self.assertEqual(config["logo_url"], "/media/x/logo.png")
+        c = get_connection()
+        try:
+            row = c.execute(
+                "SELECT logo_url, slot_duration FROM business_settings WHERE business_id = ?",
+                (self.business_id,),
+            ).fetchone()
+        finally:
+            c.close()
+        self.assertEqual(row["logo_url"], "/media/x/logo.png")
+        self.assertEqual(row["slot_duration"], 30)
+
+    def test_guardar_identidad_no_cambia_slot_duration(self):
+        before = get_connection()
+        try:
+            slot_before = before.execute(
+                "SELECT slot_duration FROM business_settings WHERE business_id = ?",
+                (self.business_id,),
+            ).fetchone()["slot_duration"]
+        finally:
+            before.close()
+
+        self._post("admin/identidad/guardar", {"logo_url": "/media/x/logo.png"})
+
+        after = get_connection()
+        try:
+            slot_after = after.execute(
+                "SELECT slot_duration FROM business_settings WHERE business_id = ?",
+                (self.business_id,),
+            ).fetchone()["slot_duration"]
+        finally:
+            after.close()
+        self.assertEqual(slot_after, slot_before)
+
+    def test_guardar_identidad_acepta_url_https(self):
+        resp = self._post("admin/identidad/guardar", {"logo_url": "https://example.com/logo.png"})
+
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("identidad_message=", resp.headers["Location"])
+        config, _locked = vi.load_identity(self.business_id)
+        self.assertEqual(config["logo_url"], "https://example.com/logo.png")
+
+    def test_guardar_identidad_rechaza_esquema_invalido(self):
+        resp = self._post("admin/identidad/guardar", {"logo_url": "ftp://example.com/logo.png"})
+
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("identidad_error=", resp.headers["Location"])
+        config, _locked = vi.load_identity(self.business_id)
+        self.assertEqual(config["logo_url"], "")
 
     def test_configuracion_general_no_pisa_colores_de_identidad(self):
         vi.save_identity(

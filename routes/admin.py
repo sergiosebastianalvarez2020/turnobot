@@ -465,7 +465,27 @@ def admin_update_business_settings(slug=None):
     notification_email = request.form.get("notification_email", "").strip()
     slot_duration_raw = request.form.get("slot_duration", "").strip()
     break_between_slots_raw = request.form.get("break_between_slots", "").strip()
-    logo_url = request.form.get("logo_url", "").strip()
+
+    # El logo se administra en Identidad visual. En el formulario general ya no
+    # se envía; si el campo no viene, debe conservarse el valor existente. Un
+    # cliente que sí lo envíe mantiene la validación y la semántica previa
+    # (incluido limpiar con "").
+    logo_url_raw = request.form.get("logo_url")
+    logo_url = None
+    if logo_url_raw is not None:
+        logo_url = logo_url_raw.strip()
+        if logo_url:
+            logo_lower = logo_url.lower()
+            if not (
+                logo_lower.startswith("http://")
+                or logo_lower.startswith("https://")
+                or logo_url.startswith("/media/")
+            ):
+                return redirect(
+                    _admin_url(config_error="El logo debe ser una URL válida (http/https).")
+                )
+            if " " in logo_url:
+                return redirect(_admin_url(config_error="El logo no debe contener espacios."))
 
     # La identidad visual es la autoridad de color cuando ya existe una fila.
     # Ignoramos los valores legacy del formulario general (aunque vengan en
@@ -522,17 +542,8 @@ def admin_update_business_settings(slug=None):
         return redirect(
             _admin_url(config_error="El color secundario debe ser un HEX válido (#RRGGBB).")
         )
-    if logo_url:
-        logo_lower = logo_url.lower()
-        if not (logo_lower.startswith("http://") or logo_lower.startswith("https://")):
-            return redirect(
-                _admin_url(config_error="El logo debe ser una URL válida (http/https).")
-            )
-        if " " in logo_url:
-            return redirect(_admin_url(config_error="El logo no debe contener espacios."))
-
     with shared_media_write_lock():
-        update_business_settings_scoped(
+        updated = update_business_settings_scoped(
             business_id,
             business_name,
             business_type,
@@ -546,6 +557,20 @@ def admin_update_business_settings(slug=None):
             logo_url=logo_url,
             primary_color=primary_color,
             secondary_color=secondary_color,
+        )
+
+    if not updated:
+        logger.error(
+            "update_business_settings_scoped no actualizó ninguna fila para business_id=%s",
+            business_id,
+        )
+        return redirect(
+            _admin_url(
+                config_error=(
+                    "No se pudo guardar la configuración: el negocio no tiene "
+                    "configuración registrada."
+                )
+            )
         )
 
     return redirect(
