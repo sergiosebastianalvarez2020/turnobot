@@ -32,10 +32,7 @@ def generate_qr_code(data: str, *, box_size: int = 10, border: int = 4) -> str:
     img = qr.make_image(
         image_factory=StyledPilImage,
         module_drawer=RoundedModuleDrawer(),
-        color_mask=SolidFillColorMask(
-            back_color=(255, 255, 255),
-            front_color=(20, 99, 255),
-        ),
+        color_mask=SolidFillColorMask(back_color=(255, 255, 255), front_color=(20, 99, 255)),
     )
 
     buffered = BytesIO()
