@@ -18,6 +18,10 @@ from database.customer_identity import (
     MergeStateError,
     get_active_personal_customer_id,
     get_business_customer,
+    get_pending_hold_minutes,
+    get_security_level,
+    get_unverified_fallback,
+    is_identity_enabled,
     merge_customer,
     resolve_customer_root,
 )
@@ -78,7 +82,9 @@ def db() -> Generator[sqlite3.Connection, None, None]:
 def _new_business(conn: sqlite3.Connection, name: str = "B2", slug: str = "b2") -> int:
     cur = conn.execute("INSERT INTO businesses (name, slug) VALUES (?, ?)", (name, slug))
     assert cur.lastrowid is not None
-    return cur.lastrowid
+    business_id = cur.lastrowid
+    conn.execute("INSERT INTO business_settings (business_id) VALUES (?)", (business_id,))
+    return business_id
 
 
 def _new_customer(conn: sqlite3.Connection, public_id: str = "cust-1") -> int:
@@ -903,3 +909,316 @@ def test_incremental_033_preserves_existing_identity_rows():
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn.close()
+
+
+def test_identity_enabled_defaults_false(db):
+    """Todos los comercios existentes y nuevos empiezan con identidad DESACTIVADA."""
+    assert is_identity_enabled(db, 1) is False
+
+    other = _new_business(db, "Otro", "otro")
+    assert is_identity_enabled(db, other) is False
+
+
+def test_identity_enabled_independent_per_business(db):
+    """Configuración independiente entre comercios."""
+    other = _new_business(db, "Otro", "otro")
+
+    # Activar solo en el primer comercio
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = 1")
+    assert is_identity_enabled(db, 1) is True
+    assert is_identity_enabled(db, other) is False
+
+    # Activar en el segundo comercio
+    db.execute(
+        "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?", (other,)
+    )
+    assert is_identity_enabled(db, 1) is True
+    assert is_identity_enabled(db, other) is True
+
+    # Desactivar en el primero
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 0 WHERE business_id = 1")
+    assert is_identity_enabled(db, 1) is False
+    assert is_identity_enabled(db, other) is True
+
+
+def test_security_levels_independent_of_identity_enabled(db):
+    """customer_security_level es independiente de customer_identity_enabled."""
+    # Default: level 2, identity disabled
+    assert get_security_level(db, 1) == 2
+    assert is_identity_enabled(db, 1) is False
+
+    # Cambiar nivel NO activa la identidad
+    db.execute("UPDATE business_settings SET customer_security_level = 3 WHERE business_id = 1")
+    assert get_security_level(db, 1) == 3
+    assert is_identity_enabled(db, 1) is False
+
+    # Activar identidad no cambia el nivel
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = 1")
+    assert is_identity_enabled(db, 1) is True
+    assert get_security_level(db, 1) == 3
+
+    # Cambiar nivel con identidad activada
+    db.execute("UPDATE business_settings SET customer_security_level = 1 WHERE business_id = 1")
+    assert get_security_level(db, 1) == 1
+    assert is_identity_enabled(db, 1) is True
+
+
+def test_security_level_validation(db):
+    """Validación de niveles 1, 2, 3."""
+    for level in (1, 2, 3):
+        db.execute(
+            "UPDATE business_settings SET customer_security_level = ? WHERE business_id = 1",
+            (level,),
+        )
+        assert get_security_level(db, 1) == level
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE business_settings SET customer_security_level = 0 WHERE business_id = 1")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE business_settings SET customer_security_level = 4 WHERE business_id = 1")
+
+
+def test_unverified_fallback_and_hold_minutes(db):
+    """unverified_fallback y pending_hold_minutes solo tienen efecto con identidad activada."""
+    # Defaults
+    assert get_unverified_fallback(db, 1) == "block_until_verified"
+    assert get_pending_hold_minutes(db, 1) == 5
+
+    # Cambiar valores (identidad desactivada - solo configuración)
+    db.execute(
+        "UPDATE business_settings SET unverified_fallback = 'allow_unverified_booking', "
+        "pending_hold_minutes = 10 WHERE business_id = 1"
+    )
+    assert get_unverified_fallback(db, 1) == "allow_unverified_booking"
+    assert get_pending_hold_minutes(db, 1) == 10
+
+    # Validaciones
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "UPDATE business_settings SET unverified_fallback = 'invalid' WHERE business_id = 1"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE business_settings SET pending_hold_minutes = 0 WHERE business_id = 1")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE business_settings SET pending_hold_minutes = 61 WHERE business_id = 1")
+
+
+def test_disable_identity_preserves_data(db):
+    """Desactivar identidad NO borra perfiles, clientes, turnos, consentimientos ni auditoría."""
+    # Setup: activar identidad, crear datos
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = 1")
+    customer_id = _new_customer(db, "cust-disable")
+    _new_channel(db, customer_id)
+    db.execute(
+        "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+        "VALUES (1, ?, 'verified', '2099-01-01T00:00:00')",
+        (customer_id,),
+    )
+    db.execute(
+        "INSERT INTO customer_sessions (customer_id, token_hash, csrf_hash, "
+        "absolute_expires_at, idle_expires_at) VALUES (?, ?, ?, '2099-02-01', '2099-01-31')",
+        (customer_id, "a" * 64, "b" * 64),
+    )
+    db.execute(
+        "INSERT INTO trusted_devices (customer_id, device_token_hash, expires_at) "
+        "VALUES (?, ?, '2099-04-01')",
+        (customer_id, "c" * 64),
+    )
+    db.execute(
+        "INSERT INTO customer_consents (customer_id, purpose, policy_version) "
+        "VALUES (?, 'booking', 'v1')",
+        (customer_id,),
+    )
+    appointment_id = _appointment(db, status="confirmed")
+    db.execute(
+        "UPDATE appointments SET customer_id = ? WHERE id = ?", (customer_id, appointment_id)
+    )
+    db.execute(
+        "INSERT INTO audit_log (action, actor_type, business_id) VALUES ('test', 'customer', 1)"
+    )
+
+    # Desactivar identidad
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 0 WHERE business_id = 1")
+    assert is_identity_enabled(db, 1) is False
+
+    # Verificar que NO se borró nada
+    assert (
+        db.execute("SELECT COUNT(*) FROM customers WHERE id = ?", (customer_id,)).fetchone()[0] == 1
+    )
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM customer_channels WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM business_customers WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM customer_sessions WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM trusted_devices WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM customer_consents WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    assert (
+        db.execute(
+            "SELECT customer_id FROM appointments WHERE id = ?", (appointment_id,)
+        ).fetchone()[0]
+        == customer_id
+    )
+    assert db.execute("SELECT COUNT(*) FROM audit_log WHERE business_id = 1").fetchone()[0] == 1
+
+
+def test_sessions_valid_in_other_enabled_businesses(db):
+    """Sesiones válidas en otros comercios con identidad activada no se ven afectadas."""
+    other = _new_business(db, "Otro", "otro")
+
+    # Activar identidad en ambos comercios
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = 1")
+    db.execute(
+        "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?", (other,)
+    )
+
+    customer_id = _new_customer(db, "cust-sessions")
+    _new_channel(db, customer_id)
+    db.execute(
+        "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+        "VALUES (1, ?, 'verified', '2099-01-01T00:00:00')",
+        (customer_id,),
+    )
+    db.execute(
+        "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+        "VALUES (?, ?, 'verified', '2099-01-01T00:00:00')",
+        (other, customer_id),
+    )
+    db.execute(
+        "INSERT INTO customer_sessions (customer_id, token_hash, csrf_hash, "
+        "absolute_expires_at, idle_expires_at) VALUES (?, ?, ?, '2099-02-01', '2099-01-31')",
+        (customer_id, "a" * 64, "b" * 64),
+    )
+
+    # Desactivar solo en el primer comercio
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 0 WHERE business_id = 1")
+    assert is_identity_enabled(db, 1) is False
+    assert is_identity_enabled(db, other) is True
+
+    # La sesión global del cliente sigue existiendo
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM customer_sessions WHERE customer_id = ?", (customer_id,)
+        ).fetchone()[0]
+        == 1
+    )
+    # El vínculo en el segundo comercio sigue activo
+    assert (
+        db.execute(
+            "SELECT link_status FROM business_customers WHERE business_id = ? AND customer_id = ?",
+            (other, customer_id),
+        ).fetchone()[0]
+        == "verified"
+    )
+
+
+def test_consent_required_for_business_link(db):
+    """El consentimiento del cliente es necesario para vincular con un comercio."""
+    # Activar identidad
+    db.execute("UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = 1")
+
+    customer_id = _new_customer(db, "cust-consent")
+    _new_channel(db, customer_id)
+
+    # Sin consentimiento: no se debe vincular automáticamente
+    # (esto es una prueba de contrato: la aplicación en 2B debe exigir consentimiento)
+    # Aquí verificamos que la estructura de consentimientos existe y funciona
+    db.execute(
+        "INSERT INTO customer_consents (customer_id, business_id, purpose, policy_version) "
+        "VALUES (?, 1, 'booking', 'v1')",
+        (customer_id,),
+    )
+    consent = db.execute(
+        "SELECT * FROM customer_consents WHERE customer_id = ? AND business_id = 1 AND purpose = 'booking'",
+        (customer_id,),
+    ).fetchone()
+    assert consent is not None
+
+    # Revocar consentimiento
+    db.execute(
+        "UPDATE customer_consents SET revoked_at = '2099-01-02T00:00:00' "
+        "WHERE customer_id = ? AND business_id = 1 AND purpose = 'booking'",
+        (customer_id,),
+    )
+    revoked = db.execute(
+        "SELECT revoked_at FROM customer_consents WHERE customer_id = ? AND business_id = 1 AND purpose = 'booking'",
+        (customer_id,),
+    ).fetchone()
+    assert revoked[0] is not None
+
+
+def test_migration_034_preserves_existing_settings():
+    """Migración 034 incremental sobre esquema con datos preserva configuración existente."""
+    conn = _connect()
+    try:
+        _apply(conn, 1, 33)
+        # Configuración existente
+        conn.execute(
+            "UPDATE business_settings SET business_name='Test', customer_security_level=3, "
+            "unverified_fallback='allow_unverified_booking', pending_hold_minutes=15 WHERE business_id=1"
+        )
+        conn.commit()
+
+        assert _migration_files(34, 34)[0].name == "034_customer_identity_enabled.sql"
+        _apply(conn, 34, 34)
+
+        row = conn.execute(
+            "SELECT business_name, customer_security_level, unverified_fallback, "
+            "pending_hold_minutes, customer_identity_enabled FROM business_settings WHERE business_id=1"
+        ).fetchone()
+        assert row["business_name"] == "Test"
+        assert row["customer_security_level"] == 3
+        assert row["unverified_fallback"] == "allow_unverified_booking"
+        assert row["pending_hold_minutes"] == 15
+        assert row["customer_identity_enabled"] == 0  # Default FALSE
+
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        conn.close()
+
+
+def test_etl_migration_table_order_includes_new_tables():
+    """MIGRATION_TABLE_ORDER incluye las 8 tablas nuevas en orden válido."""
+    from database.migrator import MIGRATION_TABLE_ORDER
+
+    # customers antes de appointments (FK appointments.customer_id -> customers.id)
+    idx_customers = MIGRATION_TABLE_ORDER.index("customers")
+    idx_appointments = MIGRATION_TABLE_ORDER.index("appointments")
+    assert idx_customers < idx_appointments
+
+    # business_settings antes de appointments (FK appointments.business_id -> businesses.id via business_settings)
+    idx_settings = MIGRATION_TABLE_ORDER.index("business_settings")
+    assert idx_settings < idx_appointments
+
+    # Tablas que referencian appointments deben ir después
+    for table in ("business_customers", "contact_verifications", "identity_backfill_issues"):
+        idx = MIGRATION_TABLE_ORDER.index(table)
+        assert idx > idx_appointments, f"{table} debe ir después de appointments"
+
+    # customer_channels, customer_sessions, trusted_devices, customer_consents
+    # solo dependen de customers, pueden ir antes o después de appointments
+    for table in ("customer_channels", "customer_sessions", "trusted_devices", "customer_consents"):
+        assert table in MIGRATION_TABLE_ORDER, f"{table} debe estar en MIGRATION_TABLE_ORDER"

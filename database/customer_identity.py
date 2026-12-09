@@ -137,3 +137,75 @@ def get_business_customer(conn: Any, business_id: int, customer_id: int) -> Any 
         f"WHERE business_id = {placeholder} AND customer_id = {placeholder}",
         (int(business_id), int(customer_id)),
     ).fetchone()
+
+
+def is_identity_enabled(conn: Any, business_id: int) -> bool:
+    """Verifica si Identidad TurnoBot está habilitada para un comercio.
+
+    Returns:
+        True si customer_identity_enabled = 1/TRUE, False en caso contrario.
+        Por defecto es FALSE (comercios existentes y nuevos empiezan desactivados).
+    """
+    placeholder = _placeholder(conn)
+    row = conn.execute(
+        f"SELECT customer_identity_enabled FROM business_settings "
+        f"WHERE business_id = {placeholder}",
+        (int(business_id),),
+    ).fetchone()
+    if row is None:
+        return False
+    val = row[0]
+    if isinstance(val, bool):
+        return val
+    return int(val) == 1
+
+
+def get_security_level(conn: Any, business_id: int) -> int:
+    """Obtiene el nivel de seguridad configurado para un comercio.
+
+    Returns:
+        1 (Básico), 2 (Verificación - default), o 3 (Estricto).
+        Solo tiene efecto cuando is_identity_enabled() es True.
+    """
+    placeholder = _placeholder(conn)
+    row = conn.execute(
+        f"SELECT customer_security_level FROM business_settings WHERE business_id = {placeholder}",
+        (int(business_id),),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return 2
+    return int(row[0])
+
+
+def get_unverified_fallback(conn: Any, business_id: int) -> str:
+    """Obtiene la política de fallback cuando no hay canal verificado.
+
+    Returns:
+        'block_until_verified' (default) o 'allow_unverified_booking'.
+        Solo se consulta cuando is_identity_enabled() es True y el nivel >= 2.
+    """
+    placeholder = _placeholder(conn)
+    row = conn.execute(
+        f"SELECT unverified_fallback FROM business_settings WHERE business_id = {placeholder}",
+        (int(business_id),),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return "block_until_verified"
+    return str(row[0])
+
+
+def get_pending_hold_minutes(conn: Any, business_id: int) -> int:
+    """Obtiene los minutos de retención de franja para pending_verification.
+
+    Returns:
+        Entero entre 1 y 60 (default 5).
+        Solo se usa cuando is_identity_enabled() es True y el nivel >= 2.
+    """
+    placeholder = _placeholder(conn)
+    row = conn.execute(
+        f"SELECT pending_hold_minutes FROM business_settings WHERE business_id = {placeholder}",
+        (int(business_id),),
+    ).fetchone()
+    if row is None or row[0] is None:
+        return 5
+    return int(row[0])
