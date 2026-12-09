@@ -105,7 +105,9 @@ files = [
     "services/whatsapp/webhooks.py",
     "routes/whatsapp.py",
     "tests/test_visual_identity_uploads.py",
+    "tests/test_customer_identity_schema.py",
     "tests_pg/_helpers.py",
+    "tests_pg/test_customer_identity_schema_pg.py",
 ]
 # Incremental: solo los módulos listados exigen anotaciones. El resto del
 # código permanece sin tipos hasta que se cubra (ver docs/adr/ADR-0005).

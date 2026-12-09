@@ -28,15 +28,22 @@ EXPECTED_TABLES = {
     "audit_log",
     "business_knowledge",
     "business_domains",
+    "business_customers",
     "business_settings",
     "business_users",
     "businesses",
     "business_visual_identity",
     "business_whatsapp_accounts",
     "business_whatsapp_settings",
+    "contact_verifications",
     "conversation_analytics",
     "conversation_messages",
     "conversation_sessions",
+    "customer_channels",
+    "customer_consents",
+    "customer_sessions",
+    "customers",
+    "identity_backfill_issues",
     "invitations",
     "loyalty_accounts",
     "loyalty_settings",
@@ -53,6 +60,7 @@ EXPECTED_TABLES = {
     "roles",
     "sessions",
     "services",
+    "trusted_devices",
     "users",
     "weekly_schedules",
     "whatsapp_messages",
@@ -106,9 +114,9 @@ def test_fks_de_appointments(pg_test_database):
             "WHERE cls.relname = 'appointments' AND con.contype = 'f' "
             "ORDER BY con.conname"
         ).fetchall()
-    assert len(rows) == 2
+    assert len(rows) == 3
     referenced = {row[0] for row in rows}
-    assert referenced == {"businesses", "resources"}
+    assert referenced == {"businesses", "customers", "resources"}
 
 
 def test_indices_relevantes_de_appointments(pg_test_database):
@@ -118,6 +126,8 @@ def test_indices_relevantes_de_appointments(pg_test_database):
         ).fetchall()
     indexes = {row[0] for row in rows}
     expected = {
+        "idx_appointments_business_customer_date",
+        "idx_appointments_pending_hold",
         "idx_appointments_phone",
         "idx_appointments_date_status",
         "idx_appointments_status",
