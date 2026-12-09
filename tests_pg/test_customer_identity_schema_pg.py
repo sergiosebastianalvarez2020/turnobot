@@ -1,8 +1,8 @@
 """Esquema de identidad de clientes (Fase 2A) sobre PostgreSQL real.
 
-Valida la migracion 010 sobre una base descartable: tablas, columnas,
-constraints, indices parciales, FK, cascadas y compatibilidad del migrador
-versionado (009 -> 010 con datos existentes).
+Valida las migraciones 010/011 sobre una base descartable: tablas, columnas,
+constraints, triggers, indices parciales, FK, cascadas y compatibilidad del
+migrador versionado (009 -> 010 -> 011 con datos existentes).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.pg_live
 ROOT = Path(__file__).resolve().parent.parent
 PG_MIGRATIONS = ROOT / "migrations_pg"
 LEGACY_LAST_VERSION = 9
-IDENTITY_VERSION = 10
+IDENTITY_VERSION = 11
 
 
 def _appointment(
@@ -288,13 +288,13 @@ def test_customer_channels_and_business_customers(pg_test_database):
         )
         with pytest.raises(UniqueViolation):
             conn.execute(
-                "INSERT INTO business_customers (business_id, customer_id, link_status) "
-                "VALUES (%s, %s, 'verified')",
+                "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+                "VALUES (%s, %s, 'verified', now())",
                 (business_id, customer_id),
             )
         conn.execute(
-            "INSERT INTO business_customers (business_id, customer_id, link_status) "
-            "VALUES (%s, %s, 'verified')",
+            "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+            "VALUES (%s, %s, 'verified', now())",
             (other_business_id, customer_id),
         )
         with pytest.raises(CheckViolation):
@@ -372,7 +372,7 @@ def test_contact_verifications_sessions_devices_consents(pg_test_database):
             "code_hash, expires_at) "
             "VALUES (%s, 'phone', '+5491100000000', %s, 'customer_login', %s, "
             "now() + interval '5 minutes')",
-            (customer_id, business_id, "h" * 64),
+            (customer_id, business_id, "9" * 64),
         )
         conn.execute(
             "INSERT INTO customer_sessions "
@@ -517,8 +517,16 @@ def test_incremental_migration_from_009_preserves_data(pg_enabled, tmp_path):
             PG_MIGRATIONS / "010_customer_identity.sql", tmp_path / "010_customer_identity.sql"
         )
         second = pgm.run_migrations(test_url, migrations_dir=tmp_path, allow_external=True)
-        assert [m.version for m in second.applied] == [IDENTITY_VERSION]
-        assert second.current_version == IDENTITY_VERSION
+        assert [m.version for m in second.applied] == [10]
+        assert second.current_version == 10
+
+        shutil.copy(
+            PG_MIGRATIONS / "011_customer_identity_hardening.sql",
+            tmp_path / "011_customer_identity_hardening.sql",
+        )
+        third = pgm.run_migrations(test_url, migrations_dir=tmp_path, allow_external=True)
+        assert [m.version for m in third.applied] == [IDENTITY_VERSION]
+        assert third.current_version == IDENTITY_VERSION
 
         with connect_autocommit(test_url) as conn:
             row = conn.execute(

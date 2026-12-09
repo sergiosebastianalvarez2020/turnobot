@@ -498,11 +498,41 @@ def split_sql_statements(sql: str) -> list[str]:
     result: list[str] = []
     current: list[str] = []
     in_single = False
+    dollar_tag: str | None = None
     i = 0
     n = len(sql)
 
     while i < n:
         char = sql[i]
+
+        if dollar_tag is not None:
+            end = sql.find(dollar_tag, i)
+            if end == -1:
+                current.append(sql[i:])
+                i = n
+            else:
+                end += len(dollar_tag)
+                current.append(sql[i:end])
+                i = end
+                dollar_tag = None
+            continue
+
+        if char == "$" and not in_single:
+            close_tag = sql.find("$", i + 1)
+            if close_tag != -1:
+                tag = sql[i + 1 : close_tag]
+                if tag == "" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tag):
+                    delimiter = f"${tag}$"
+                    end = sql.find(delimiter, close_tag + 1)
+                    if end != -1:
+                        end += len(delimiter)
+                        current.append(sql[i:end])
+                        i = end
+                        continue
+                    dollar_tag = delimiter
+                    current.append(sql[i : close_tag + 1])
+                    i = close_tag + 1
+                    continue
 
         if char == "-" and not in_single and i + 1 < n and sql[i + 1] == "-":
             while i < n and sql[i] != "\n":

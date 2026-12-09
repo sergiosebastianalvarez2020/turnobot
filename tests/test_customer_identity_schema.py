@@ -13,6 +13,15 @@ from pathlib import Path
 
 import pytest
 
+from database.customer_identity import (
+    MergeCycleError,
+    MergeStateError,
+    get_active_personal_customer_id,
+    get_business_customer,
+    merge_customer,
+    resolve_customer_root,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / "migrations"
 LEGACY_LAST_VERSION = 31
@@ -276,13 +285,13 @@ def test_business_customers_provisional_and_link(db):
     )
     with pytest.raises(sqlite3.IntegrityError):
         db.execute(
-            "INSERT INTO business_customers (business_id, customer_id, link_status) "
-            "VALUES (1, ?, 'verified')",
+            "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+            "VALUES (1, ?, 'verified', '2099-01-01T00:00:00')",
             (customer_id,),
         )
     db.execute(
-        "INSERT INTO business_customers (business_id, customer_id, link_status) "
-        "VALUES (?, ?, 'verified')",
+        "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+        "VALUES (?, ?, 'verified', '2099-01-01T00:00:00')",
         (other_business, customer_id),
     )
     with pytest.raises(sqlite3.IntegrityError):
@@ -517,5 +526,380 @@ def test_full_schema_is_internally_consistent():
                 "'customer_sessions','trusted_devices','customer_consents','identity_backfill_issues')"
             ).fetchone()[0]
         ) == len(NEW_TABLES)
+    finally:
+        conn.close()
+
+
+def test_backfill_issue_rejects_cross_tenant(db):
+    other_business = _new_business(db, "Otro", "otro")
+    appointment_id = _appointment(db, date="2099-04-01")
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO identity_backfill_issues "
+            "(business_id, appointment_id, raw_phone, reason) "
+            "VALUES (?, ?, 'abc', 'invalid')",
+            (other_business, appointment_id),
+        )
+
+    db.execute(
+        "INSERT INTO identity_backfill_issues "
+        "(business_id, appointment_id, raw_phone, reason) "
+        "VALUES (1, ?, 'abc', 'invalid')",
+        (appointment_id,),
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "UPDATE identity_backfill_issues SET business_id=? WHERE appointment_id=?",
+            (other_business, appointment_id),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "UPDATE appointments SET business_id=? WHERE id=?", (other_business, appointment_id)
+        )
+
+
+def test_customer_merge_state_and_cycles(db):
+    first = _new_customer(db, "cust-1")
+    second = _new_customer(db, "cust-2")
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE customers SET merged_into_id=? WHERE id=?", (second, first))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE customers SET status='merged' WHERE id=?", (first,))
+
+    db.execute("UPDATE customers SET status='merged', merged_into_id=? WHERE id=?", (second, first))
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "UPDATE customers SET status='merged', merged_into_id=? WHERE id=?", (first, second)
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE customers SET merged_into_id=id WHERE id=?", (second,))
+
+
+def test_contact_verification_temporal_coherence(db):
+    insert = (
+        "INSERT INTO contact_verifications "
+        "(channel, destination_normalized, purpose, code_hash, status, "
+        "expires_at, consumed_at, created_at) "
+        "VALUES ('phone', ?, 'booking', ?, ?, ?, ?, ?)"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            insert,
+            (
+                "+5491100000100",
+                "a" * 64,
+                "pending",
+                "2098-01-01T00:00:00",
+                None,
+                "2099-01-01T00:00:00",
+            ),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            insert,
+            (
+                "+5491100000101",
+                "b" * 64,
+                "consumed",
+                "2099-01-01T00:05:00",
+                None,
+                "2099-01-01T00:00:00",
+            ),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            insert,
+            (
+                "+5491100000102",
+                "c" * 64,
+                "pending",
+                "2099-01-01T00:05:00",
+                "2099-01-01T00:01:00",
+                "2099-01-01T00:00:00",
+            ),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            insert,
+            (
+                "+5491100000103",
+                "d" * 64,
+                "consumed",
+                "2099-01-01T00:05:00",
+                "2099-01-01T00:06:00",
+                "2099-01-01T00:00:00",
+            ),
+        )
+    db.execute(
+        insert,
+        (
+            "+5491100000104",
+            "e" * 64,
+            "consumed",
+            "2099-01-01T00:05:00",
+            "2099-01-01T00:01:00",
+            "2099-01-01T00:00:00",
+        ),
+    )
+
+
+def test_session_and_device_temporal_coherence(db):
+    customer_id = _new_customer(db)
+    session_insert = (
+        "INSERT INTO customer_sessions "
+        "(customer_id, token_hash, csrf_hash, absolute_expires_at, idle_expires_at, "
+        "last_seen_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            session_insert,
+            (
+                customer_id,
+                "a" * 64,
+                "b" * 64,
+                "2098-01-01T00:00:00",
+                "2098-01-01T00:00:00",
+                "2099-01-01T00:00:00",
+                None,
+                "2099-01-01T00:00:00",
+            ),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            session_insert,
+            (
+                customer_id,
+                "c" * 64,
+                "d" * 64,
+                "2099-01-02T00:00:00",
+                "2099-01-03T00:00:00",
+                "2099-01-01T00:00:00",
+                None,
+                "2099-01-01T00:00:00",
+            ),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            session_insert,
+            (
+                customer_id,
+                "e" * 64,
+                "f" * 64,
+                "2099-01-02T00:00:00",
+                "2099-01-02T00:00:00",
+                "2099-01-01T00:00:00",
+                "2098-01-01T00:00:00",
+                "2099-01-01T00:00:00",
+            ),
+        )
+    db.execute(
+        session_insert,
+        (
+            customer_id,
+            "1" * 64,
+            "2" * 64,
+            "2099-01-02T00:00:00",
+            "2099-01-02T00:00:00",
+            "2099-01-01T00:00:00",
+            None,
+            "2099-01-01T00:00:00",
+        ),
+    )
+    session_id = db.execute("SELECT id FROM customer_sessions").fetchone()[0]
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE customer_sessions SET rotated_from_id=id WHERE id=?", (session_id,))
+
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO trusted_devices "
+            "(customer_id, device_token_hash, expires_at, created_at) "
+            "VALUES (?, ?, '2098-01-01T00:00:00', '2099-01-01T00:00:00')",
+            (customer_id, "3" * 64),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO trusted_devices "
+            "(customer_id, device_token_hash, expires_at, revoked_at, created_at) "
+            "VALUES (?, ?, '2099-01-01T00:00:00', '2098-01-01T00:00:00', '2099-01-01T00:00:00')",
+            (customer_id, "4" * 64),
+        )
+
+
+def test_channel_and_business_customer_time_coherence(db):
+    customer_id = _new_customer(db)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO customer_channels "
+            "(customer_id, channel, normalized_value, verification_method, verified_at, created_at) "
+            "VALUES (?, 'phone', '+5491100000200', 'import', '2098-01-01T00:00:00', '2099-01-01T00:00:00')",
+            (customer_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO business_customers "
+            "(business_id, customer_id, link_status, verified_at, first_seen_at, last_seen_at) "
+            "VALUES (1, ?, 'verified', '2099-01-01T00:00:00', '2099-01-02T00:00:00', '2099-01-01T00:00:00')",
+            (customer_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO business_customers "
+            "(business_id, customer_id, link_status) VALUES (1, ?, 'verified')",
+            (customer_id,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO business_customers "
+            "(business_id, provisional_phone_e164, link_status, verified_at) "
+            "VALUES (1, '+5491100000201', 'provisional', '2099-01-01T00:00:00')"
+        )
+
+
+def test_purpose_requires_customer_except_booking(db):
+    for purpose in ("customer_login", "manage", "channel_link"):
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(
+                "INSERT INTO contact_verifications "
+                "(channel, destination_normalized, purpose, code_hash, expires_at) "
+                "VALUES ('phone', ?, ?, ?, '2099-01-01T00:05:00')",
+                (f"+54911000003{purpose[:1]}", purpose, "a" * 64),
+            )
+
+    customer_id = _new_customer(db)
+    db.execute(
+        "INSERT INTO contact_verifications "
+        "(channel, destination_normalized, purpose, code_hash, expires_at) "
+        "VALUES ('phone', '+5491100000300', 'booking', ?, '2099-01-01T00:05:00')",
+        ("b" * 64,),
+    )
+    for index, purpose in enumerate(("customer_login", "manage", "channel_link")):
+        db.execute(
+            "INSERT INTO contact_verifications "
+            "(customer_id, channel, destination_normalized, purpose, code_hash, expires_at) "
+            "VALUES (?, 'phone', ?, ?, ?, '2099-01-01T00:05:00')",
+            (customer_id, f"+549110000031{index}", purpose, f"{index + 1}" * 64),
+        )
+
+
+def test_format_rules_for_public_id_hashes_and_actor(db):
+    with pytest.raises(sqlite3.IntegrityError):
+        _new_customer(db, "bad id")
+    with pytest.raises(sqlite3.IntegrityError):
+        _new_customer(db, "x" * 129)
+
+    customer_id = _new_customer(db, "good_ID-123")
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO contact_verifications "
+            "(channel, destination_normalized, purpose, code_hash, expires_at) "
+            "VALUES ('phone', '+5491100000400', 'booking', ?, '2099-01-01T00:05:00')",
+            ("z" * 64,),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO customer_sessions "
+            "(customer_id, token_hash, csrf_hash, absolute_expires_at, idle_expires_at) "
+            "VALUES (?, ?, ?, '2099-01-02T00:00:00', '2099-01-02T00:00:00')",
+            (customer_id, "z" * 64, "a" * 64),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            "INSERT INTO trusted_devices (customer_id, device_token_hash, expires_at) "
+            "VALUES (?, ?, '2099-01-02T00:00:00')",
+            (customer_id, "z" * 64),
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO audit_log (action, actor_type) VALUES ('x', 'root')")
+    db.execute("INSERT INTO audit_log (action, actor_type) VALUES ('x', 'system')")
+
+
+def test_shared_channel_is_never_used_for_identity(db):
+    personal_customer = _new_customer(db, "personal-1")
+    shared_customer = _new_customer(db, "shared-1")
+    _new_channel(db, personal_customer)
+    _new_channel(db, shared_customer, shared=1)
+
+    assert get_active_personal_customer_id(db, "phone", "+5491100000000") == personal_customer
+    db.execute(
+        "UPDATE customer_channels SET status='revoked', revoked_at='2099-01-02T00:00:00' "
+        "WHERE customer_id=? AND is_shared=0",
+        (personal_customer,),
+    )
+    assert get_active_personal_customer_id(db, "phone", "+5491100000000") is None
+
+
+def test_business_customer_repository_scopes_tenant(db):
+    customer_id = _new_customer(db)
+    other_business = _new_business(db, "Otro", "otro")
+    db.execute(
+        "INSERT INTO business_customers (business_id, customer_id, link_status, verified_at) "
+        "VALUES (1, ?, 'verified', '2099-01-01T00:00:00')",
+        (customer_id,),
+    )
+    assert get_business_customer(db, 1, customer_id) is not None
+    assert get_business_customer(db, other_business, customer_id) is None
+
+
+def test_merge_customer_operation_is_transactional(db):
+    root = _new_customer(db, "root-1")
+    first = _new_customer(db, "source-1")
+    second = _new_customer(db, "source-2")
+    _new_channel(db, first, value="+5491100000500")
+    db.commit()
+
+    db.execute("BEGIN IMMEDIATE")
+    assert merge_customer(db, first, root) == root
+    assert merge_customer(db, second, first) == root
+    assert resolve_customer_root(db, second) == root
+    with pytest.raises(MergeStateError):
+        merge_customer(db, first, second)
+    with pytest.raises(MergeCycleError):
+        merge_customer(db, root, second)
+    db.commit()
+
+    assert tuple(
+        db.execute("SELECT status, merged_into_id FROM customers WHERE id=?", (first,)).fetchone()
+    ) == ("merged", root)
+    assert (
+        db.execute(
+            "SELECT customer_id FROM customer_channels WHERE customer_id=?", (first,)
+        ).fetchone()[0]
+        == first
+    )
+
+    third = _new_customer(db, "source-3")
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    merge_customer(db, third, root)
+    db.rollback()
+    assert tuple(
+        db.execute("SELECT status, merged_into_id FROM customers WHERE id=?", (third,)).fetchone()
+    ) == ("unverified", None)
+
+
+def test_incremental_033_preserves_existing_identity_rows():
+    conn = _connect()
+    try:
+        _apply(conn, 1, 32)
+        customer_id = _new_customer(conn, "legacy-1")
+        _new_channel(conn, customer_id, value="+5491100000600")
+        appointment_id = _appointment(conn, date="2099-05-01")
+        conn.execute(
+            "INSERT INTO identity_backfill_issues "
+            "(business_id, appointment_id, raw_phone, reason) VALUES (1, ?, 'abc', 'invalid')",
+            (appointment_id,),
+        )
+        conn.commit()
+
+        assert _migration_files(33, 33)[0].name == "033_customer_identity_hardening.sql"
+        _apply(conn, 33, 33)
+
+        assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM customer_channels").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM identity_backfill_issues").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         conn.close()

@@ -245,6 +245,26 @@ class TestFase4FQueryAdaptation(unittest.TestCase):
         stmts = split_sql_statements(sql)
         self.assertEqual(len(stmts), 2)
 
+    def test_split_sql_statements_respects_dollar_quoted_bodies(self):
+        """Verifica que ';' dentro de cuerpos $$ o $tag$ no separa sentencias."""
+        sql = """
+        CREATE FUNCTION f() RETURNS trigger AS $$
+        BEGIN
+            NEW.x := 1;
+            RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE FUNCTION g() RETURNS void AS $body$
+        BEGIN
+            PERFORM 1;
+        END;
+        $body$ LANGUAGE plpgsql;
+        """
+        stmts = split_sql_statements(sql)
+        self.assertEqual(len(stmts), 2)
+        self.assertIn("NEW.x := 1;", stmts[0])
+        self.assertIn("PERFORM 1;", stmts[1])
+
     def test_split_sql_statements_begin_commit(self):
         """Verifica que BEGIN y COMMIT se manejen como sentencias separadas."""
         sql = "BEGIN; CREATE TABLE a (id int); COMMIT;"
