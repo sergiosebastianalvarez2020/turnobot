@@ -199,13 +199,34 @@ class TestChannels:
 class TestBusinessCustomers:
     def test_create_provisional_link(self, db):
         business_id = _new_business(db)
+        # Activar identidad para el comercio
+        db.execute(
+            "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+            (business_id,),
+        )
         from services.identity.business_customers import create_provisional_link
 
         link_id = create_provisional_link(db, business_id, "+5491123456789")
         assert link_id > 0
 
+    def test_create_provisional_link_disabled(self, db):
+        """No se pueden crear vínculos provisionales si la identidad está deshabilitada."""
+        business_id = _new_business(db)
+        # Identidad desactivada por defecto
+        from services.identity.business_customers import (
+            IdentityNotEnabledError,
+            create_provisional_link,
+        )
+
+        with pytest.raises(IdentityNotEnabledError):
+            create_provisional_link(db, business_id, "+5491123456789")
+
     def test_get_provisional_link(self, db):
         business_id = _new_business(db)
+        db.execute(
+            "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+            (business_id,),
+        )
         from services.identity.business_customers import (
             create_provisional_link,
             get_provisional_link,
@@ -219,6 +240,10 @@ class TestBusinessCustomers:
 
     def test_verify_link(self, db):
         business_id = _new_business(db)
+        db.execute(
+            "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+            (business_id,),
+        )
         customer_id = _new_customer(db)
 
         from services.identity.business_customers import verify_link
@@ -231,8 +256,21 @@ class TestBusinessCustomers:
         link_id = verify_link(db, business_id, customer_id)
         assert link_id > 0
 
+    def test_verify_link_disabled(self, db):
+        """No se pueden verificar vínculos si la identidad está deshabilitada."""
+        business_id = _new_business(db)
+        customer_id = _new_customer(db)
+        from services.identity.business_customers import IdentityNotEnabledError, verify_link
+
+        with pytest.raises(IdentityNotEnabledError):
+            verify_link(db, business_id, customer_id)
+
     def test_list_business_customers(self, db):
         business_id = _new_business(db)
+        db.execute(
+            "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+            (business_id,),
+        )
         customer_id = _new_customer(db)
 
         from services.identity.business_customers import list_business_customers, verify_link
@@ -287,8 +325,8 @@ class TestConsent:
 
 class TestResolution:
     def test_resolve_identity_new_customer(self, db):
+        """Sin autenticación, solo se crea vínculo provisional local (no identidad global)."""
         business_id = _new_business(db)
-        # Activar identidad
         db.execute(
             "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
             (business_id,),
@@ -300,8 +338,36 @@ class TestResolution:
         assert result["is_new"]
         assert result["is_provisional"]
         assert result["requires_verification"]
-        assert result["customer_id"] is not None
+        assert result["customer_id"] is None  # No identidad global sin autenticación
         assert result["link_id"] is not None
+        assert not result["authenticated"]
+
+    def test_resolve_identity_with_authenticated_customer(self, db):
+        """Con cliente autenticado, se resuelve y vincula correctamente."""
+        business_id = _new_business(db)
+        db.execute(
+            "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+            (business_id,),
+        )
+
+        customer_id = _new_customer(db)
+        from services.identity.channels import add_channel, normalize_phone_e164, verify_channel
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import resolve_identity_for_booking
+
+        phone = normalize_phone_e164("+5491123456789")
+        add_channel(db, customer_id, "phone", phone)
+        verify_channel(db, 1, verification_method="whatsapp")
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+
+        result = resolve_identity_for_booking(
+            db, business_id, "+5491123456789", region="AR", authenticated_customer_id=customer_id
+        )
+        assert not result["is_new"]
+        assert not result["is_provisional"]
+        assert result["customer_id"] == customer_id
+        assert result["link_id"] is not None
+        assert result["authenticated"]
 
     def test_resolve_identity_disabled(self, db):
         business_id = _new_business(db)
@@ -312,7 +378,8 @@ class TestResolution:
         with pytest.raises(IdentityNotEnabledError):
             resolve_identity_for_booking(db, business_id, "+5491123456789", region="AR")
 
-    def test_resolve_existing_verified(self, db):
+    def test_resolve_existing_verified_without_auth(self, db):
+        """Sin autenticación, incluso con identidad verificada, no se auto-vincula."""
         business_id = _new_business(db)
         db.execute(
             "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
@@ -332,10 +399,12 @@ class TestResolution:
 
         from services.identity.resolution import resolve_identity_for_booking
 
+        # Sin authenticated_customer_id -> solo candidato, no auto-vinculado
         result = resolve_identity_for_booking(db, business_id, "+5491123456789", region="AR")
-        assert not result["is_new"]
-        assert not result["is_provisional"]
-        assert result["customer_id"] == customer_id
+        assert result["customer_id"] is None
+        assert result["is_provisional"]
+        assert not result["authenticated"]
+        assert result["candidate_customer_id"] == customer_id
 
     def test_detect_duplicate_candidates(self, db):
         customer_id = _new_customer(db)

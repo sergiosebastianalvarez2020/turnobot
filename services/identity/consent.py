@@ -9,7 +9,6 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from database.pg_pool import PgConnectionProxy
 from services.identity.registry import IdentityError
 
 
@@ -29,10 +28,25 @@ def _is_sqlite(conn: Any) -> bool:
     return isinstance(conn, sqlite3.Connection)
 
 
+def _row_to_dict(row: Any, cursor: Any = None) -> dict[str, Any]:
+    """Convierte una fila de BD a dict, compatible con SQLite y PostgreSQL."""
+    if hasattr(row, "keys"):
+        return dict(row)
+    if cursor is not None and cursor.description:
+        keys = [d[0] for d in cursor.description]
+        return dict(zip(keys, row))
+    return {str(i): v for i, v in enumerate(row)}
+
+
 def _placeholder(conn: Any) -> str:
-    if _is_sqlite(conn) or isinstance(conn, PgConnectionProxy):
+    if _is_sqlite(conn):
         return "?"
     return "%s"
+
+
+def _is_postgres(conn: Any) -> bool:
+    """True si la conexión es PostgreSQL (raw o proxy)."""
+    return not _is_sqlite(conn)
 
 
 def _now_ts() -> str:
@@ -42,6 +56,7 @@ def _now_ts() -> str:
 VALID_PURPOSES = frozenset(
     {
         "booking",
+        "identity_link",
         "marketing",
         "analytics",
         "communications",
@@ -105,6 +120,18 @@ def grant_consent(
         f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
         (int(customer_id), business_id, purpose, policy_version, now, source),
     )
+    if _is_postgres(conn):
+        row = conn.execute(
+            f"INSERT INTO customer_consents "
+            f"(customer_id, business_id, purpose, policy_version, granted_at, source) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}) "
+            f"RETURNING id",
+            (int(customer_id), business_id, purpose, policy_version, now, source),
+        ).fetchone()
+        if row is None:
+            raise ConsentError("No se pudo crear el consentimiento")
+        return int(row[0])
+
     if cursor.lastrowid is None:
         raise ConsentError("No se pudo crear el consentimiento")
     return int(cursor.lastrowid)
@@ -116,22 +143,23 @@ def get_active_consent(
     """Obtiene el consentimiento vigente (no revocado) para una finalidad."""
     placeholder = _placeholder(conn)
     if business_id is not None:
-        row = conn.execute(
+        cur = conn.execute(
             f"SELECT id, customer_id, business_id, purpose, policy_version, "
             f"granted_at, revoked_at, source FROM customer_consents "
             f"WHERE customer_id = {placeholder} AND purpose = {placeholder} "
             f"AND business_id = {placeholder} AND revoked_at IS NULL",
             (int(customer_id), purpose, int(business_id)),
-        ).fetchone()
+        )
     else:
-        row = conn.execute(
+        cur = conn.execute(
             f"SELECT id, customer_id, business_id, purpose, policy_version, "
             f"granted_at, revoked_at, source FROM customer_consents "
             f"WHERE customer_id = {placeholder} AND purpose = {placeholder} "
             f"AND business_id IS NULL AND revoked_at IS NULL",
             (int(customer_id), purpose),
-        ).fetchone()
-    return dict(row) if row else None
+        )
+    row = cur.fetchone()
+    return _row_to_dict(row, cur) if row else None
 
 
 def has_consent(conn: Any, customer_id: int, purpose: str, business_id: int | None = None) -> bool:
@@ -197,14 +225,15 @@ def list_customer_consents(
     """Lista todos los consentimientos de un cliente."""
     placeholder = _placeholder(conn)
     revoked_clause = "" if include_revoked else "AND revoked_at IS NULL"
-    rows = conn.execute(
+    cur = conn.execute(
         f"SELECT id, customer_id, business_id, purpose, policy_version, "
         f"granted_at, revoked_at, source FROM customer_consents "
         f"WHERE customer_id = {placeholder} {revoked_clause} "
         f"ORDER BY granted_at DESC",
         (int(customer_id),),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]
 
 
 def get_consent_history(
@@ -213,22 +242,23 @@ def get_consent_history(
     """Obtiene el historial completo (incluyendo revocados) para una finalidad."""
     placeholder = _placeholder(conn)
     if business_id is not None:
-        rows = conn.execute(
+        cur = conn.execute(
             f"SELECT id, customer_id, business_id, purpose, policy_version, "
             f"granted_at, revoked_at, source FROM customer_consents "
             f"WHERE customer_id = {placeholder} AND purpose = {placeholder} "
             f"AND business_id = {placeholder} ORDER BY granted_at DESC",
             (int(customer_id), purpose, int(business_id)),
-        ).fetchall()
+        )
     else:
-        rows = conn.execute(
+        cur = conn.execute(
             f"SELECT id, customer_id, business_id, purpose, policy_version, "
             f"granted_at, revoked_at, source FROM customer_consents "
             f"WHERE customer_id = {placeholder} AND purpose = {placeholder} "
             f"AND business_id IS NULL ORDER BY granted_at DESC",
             (int(customer_id), purpose),
-        ).fetchall()
-    return [dict(row) for row in rows]
+        )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]
 
 
 def get_business_consents_for_customer(
@@ -236,11 +266,12 @@ def get_business_consents_for_customer(
 ) -> list[dict[str, Any]]:
     """Obtiene todos los consentimientos vigentes de un cliente para un comercio."""
     placeholder = _placeholder(conn)
-    rows = conn.execute(
+    cur = conn.execute(
         f"SELECT id, customer_id, business_id, purpose, policy_version, "
         f"granted_at, revoked_at, source FROM customer_consents "
         f"WHERE customer_id = {placeholder} AND business_id = {placeholder} "
         f"AND revoked_at IS NULL ORDER BY granted_at DESC",
         (int(customer_id), int(business_id)),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]

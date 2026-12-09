@@ -48,6 +48,7 @@ from services.identity.channels import (
     reassign_channel,
     revoke_channel,
     verify_channel,
+    verify_channel_with_evidence,
 )
 from services.identity.consent import (
     ConsentError,
@@ -64,7 +65,6 @@ from services.identity.consent import (
     revoke_consent_by_purpose,
 )
 from services.identity.registry import (
-    AmbiguousIdentityError,
     CustomerNotFoundError,
     DuplicateIdentityError,
     IdentityError,
@@ -82,6 +82,8 @@ from services.identity.registry import (
     update_customer_display_name,
 )
 from services.identity.resolution import (
+    AmbiguousIdentityError,
+    IdentityNotAuthenticatedError,
     IdentityNotLinkableError,
     NoIdentityFoundError,
     ProvisionalLinkExistsError,
@@ -129,6 +131,7 @@ __all__ = [
     "reassign_channel",
     "revoke_channel",
     "verify_channel",
+    "verify_channel_with_evidence",
     # business_customers
     "BusinessCustomerError",
     "IdentityNotEnabledError",
@@ -167,6 +170,7 @@ __all__ = [
     # resolution
     "ResolutionError",
     "NoIdentityFoundError",
+    "IdentityNotAuthenticatedError",
     "IdentityNotLinkableError",
     "ProvisionalLinkExistsError",
     "detect_duplicate_candidates",

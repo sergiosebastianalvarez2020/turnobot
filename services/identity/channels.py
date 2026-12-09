@@ -11,8 +11,8 @@ from datetime import datetime
 from typing import Any
 
 import phonenumbers
+import psycopg
 
-from database.pg_pool import PgConnectionProxy
 from services.identity.registry import IdentityError
 
 
@@ -44,10 +44,25 @@ def _is_sqlite(conn: Any) -> bool:
     return isinstance(conn, sqlite3.Connection)
 
 
+def _row_to_dict(row: Any, cursor: Any = None) -> dict[str, Any]:
+    """Convierte una fila de BD a dict, compatible con SQLite y PostgreSQL."""
+    if hasattr(row, "keys"):
+        return dict(row)
+    if cursor is not None and cursor.description:
+        keys = [d[0] for d in cursor.description]
+        return dict(zip(keys, row))
+    return {str(i): v for i, v in enumerate(row)}
+
+
 def _placeholder(conn: Any) -> str:
-    if _is_sqlite(conn) or isinstance(conn, PgConnectionProxy):
+    if _is_sqlite(conn):
         return "?"
     return "%s"
+
+
+def _is_postgres(conn: Any) -> bool:
+    """True si la conexión es PostgreSQL (raw o proxy)."""
+    return not _is_sqlite(conn)
 
 
 def _now_ts() -> str:
@@ -137,6 +152,29 @@ def add_channel(
         raise IdentityError("Cliente no encontrado o fusionado")
 
     try:
+        if _is_postgres(conn):
+            row = conn.execute(
+                f"INSERT INTO customer_channels "
+                f"(customer_id, channel, normalized_value, status, is_shared, "
+                f"verification_method, verified_at, created_at) "
+                f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, "
+                f"{placeholder}, {placeholder}, {placeholder}, {placeholder}) "
+                f"RETURNING id",
+                (
+                    int(customer_id),
+                    channel,
+                    normalized_value,
+                    status,
+                    is_shared,
+                    verification_method,
+                    verified_at,
+                    now,
+                ),
+            ).fetchone()
+            if row is None:
+                raise ChannelError("No se pudo crear el canal")
+            return int(row[0])
+
         cursor = conn.execute(
             f"INSERT INTO customer_channels "
             f"(customer_id, channel, normalized_value, status, is_shared, "
@@ -160,6 +198,10 @@ def add_channel(
                 f"Canal activo no compartido ya existe: {channel}:{normalized_value}"
             ) from e
         raise ChannelError(f"Error de integridad: {e}") from e
+    except psycopg.errors.UniqueViolation as e:
+        raise ChannelAlreadyExistsError(
+            f"Canal activo no compartido ya existe: {channel}:{normalized_value}"
+        ) from e
 
     if cursor.lastrowid is None:
         raise ChannelError("No se pudo crear el canal")
@@ -192,6 +234,106 @@ def verify_channel(
         f"verification_method = {placeholder} WHERE id = {placeholder} "
         f"AND status <> 'revoked'",
         (vt, verification_method, int(channel_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def verify_channel_with_evidence(
+    conn: Any,
+    channel_id: int,
+    *,
+    evidence_conversation_id: str,
+    evidence_customer_id: int,
+    evidence_destination: str,
+    verified_at: str | None = None,
+) -> bool:
+    """Verifica un canal requiendo evidencia real de control del canal.
+
+    La evidencia debe corresponder a una fila válida de
+    ``contact_verifications`` que no esté vencida ni consumida.
+
+    Args:
+        conn: Conexión a la BD (transacción abierta por el llamador).
+        channel_id: ID del canal a verificar.
+        evidence_conversation_id: Identificador de la conversación/evidencia.
+        evidence_customer_id: ID del cliente propietario de la evidencia.
+        evidence_destination: Destino normalizado del canal (ej. teléfono E.164).
+        verified_at: Timestamp de verificación (default: ahora).
+
+    Returns:
+        True si se verificó, False si no se encontró el canal.
+
+    Raises:
+        ChannelError: Si no hay evidencia válida, está vencida o ya consumida.
+        IdentityError: Si el canal no pertenece al cliente de la evidencia.
+    """
+    placeholder = _placeholder(conn)
+    now = _now_ts()
+    vt = verified_at or now
+
+    # 1. Obtener el canal y verificar que pertenece al cliente de la evidencia
+    channel_row = conn.execute(
+        f"SELECT id, customer_id, channel, normalized_value, status, verified_at "
+        f"FROM customer_channels WHERE id = {placeholder}",
+        (int(channel_id),),
+    ).fetchone()
+    if channel_row is None:
+        return False
+
+    channel_customer_id = int(channel_row[1])
+    channel_normalized = str(channel_row[3])
+
+    if channel_customer_id != int(evidence_customer_id):
+        raise ChannelError("El canal no pertenece al cliente de la evidencia de verificación")
+    if channel_normalized != evidence_destination:
+        raise ChannelError("El destino del canal no coincide con la evidencia de verificación")
+    if str(channel_row[4]) == "revoked":
+        raise ChannelError("No se puede verificar un canal revocado")
+    if channel_row[5] is not None:
+        # Ya verificado
+        return True
+
+    # 2. Buscar evidencia válida en contact_verifications
+    evidence_row = conn.execute(
+        f"SELECT id, customer_id, channel, destination_normalized, status, "
+        f"expires_at, consumed_at FROM contact_verifications "
+        f"WHERE id = {placeholder} "
+        f"AND customer_id = {placeholder} "
+        f"AND channel = {placeholder} "
+        f"AND destination_normalized = {placeholder} "
+        f"AND status = 'pending' "
+        f"AND expires_at > {placeholder} "
+        f"AND consumed_at IS NULL "
+        f"LIMIT 1",
+        (
+            evidence_conversation_id,
+            int(evidence_customer_id),
+            str(channel_row[2]),
+            evidence_destination,
+            now,
+        ),
+    ).fetchone()
+
+    if evidence_row is None:
+        raise ChannelError(
+            "No hay evidencia de verificación válida (pendiente, no vencida, no consumida)"
+        )
+
+    # 3. Consumir la evidencia de forma atómica
+    cursor = conn.execute(
+        f"UPDATE contact_verifications SET status = 'consumed', consumed_at = {placeholder} "
+        f"WHERE id = {placeholder} AND status = 'pending' AND consumed_at IS NULL",
+        (now, int(evidence_row[0])),
+    )
+    if getattr(cursor, "rowcount", 0) == 0:
+        raise ChannelError("La evidencia ya fue consumida por otra operación")
+
+    # 4. Marcar el canal como verificado
+    cursor = conn.execute(
+        f"UPDATE customer_channels SET status = 'active', verified_at = {placeholder}, "
+        f"verification_method = 'import' WHERE id = {placeholder} "
+        f"AND status <> 'revoked'",
+        (vt, int(channel_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -242,31 +384,32 @@ def reassign_channel(
     """
     placeholder = _placeholder(conn)
     rt = _now_ts()
-    vt = verified_at or rt
 
-    # 1. Revocar en origen
+    # 1. Obtener ID del canal a revocar antes de modificarlo
+    cur = conn.execute(
+        f"SELECT id FROM customer_channels WHERE customer_id = {placeholder} "
+        f"AND channel = {placeholder} AND normalized_value = {placeholder} "
+        f"AND status = 'active' LIMIT 1",
+        (int(from_customer_id), channel, normalized_value),
+    )
+    row = cur.fetchone()
+    if row is None:
+        raise ChannelError("Canal no encontrado en cliente origen")
+    revoked_channel_id = int(_row_to_dict(row, cur)["id"])
+
+    # 2. Revocar en origen
     cursor = conn.execute(
         f"UPDATE customer_channels SET status = 'revoked', revoked_at = {placeholder}, "
-        f"revocation_reason = 'reassigned' WHERE customer_id = {placeholder} "
-        f"AND channel = {placeholder} AND normalized_value = {placeholder} "
-        f"AND status = 'active'",
-        (rt, int(from_customer_id), channel, normalized_value),
+        f"revocation_reason = 'reassigned' WHERE id = {placeholder}",
+        (rt, revoked_channel_id),
     )
     if getattr(cursor, "rowcount", 0) == 0:
-        raise ChannelError("Canal no encontrado en cliente origen")
+        raise ChannelError("No se pudo revocar el canal de origen")
 
-    # 2. Crear/activar en destino
-    new_id = add_channel(
-        conn,
-        to_customer_id,
-        channel,
-        normalized_value,
-        verification_method=verification_method,
-        verified_at=vt,
-        is_shared=False,
-    )
+    # 3. Crear/activar en destino (sin transferir verificación automáticamente - A-18)
+    new_id = add_channel(conn, to_customer_id, channel, normalized_value, is_shared=False)
 
-    return (0, new_id)  # El canal revocado no tiene ID devuelto por UPDATE
+    return (revoked_channel_id, new_id)
 
 
 def get_channel_by_value(
@@ -275,15 +418,16 @@ def get_channel_by_value(
     """Busca un canal por su valor normalizado."""
     placeholder = _placeholder(conn)
     status_clause = "AND status = 'active'" if active_only else ""
-    row = conn.execute(
+    cur = conn.execute(
         f"SELECT id, customer_id, channel, normalized_value, status, is_shared, "
         f"verification_method, verified_at, revoked_at, revocation_reason, created_at "
         f"FROM customer_channels "
         f"WHERE channel = {placeholder} AND normalized_value = {placeholder} {status_clause} "
         f"ORDER BY is_shared ASC, created_at DESC LIMIT 1",
         (channel, normalized_value),
-    ).fetchone()
-    return dict(row) if row else None
+    )
+    row = cur.fetchone()
+    return _row_to_dict(row, cur) if row else None
 
 
 def get_shared_channels_for_value(
@@ -291,15 +435,16 @@ def get_shared_channels_for_value(
 ) -> list[dict[str, Any]]:
     """Lista todos los canales compartidos para un valor (para resolución ambigua)."""
     placeholder = _placeholder(conn)
-    rows = conn.execute(
+    cur = conn.execute(
         f"SELECT id, customer_id, channel, normalized_value, status, is_shared, "
         f"verification_method, verified_at, revoked_at, revocation_reason, created_at "
         f"FROM customer_channels "
         f"WHERE channel = {placeholder} AND normalized_value = {placeholder} "
         f"AND is_shared = 1 AND status = 'active' ORDER BY created_at",
         (channel, normalized_value),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]
 
 
 def list_customer_channels(conn: Any, customer_id: int) -> list[dict[str, Any]]:

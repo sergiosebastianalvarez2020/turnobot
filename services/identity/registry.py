@@ -39,6 +39,21 @@ def _is_sqlite(conn: Any) -> bool:
     return isinstance(conn, sqlite3.Connection)
 
 
+def _row_to_dict(row: Any, cursor: Any = None) -> dict[str, Any]:
+    """Convierte una fila de BD a dict, compatible con SQLite y PostgreSQL."""
+    if hasattr(row, "keys"):
+        return dict(row)
+    if cursor is not None and cursor.description:
+        keys = [d[0] for d in cursor.description]
+        return dict(zip(keys, row))
+    return {str(i): v for i, v in enumerate(row)}
+
+
+def _is_postgres(conn: Any) -> bool:
+    """True si la conexión es PostgreSQL (raw o proxy)."""
+    return not _is_sqlite(conn)
+
+
 def _placeholder(conn: Any) -> str:
     if _is_sqlite(conn) or isinstance(conn, PgConnectionProxy):
         return "?"
@@ -72,6 +87,17 @@ def create_customer(conn: Any, *, display_name: str = "", status: str = "unverif
     public_id = generate_public_id()
     now = _now_ts()
 
+    if _is_postgres(conn):
+        row = conn.execute(
+            f"INSERT INTO customers (public_id, display_name, status, created_at, updated_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}) "
+            f"RETURNING id",
+            (public_id, display_name, status, now, now),
+        ).fetchone()
+        if row is None:
+            raise IdentityError("No se pudo crear la identidad global")
+        return int(row[0])
+
     cursor = conn.execute(
         f"INSERT INTO customers (public_id, display_name, status, created_at, updated_at) "
         f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
@@ -85,27 +111,29 @@ def create_customer(conn: Any, *, display_name: str = "", status: str = "unverif
 def get_customer_by_id(conn: Any, customer_id: int) -> dict[str, Any] | None:
     """Obtiene una identidad global por su ID técnico."""
     placeholder = _placeholder(conn)
-    row = conn.execute(
+    cur = conn.execute(
         f"SELECT id, public_id, display_name, status, merged_into_id, anonymized_at, "
         f"created_at, updated_at FROM customers WHERE id = {placeholder}",
         (int(customer_id),),
-    ).fetchone()
+    )
+    row = cur.fetchone()
     if row is None:
         return None
-    return dict(row)
+    return _row_to_dict(row, cur)
 
 
 def get_customer_by_public_id(conn: Any, public_id: str) -> dict[str, Any] | None:
     """Obtiene una identidad global por su public_id."""
     placeholder = _placeholder(conn)
-    row = conn.execute(
+    cur = conn.execute(
         f"SELECT id, public_id, display_name, status, merged_into_id, anonymized_at, "
         f"created_at, updated_at FROM customers WHERE public_id = {placeholder}",
         (public_id,),
-    ).fetchone()
+    )
+    row = cur.fetchone()
     if row is None:
         return None
-    return dict(row)
+    return _row_to_dict(row, cur)
 
 
 def update_customer_display_name(conn: Any, customer_id: int, display_name: str) -> bool:
@@ -148,25 +176,27 @@ def find_customer_by_verified_channel(conn: Any, channel: str, normalized_value:
 def get_customer_channels(conn: Any, customer_id: int) -> list[dict[str, Any]]:
     """Lista todos los canales asociados a una identidad global."""
     placeholder = _placeholder(conn)
-    rows = conn.execute(
+    cur = conn.execute(
         f"SELECT id, channel, normalized_value, status, is_shared, verification_method, "
         f"verified_at, revoked_at, revocation_reason, created_at "
         f"FROM customer_channels WHERE customer_id = {placeholder} ORDER BY created_at",
         (int(customer_id),),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]
 
 
 def get_verified_channels(conn: Any, customer_id: int) -> list[dict[str, Any]]:
     """Lista solo los canales verificados (activos con verified_at)."""
     placeholder = _placeholder(conn)
-    rows = conn.execute(
+    cur = conn.execute(
         f"SELECT id, channel, normalized_value, verification_method, verified_at "
         f"FROM customer_channels WHERE customer_id = {placeholder} "
         f"AND status = 'active' AND verified_at IS NOT NULL ORDER BY verified_at",
         (int(customer_id),),
-    ).fetchall()
-    return [dict(row) for row in rows]
+    )
+    rows = cur.fetchall()
+    return [_row_to_dict(row, cur) for row in rows]
 
 
 def has_verified_channel(conn: Any, customer_id: int, channel: str) -> bool:
