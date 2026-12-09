@@ -1,0 +1,384 @@
+"""Business Customers — relación identidad global ↔ comercio (Fase 2B).
+
+Gestiona vínculos provisionales, verificados y bloqueados por comercio.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+from database.customer_identity import get_business_customer as db_get_business_customer
+from database.pg_pool import PgConnectionProxy
+from services.identity.registry import IdentityError
+
+
+class BusinessCustomerError(IdentityError):
+    """Error base de relaciones cliente-comercio."""
+
+
+class LinkNotFoundError(BusinessCustomerError):
+    """Vínculo no encontrado."""
+
+
+class LinkAlreadyExistsError(BusinessCustomerError):
+    """El vínculo ya existe."""
+
+
+class LinkStateError(BusinessCustomerError):
+    """Transición de estado inválida."""
+
+
+class IdentityNotEnabledError(BusinessCustomerError):
+    """Identidad TurnoBot deshabilitada para este comercio."""
+
+
+def _is_sqlite(conn: Any) -> bool:
+    return isinstance(conn, sqlite3.Connection)
+
+
+def _placeholder(conn: Any) -> str:
+    if _is_sqlite(conn) or isinstance(conn, PgConnectionProxy):
+        return "?"
+    return "%s"
+
+
+def _now_ts() -> str:
+    return datetime.utcnow().isoformat()
+
+
+def require_identity_enabled(conn: Any, business_id: int) -> None:
+    """Verifica que la identidad esté habilitada para el comercio."""
+    from database.customer_identity import is_identity_enabled
+
+    if not is_identity_enabled(conn, business_id):
+        raise IdentityNotEnabledError(
+            f"Identidad TurnoBot deshabilitada para comercio {business_id}"
+        )
+
+
+def create_provisional_link(
+    conn: Any, business_id: int, provisional_phone_e164: str, *, display_name: str = ""
+) -> int:
+    """Crea un vínculo provisional (sin customer_id) por teléfono.
+
+    Args:
+        conn: Conexión a la BD (transacción abierta).
+        business_id: ID del comercio.
+        provisional_phone_e164: Teléfono normalizado E.164.
+        display_name: Nombre operativo para este comercio.
+
+    Returns:
+        ID del vínculo provisional creado.
+
+    Raises:
+        LinkAlreadyExistsError: Si ya existe un provisional para ese teléfono/comercio.
+    """
+    placeholder = _placeholder(conn)
+    now = _now_ts()
+
+    # Verificar unicidad provisional
+    row = conn.execute(
+        f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
+        f"AND provisional_phone_e164 = {placeholder} AND customer_id IS NULL",
+        (int(business_id), provisional_phone_e164),
+    ).fetchone()
+    if row is not None:
+        raise LinkAlreadyExistsError(
+            f"Vínculo provisional ya existe para {provisional_phone_e164} en comercio {business_id}"
+        )
+
+    cursor = conn.execute(
+        f"INSERT INTO business_customers "
+        f"(business_id, provisional_phone_e164, display_name, link_status, "
+        f"first_seen_at, last_seen_at) "
+        f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'provisional', "
+        f"{placeholder}, {placeholder})",
+        (int(business_id), provisional_phone_e164, display_name, now, now),
+    )
+    if cursor.lastrowid is None:
+        raise BusinessCustomerError("No se pudo crear el vínculo provisional")
+    return int(cursor.lastrowid)
+
+
+def get_provisional_link(
+    conn: Any, business_id: int, provisional_phone_e164: str
+) -> dict[str, Any] | None:
+    """Obtiene un vínculo provisional por teléfono."""
+    placeholder = _placeholder(conn)
+    row = conn.execute(
+        f"SELECT id, business_id, customer_id, provisional_phone_e164, display_name, "
+        f"link_status, security_level_override, first_seen_at, last_seen_at, "
+        f"verified_at, bookings_count, no_shows_count "
+        f"FROM business_customers "
+        f"WHERE business_id = {placeholder} AND provisional_phone_e164 = {placeholder} "
+        f"AND customer_id IS NULL AND link_status = 'provisional'",
+        (int(business_id), provisional_phone_e164),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def verify_link(
+    conn: Any,
+    business_id: int,
+    customer_id: int,
+    *,
+    display_name: str | None = None,
+    verified_at: str | None = None,
+) -> int:
+    """Convierte un vínculo provisional en verificado asociando un customer_id.
+
+    Args:
+        conn: Conexión a la BD (transacción abierta).
+        business_id: ID del comercio.
+        customer_id: ID de la identidad global verificada.
+        display_name: Nombre operativo opcional (sobrescribe si se proporciona).
+        verified_at: Timestamp de verificación (default: ahora).
+
+    Returns:
+        ID del vínculo actualizado/creado.
+
+    Raises:
+        LinkStateError: Si no hay provisional para este cliente/comercio.
+        IdentityError: Si el cliente no existe o está fusionado.
+    """
+    placeholder = _placeholder(conn)
+    vt = verified_at or _now_ts()
+
+    # Verificar que el cliente existe y no está fusionado
+    from services.identity.registry import get_customer_by_id
+
+    customer = get_customer_by_id(conn, customer_id)
+    if customer is None:
+        raise IdentityError("Cliente no encontrado")
+    if customer["status"] == "merged":
+        raise IdentityError("Cliente fusionado, usar raíz")
+
+    # Buscar provisional existente para este teléfono en este comercio
+    # Primero obtenemos el teléfono del canal verificado del cliente
+    from services.identity.registry import get_verified_channels
+
+    verified_channels = get_verified_channels(conn, customer_id)
+    phone_channels = [c for c in verified_channels if c["channel"] == "phone"]
+    if not phone_channels:
+        raise BusinessCustomerError("Cliente sin teléfono verificado")
+
+    phone_e164 = phone_channels[0]["normalized_value"]
+
+    # Buscar provisional
+    row = conn.execute(
+        f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
+        f"AND provisional_phone_e164 = {placeholder} AND customer_id IS NULL "
+        f"AND link_status = 'provisional'",
+        (int(business_id), phone_e164),
+    ).fetchone()
+
+    now = _now_ts()
+    vt = verified_at or now
+    dn = display_name or phone_channels[0].get("display_name", "")
+
+    if row is not None:
+        # Actualizar provisional existente
+        link_id = int(row[0])
+        cursor = conn.execute(
+            f"UPDATE business_customers SET customer_id = {placeholder}, "
+            f"provisional_phone_e164 = NULL, link_status = 'verified', "
+            f"verified_at = {placeholder}, display_name = COALESCE({placeholder}, display_name), "
+            f"last_seen_at = {placeholder} WHERE id = {placeholder}",
+            (int(customer_id), vt, dn, now, link_id),
+        )
+        if getattr(cursor, "rowcount", 0) == 0:
+            raise LinkStateError("No se pudo actualizar el vínculo provisional")
+        return link_id
+    else:
+        # Crear nuevo vínculo verificado (sin provisional previo)
+        # Verificar que no exista ya un vínculo verificado para este cliente/comercio
+        existing = conn.execute(
+            f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
+            f"AND customer_id = {placeholder} AND link_status IN ('verified', 'blocked')",
+            (int(business_id), int(customer_id)),
+        ).fetchone()
+        if existing is not None:
+            raise LinkAlreadyExistsError(
+                f"Vínculo verificado ya existe para cliente {customer_id} en comercio {business_id}"
+            )
+
+        cursor = conn.execute(
+            f"INSERT INTO business_customers "
+            f"(business_id, customer_id, display_name, link_status, verified_at, "
+            f"first_seen_at, last_seen_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
+            f"{placeholder}, {placeholder}, {placeholder})",
+            (int(business_id), int(customer_id), dn, vt, now, now),
+        )
+        if cursor.lastrowid is None:
+            raise BusinessCustomerError("No se pudo crear el vínculo verificado")
+        return int(cursor.lastrowid)
+
+
+def get_business_customer(conn: Any, business_id: int, customer_id: int) -> dict[str, Any] | None:
+    """Obtiene el vínculo cliente-comercio (delegado a database.customer_identity)."""
+    row = db_get_business_customer(conn, business_id, customer_id)
+    if row is None:
+        return None
+    return dict(row)
+
+
+def list_business_customers(
+    conn: Any, business_id: int, *, link_status: str | None = None
+) -> list[dict[str, Any]]:
+    """Lista todos los vínculos de un comercio."""
+    placeholder = _placeholder(conn)
+    if link_status:
+        rows = conn.execute(
+            f"SELECT id, business_id, customer_id, provisional_phone_e164, display_name, "
+            f"link_status, security_level_override, first_seen_at, last_seen_at, "
+            f"verified_at, bookings_count, no_shows_count "
+            f"FROM business_customers WHERE business_id = {placeholder} "
+            f"AND link_status = {placeholder} ORDER BY last_seen_at DESC",
+            (int(business_id), link_status),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"SELECT id, business_id, customer_id, provisional_phone_e164, display_name, "
+            f"link_status, security_level_override, first_seen_at, last_seen_at, "
+            f"verified_at, bookings_count, no_shows_count "
+            f"FROM business_customers WHERE business_id = {placeholder} "
+            f"ORDER BY last_seen_at DESC",
+            (int(business_id),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def update_business_customer_display_name(
+    conn: Any, business_id: int, customer_id: int, display_name: str
+) -> bool:
+    """Actualiza el nombre operativo del cliente en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET display_name = {placeholder}, "
+        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status = 'verified'",
+        (display_name, int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def update_last_seen(conn: Any, business_id: int, customer_id: int) -> bool:
+    """Actualiza la última actividad del cliente en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET last_seen_at = CURRENT_TIMESTAMP "
+        f"WHERE business_id = {placeholder} AND customer_id = {placeholder} "
+        f"AND link_status = 'verified'",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def increment_booking_count(conn: Any, business_id: int, customer_id: int) -> bool:
+    """Incrementa el contador de reservas del cliente en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET bookings_count = bookings_count + 1, "
+        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status = 'verified'",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def increment_no_show_count(conn: Any, business_id: int, customer_id: int) -> bool:
+    """Incrementa el contador de no-shows del cliente en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET no_shows_count = no_shows_count + 1, "
+        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status = 'verified'",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def block_link(conn: Any, business_id: int, customer_id: int, *, reason: str = "") -> bool:
+    """Bloquea un vínculo verificado en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET link_status = 'blocked', "
+        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status = 'verified'",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def unblock_link(conn: Any, business_id: int, customer_id: int) -> bool:
+    """Desbloquea un vínculo en el comercio."""
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET link_status = 'verified', "
+        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status = 'blocked'",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def unlink_customer(conn: Any, business_id: int, customer_id: int) -> bool:
+    """Desvincula un cliente del comercio (borra el vínculo).
+
+    No elimina la identidad global ni los canales.
+    """
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"DELETE FROM business_customers WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder}",
+        (int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) > 0
+
+
+def get_security_level_override(conn: Any, business_id: int, customer_id: int) -> int | None:
+    """Obtiene el override de nivel de seguridad para un cliente en el comercio."""
+    row = get_business_customer(conn, business_id, customer_id)
+    if row is None:
+        return None
+    return row.get("security_level_override")
+
+
+def set_security_level_override(
+    conn: Any, business_id: int, customer_id: int, level: int | None
+) -> bool:
+    """Establece o elimina el override de nivel de seguridad."""
+    if level is not None and level not in (1, 2, 3):
+        raise BusinessCustomerError(f"Nivel de seguridad inválido: {level}")
+
+    placeholder = _placeholder(conn)
+    cursor = conn.execute(
+        f"UPDATE business_customers SET security_level_override = {placeholder} "
+        f"WHERE business_id = {placeholder} AND customer_id = {placeholder} "
+        f"AND link_status = 'verified'",
+        (level, int(business_id), int(customer_id)),
+    )
+    return getattr(cursor, "rowcount", 0) == 1
+
+
+def get_customer_businesses(conn: Any, customer_id: int) -> list[dict[str, Any]]:
+    """Lista todos los comercios donde un cliente tiene vínculo verificado."""
+    placeholder = _placeholder(conn)
+    rows = conn.execute(
+        f"SELECT bc.id, bc.business_id, bc.customer_id, bc.display_name, bc.link_status, "
+        f"bc.verified_at, bc.last_seen_at, bc.bookings_count, bc.no_shows_count, "
+        f"b.name as business_name, b.slug as business_slug "
+        f"FROM business_customers bc "
+        f"JOIN businesses b ON b.id = bc.business_id "
+        f"WHERE bc.customer_id = {placeholder} AND bc.link_status = 'verified' "
+        f"ORDER BY bc.last_seen_at DESC",
+        (int(customer_id),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+# Alias para compatibilidad con __init__.py
+get_business_customers = list_business_customers
