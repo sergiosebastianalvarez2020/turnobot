@@ -1,7 +1,9 @@
 # Identidad de clientes — Fase 2A (esquema)
 
-**Estado:** auditoría independiente completada. Esquema apto para aplicar de forma aditiva. Hallazgos A-01 a A-09 corregidos con tests y validación integral en CI exitosa. **Fase 2B no iniciada**; requiere revisión de estas correcciones y decisión sobre A-06 (retención), A-10 (RLS) y A-11 (índices).
-**Auditoría:** 2026-12-09, solo lectura, sobre el commit `acaaed0`.
+> **Nota de vigencia (2026-12-10):** las secciones 1–14 conservan el contenido y los hallazgos históricos de la auditoría de Fase 2A (2026-12-09). El estado actualizado de Fase 2B/2B.1 está en la **sección 15**, que prevalece sobre las afirmaciones de "Fase 2B no iniciada" de este registro histórico.
+
+**Estado actual (2026-12-10):** Fase 2A aprobada y conservada. Fase 2B y Fase 2B.1 ya cuentan con implementación de servicios, correcciones A-12 a A-19, endurecimiento de seguridad y regresiones R01–R10/R07b, con pruebas locales reportadas en SQLite y PostgreSQL 16. **La validación integral en CI sobre el nuevo SHA sigue pendiente.** No se declara el sistema listo para producción. **Fase 3 no iniciada.**
+**Auditoría original:** 2026-12-09, solo lectura, sobre el commit `acaaed0`.
 **Rama:** `feature/customer-identity-schema`
 **Base:** `main` @ `9aa667a`
 **Alcance:** únicamente persistencia y migraciones. No incluye endpoints, verificación pública, autenticación de clientes, envío de códigos ni cambios de comportamiento en reservas existentes.
@@ -499,6 +501,94 @@ Cobertura nueva: cross-tenant de backfill (A-02), estados/ciclos de fusión (A-0
 **Push realizado:** Sí (origin/feature/customer-identity-schema)
 **CI ejecutada:** Sí (2 runs exitosas)
 
+## 15. Actualización posterior — Fase 2B y Fase 2B.1 (2026-12-10)
+
+> Esta sección actualiza la presentación del estado actual sin alterar los hallazgos históricos de las secciones 1–14. **Fase 3 no está iniciada.** **El sistema no está declarado listo para producción.** **La CI integral sobre el nuevo SHA todavía no se ejecutó.**
+
+### 15.1 Implementación de Fase 2B
+
+La capa de servicios `services/identity/*` (`registry`, `channels`, `consent`, `business_customers`, `resolution`) ya está implementada. La auditoría de servicios identificó los hallazgos A-12 a A-19, con el siguiente estado:
+
+| ID | Severidad | Hallazgo | Estado | Evidencia |
+|---|---|---|---|---|
+| A-12 | Alta | Una coincidencia telefónica no debe autenticar ni auto-vincular sin sesión válida | **Verificado** | `resolve_identity_for_booking` solo devuelve candidato; R08 (SQLite/PG) |
+| A-13 | Alta | Verificar un canal debe exigir evidencia real de control, no `import` | **Corregido** | `verify_channel_with_evidence` deriva el método real; R01–R06 |
+| A-14 | Alta | La evidencia vencida, consumida, de otro cliente o de otro destino debe rechazarse sin consumirla | **Verificado** | R02, R03, R04, R05 (SQLite/PG) |
+| A-15 | Media | Un canal compartido no identifica automáticamente a un cliente | **Verificado** | `find_customer_by_verified_channel` filtra `is_shared=0`; R06 exige canal personal |
+| A-16 | Alta | La vinculación exige consentimiento vigente y específico del comercio | **Verificado** | `require_consent` antes de mutaciones; R06, R09 |
+| A-17 | Alta | Un formulario público no debe crear identidad global | **Verificado** | `resolve_identity_for_booking` solo crea vínculo provisional; R08 |
+| A-18 | Media | La reasignación de canal debe devolver IDs reales y no transferir verificación | **Verificado** | `reassign_channel`; pruebas existentes PG |
+| A-19 | Media | La lógica de servicios debe probarse sobre PostgreSQL 16 real, no solo SQLite | **Verificado** | `tests_pg/test_identity_services_pg.py` |
+
+### 15.2 Correcciones de seguridad de Fase 2B.1
+
+- Verificación de canal **solo con evidencia real** de `contact_verifications` pendiente, no vencida, no consumida, del mismo cliente y mismo destino.
+- Filtros explícitos de `business_id`, `purpose`, `destination` y referencia de evidencia (`id`/`evidence_ref`) en la búsqueda de evidencia.
+- Consumo atómico con `UPDATE ... WHERE status='pending' AND consumed_at IS NULL` y verificación robusta de `rowcount`.
+- Método de verificación persistido **derivado del canal real**: `email`→`email`, `phone`→`whatsapp`; se rechaza `import` y cualquier valor fuera de `{whatsapp, sms, email}`.
+- Consentimiento vigente y específico del comercio **antes** de cualquier mutación.
+- La vinculación exige al menos un **canal personal verificado** (un canal compartido no basta) antes de marcar `customers.status='verified'`.
+- Contrato transaccional explícito: los servicios de identidad **no** confirman ni revierten la transacción; el llamador es responsable del `commit`/`rollback`, con rollback total demostrado tras consumir evidencia.
+- Candado de superficie pública: ninguna ruta de `routes/` o `application/` invoca los servicios de identidad.
+- MyPy incorpora explícitamente los módulos `services/identity/*` y los tests de identidad a su alcance de verificación.
+
+### 15.3 Regresiones R01–R10 y R07b
+
+| Regresión | Comportamiento esperado | SQLite | PostgreSQL |
+|---|---|---|---|
+| R01 | Canal nuevo sin evidencia → rechazo, sin canal ni vínculo | `test_r01_new_channel_without_evidence` | `test_r01_new_channel_without_evidence_pg` |
+| R02 | Evidencia de otro cliente → rechazo, sin consumir | `test_r02_evidence_of_another_customer_is_rejected` | `test_r02_evidence_of_another_customer_is_rejected_pg` |
+| R03 | Evidencia con destino diferente → rechazo, sin consumir | `test_r03_evidence_with_other_destination_is_rejected` | `test_r03_evidence_with_other_destination_is_rejected_pg` |
+| R04 | Evidencia vencida → rechazo, sin consumir | `test_r04_expired_evidence_is_rejected` | `test_r04_expired_evidence_is_rejected_pg` |
+| R05 | Evidencia consumida → rechazo, sin reutilizar | `test_r05_consumed_evidence_cannot_be_reused` | `test_r05_consumed_evidence_cannot_be_reused_pg` |
+| R06 | Sin consentimiento → rechazo, sin mutaciones | `test_r06_without_consent_nothing_changes` | `test_r06_without_consent_nothing_changes_pg` |
+| R07 | Error tras consumir evidencia → rollback total | `test_r07_rollback_after_consuming_evidence` | `test_r07_rollback_after_consuming_evidence_pg` |
+| R07b | Error al crear el vínculo (ya existe) → rollback total | `test_r07b_rollback_when_link_conflicts` | `test_r07b_rollback_when_link_conflicts_pg` |
+| R08 | Sin autenticación → solo candidato, sin vínculo | `test_r08_resolution_requires_authentication` | `test_r08_resolution_requires_authentication_pg` |
+| R08-guard | Ninguna ruta pública expone los servicios de identidad | `test_r08_no_public_route_exposes_identity_services` | — (estática) |
+| R09 | Consentimiento aislado por comercio | `test_r09_cross_business_consent_isolation` | `test_r09_cross_business_consent_isolation_pg` |
+| R10 | Comercio deshabilitado → rechazo sin mutaciones | `test_r10_disabled_business_rejects_everything` | `test_r10_disabled_business_rejects_everything_pg` |
+
+Además se corrigió la generación de teléfonos únicos en las pruebas PostgreSQL, que ahora se validan con libphonenumber y eliminan el fallo intermitente histórico.
+
+### 15.4 Resultados locales reportados
+
+Resultados **locales en Windows** (no equivalen a la suite integral):
+
+| Comprobación | Resultado |
+|---|---|
+| Identidad SQLite (`tests/test_identity_services.py`) | **40 passed** |
+| Identidad SQLite + esquema | **72 passed** |
+| Identidad PostgreSQL (`tests_pg/test_identity_services_pg.py`) | **35 passed** |
+| Identidad PG + esquema/operaciones | **47 passed** |
+| MyPy (`python -m mypy`) | **Success: no issues found in 43 source files** |
+| Ruff check | **All checks passed** |
+| Ruff format | **8 files already formatted** |
+
+### 15.5 CI integral: pendiente de ejecución
+
+- La suite completa `tests/` + `tests_pg/` **no se ejecutó todavía sobre el nuevo SHA** de la rama.
+- No se declara la suite integral aprobada ni se atribuye a este cambio ninguna ejecución de CI previa.
+- La validación integral requiere `push` a `origin/feature/customer-identity-schema` y ejecución en GitHub Actions (Linux, Python 3.12, PostgreSQL 16). Al finalizar, deben adjuntarse el enlace de la ejecución y los conteos exactos (aprobadas, fallidas, omitidas, errores).
+
+### 15.6 Pendientes que continúan abiertos
+
+- **A-06 (retención):** `ON DELETE CASCADE` sobre `business_id` sigue borrando evidencia y consentimientos al eliminar un comercio; la política de retención no tiene decisión documentada.
+- **A-10 (RLS):** el aislamiento multi-tenant se apoya en FKs y filtros de aplicación; RLS permanece fuera de alcance y sin resolución definitiva.
+- **A-11 (índices):** las migraciones PostgreSQL usan `CREATE INDEX` no `CONCURRENTLY`; la ventana de mantenimiento en producción sigue pendiente de planificación.
+
+### 15.7 Estado Git de esta actualización
+
+| Commit | SHA | Descripción |
+|---|---|---|
+| Base de Fase 2B/2B.1 | `85af87b` | Último commit publicado en `origin` al iniciar la revisión |
+| Implementación Fase 2B/2B.1 | `a152283` | Servicios endurecidos, regresiones R01–R10/R07b y auditoría Fase 2B |
+| Actualización documental | *(SHA generado al crear este commit)* | Actualización de este informe Fase 2A |
+
+- `origin/feature/customer-identity-schema` permanece en `85af87b`; el `push` **no** se realizó.
+- Sin fusión con `main`, sin despliegue y sin operaciones sobre producción.
+
 ---
 
 *Kilo — Identidad de clientes Fase 2A — Versión final 2026-12-09*
+*Actualización de estado Fase 2B/2B.1 — 2026-12-10*
