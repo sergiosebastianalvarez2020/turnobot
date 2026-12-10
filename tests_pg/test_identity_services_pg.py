@@ -26,6 +26,7 @@ import pytest
 from services.identity.business_customers import (
     IdentityNotEnabledError,
     create_provisional_link,
+    get_business_customer,
     verify_link,
 )
 from services.identity.channels import (
@@ -42,11 +43,12 @@ from services.identity.channels import (
 )
 from services.identity.consent import ConsentRequiredError, grant_consent
 from services.identity.registry import (
+    IdentityError,
     create_customer,
     find_customer_by_verified_channel,
     get_customer_by_id,
 )
-from services.identity.resolution import resolve_identity_for_booking
+from services.identity.resolution import resolve_identity_for_booking, verify_and_link_customer
 from tests_pg._helpers import connect_autocommit, seed_business, seed_business_settings
 
 pytestmark = pytest.mark.pg_live
@@ -78,8 +80,18 @@ def _enable_identity(conn: psycopg.Connection, business_id: int) -> None:
 
 
 def _unique_phone() -> str:
-    """Teléfono argentino único por prueba (solo dígitos)."""
-    return f"+54911{secrets.randbelow(90000000) + 10000000}"
+    """Teléfono argentino válido y único por prueba.
+
+    Se valida con libphonenumber en un bucle para evitar el flakiness histórico
+    de generar números aleatorios que la librería rechaza.
+    """
+    for _ in range(50):
+        candidate = f"+54911{secrets.randbelow(90000000) + 10000000}"
+        try:
+            return normalize_phone_e164(candidate, "AR")
+        except InvalidPhoneError:
+            continue
+    raise RuntimeError("No se pudo generar un teléfono argentino válido")
 
 
 class TestRegistryPG:
@@ -490,3 +502,395 @@ class TestResolutionPG:
             )
             assert result["customer_id"] == customer_id
             assert result["link_id"] is not None
+
+
+# ============================================================
+# Regresiones obligatorias Fase 2B.1 (R01-R10) — PostgreSQL 16
+# ============================================================
+
+
+def _insert_evidence_pg(
+    conn: psycopg.Connection,
+    *,
+    customer_id: int,
+    channel: str,
+    destination: str,
+    business_id: int,
+    purpose: str = "channel_link",
+    status: str = "pending",
+    created_at: str = "2026-01-01T00:00:00+00:00",
+    expires_at: str = "2099-01-01T00:00:00+00:00",
+    consumed_at: str | None = None,
+) -> int:
+    row = conn.execute(
+        "INSERT INTO contact_verifications "
+        "(customer_id, channel, destination_normalized, business_id, purpose, "
+        " code_hash, status, created_at, expires_at, consumed_at, evidence_ref) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (
+            customer_id,
+            channel,
+            destination,
+            business_id,
+            purpose,
+            "a" * 64,
+            status,
+            created_at,
+            expires_at,
+            consumed_at,
+            f"ev-{uuid.uuid4().hex[:10]}",
+        ),
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+class TestRegressionsPG:
+    def test_r01_new_channel_without_evidence_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            phone = _unique_phone()
+
+            with pytest.raises(ChannelError):
+                verify_and_link_customer(conn, business_id, customer_id, phone=phone)
+
+            assert get_channel_by_value(conn, "phone", phone, active_only=False) is None
+            assert get_business_customer(conn, business_id, customer_id) is None
+            cust = get_customer_by_id(conn, customer_id)
+            assert cust is not None and cust["status"] == "unverified"
+
+    def test_r02_evidence_of_another_customer_is_rejected_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_a = _customer(conn, display_name="A")
+            customer_b = _customer(conn, display_name="B")
+            grant_consent(conn, customer_a, "identity_link", "v1", business_id=business_id)
+            phone = _unique_phone()
+            add_channel(conn, customer_a, "phone", phone)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_b,
+                channel="phone",
+                destination=phone,
+                business_id=business_id,
+            )
+
+            with pytest.raises(ChannelError):
+                verify_and_link_customer(
+                    conn,
+                    business_id,
+                    customer_a,
+                    phone=phone,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=phone,
+                )
+
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+            ch = get_channel_by_value(conn, "phone", phone, active_only=False)
+            assert ch is not None and ch["verified_at"] is None
+
+    def test_r03_evidence_with_other_destination_is_rejected_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            phone = _unique_phone()
+            other = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="phone",
+                destination=other,
+                business_id=business_id,
+            )
+
+            with pytest.raises(ChannelError):
+                verify_and_link_customer(
+                    conn,
+                    business_id,
+                    customer_id,
+                    phone=phone,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=other,
+                )
+
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+
+    def test_r04_expired_evidence_is_rejected_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="phone",
+                destination=phone,
+                business_id=business_id,
+                created_at="2020-01-01T00:00:00+00:00",
+                expires_at="2020-01-01T00:10:00+00:00",
+            )
+
+            with pytest.raises(ChannelError):
+                verify_and_link_customer(
+                    conn,
+                    business_id,
+                    customer_id,
+                    phone=phone,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=phone,
+                )
+
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+
+    def test_r05_consumed_evidence_cannot_be_reused_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            consumed_at = "2020-01-01T00:05:00+00:00"
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="phone",
+                destination=phone,
+                business_id=business_id,
+                status="consumed",
+                created_at="2020-01-01T00:00:00+00:00",
+                consumed_at=consumed_at,
+            )
+
+            with pytest.raises(ChannelError):
+                verify_and_link_customer(
+                    conn,
+                    business_id,
+                    customer_id,
+                    phone=phone,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=phone,
+                )
+
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "consumed"
+            assert row[1].isoformat().startswith("2020-01-01T00:05:00")
+
+    def test_r06_without_consent_nothing_changes_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="phone",
+                destination=phone,
+                business_id=business_id,
+            )
+
+            with pytest.raises(ConsentRequiredError):
+                verify_and_link_customer(
+                    conn,
+                    business_id,
+                    customer_id,
+                    phone=phone,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=phone,
+                )
+
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+            ch = get_channel_by_value(conn, "phone", phone, active_only=False)
+            assert ch is not None and ch["verified_at"] is None
+            assert get_business_customer(conn, business_id, customer_id) is None
+
+    def test_r07_rollback_after_consuming_evidence_pg(self, pg_test_database):
+        business_id = seed_business(pg_test_database)
+        seed_business_settings(pg_test_database, business_id)
+        email = f"r07-{uuid.uuid4().hex[:10]}@example.com"
+        with _pg_conn(pg_test_database) as conn:
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="email",
+                destination=email,
+                business_id=business_id,
+            )
+
+        tx = psycopg.connect(pg_test_database)
+        try:
+            with pytest.raises(IdentityError):
+                verify_and_link_customer(
+                    tx,
+                    business_id,
+                    customer_id,
+                    email=email,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=email,
+                )
+            tx.rollback()
+        finally:
+            tx.close()
+
+        with _pg_conn(pg_test_database) as conn:
+            assert get_channel_by_value(conn, "email", email, active_only=False) is None
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+            assert get_business_customer(conn, business_id, customer_id) is None
+            cust = get_customer_by_id(conn, customer_id)
+            assert cust is not None and cust["status"] == "unverified"
+
+    def test_r07b_rollback_when_link_conflicts_pg(self, pg_test_database):
+        business_id = seed_business(pg_test_database)
+        seed_business_settings(pg_test_database, business_id)
+        email = f"r07b-{uuid.uuid4().hex[:10]}@example.com"
+        with _pg_conn(pg_test_database) as conn:
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            verify_channel(conn, 1, verification_method="whatsapp")
+            existing_link = verify_link(conn, business_id, customer_id)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_id)
+            ev = _insert_evidence_pg(
+                conn,
+                customer_id=customer_id,
+                channel="email",
+                destination=email,
+                business_id=business_id,
+            )
+
+        tx = psycopg.connect(pg_test_database)
+        try:
+            with pytest.raises(IdentityError):
+                verify_and_link_customer(
+                    tx,
+                    business_id,
+                    customer_id,
+                    email=email,
+                    verification_evidence_id=str(ev),
+                    verification_evidence_destination=email,
+                )
+            tx.rollback()
+        finally:
+            tx.close()
+
+        with _pg_conn(pg_test_database) as conn:
+            assert get_channel_by_value(conn, "email", email, active_only=False) is None
+            row = conn.execute(
+                "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
+            ).fetchone()
+            assert row is not None and row[0] == "pending" and row[1] is None
+            link = conn.execute(
+                "SELECT id, link_status FROM business_customers "
+                "WHERE business_id = %s AND customer_id = %s",
+                (business_id, customer_id),
+            ).fetchone()
+            assert link is not None and int(link[0]) == existing_link
+            assert link[1] == "verified"
+
+    def test_r08_resolution_requires_authentication_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            _enable_identity(conn, business_id)
+            customer_id = _customer(conn)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            verify_channel(conn, 1, verification_method="whatsapp")
+            count_before = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+
+            result = resolve_identity_for_booking(conn, business_id, phone, region="AR")
+
+            assert result["customer_id"] is None
+            assert result["authenticated"] is False
+            assert result["is_provisional"] is True
+            assert result["candidate_customer_id"] == customer_id
+            count_after = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+            assert count_after == count_before
+
+    def test_r09_cross_business_consent_isolation_pg(self, pg_test_database):
+        business_1 = seed_business(pg_test_database)
+        business_2 = seed_business(pg_test_database)
+        seed_business_settings(pg_test_database, business_1)
+        seed_business_settings(pg_test_database, business_2)
+        with _pg_conn(pg_test_database) as conn:
+            _enable_identity(conn, business_1)
+            _enable_identity(conn, business_2)
+            customer_id = _customer(conn)
+            phone = _unique_phone()
+            add_channel(conn, customer_id, "phone", phone)
+            verify_channel(conn, 1, verification_method="whatsapp")
+            link_1 = verify_link(conn, business_1, customer_id)
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_1)
+
+            with pytest.raises(ConsentRequiredError):
+                verify_and_link_customer(conn, business_2, customer_id, phone=phone)
+
+            assert get_business_customer(conn, business_2, customer_id) is None
+            keep = conn.execute(
+                "SELECT id FROM business_customers WHERE business_id = %s AND customer_id = %s",
+                (business_1, customer_id),
+            ).fetchone()
+            assert keep is not None and int(keep[0]) == link_1
+
+            grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_2)
+            result = verify_and_link_customer(conn, business_2, customer_id, phone=phone)
+            assert result["link_id"] is not None
+            link_2 = conn.execute(
+                "SELECT id, link_status FROM business_customers "
+                "WHERE business_id = %s AND customer_id = %s",
+                (business_2, customer_id),
+            ).fetchone()
+            assert link_2 is not None and link_2[1] == "verified"
+            assert int(link_2[0]) != link_1
+
+    def test_r10_disabled_business_rejects_everything_pg(self, pg_test_database):
+        with _pg_conn(pg_test_database) as conn:
+            business_id = seed_business(pg_test_database)
+            seed_business_settings(pg_test_database, business_id)
+            customer_id = _customer(conn)
+            phone = _unique_phone()
+
+            with pytest.raises(IdentityNotEnabledError):
+                verify_and_link_customer(conn, business_id, customer_id, phone=phone)
+
+            assert get_channel_by_value(conn, "phone", phone, active_only=False) is None
+            assert get_business_customer(conn, business_id, customer_id) is None

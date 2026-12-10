@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,7 @@ def _new_customer(conn: sqlite3.Connection, display_name: str = "") -> int:
 
 
 @pytest.fixture()
-def db() -> sqlite3.Connection:
+def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
     _apply(conn, 1, 34)  # Aplicar todas las migraciones hasta 034
     try:
@@ -432,3 +433,439 @@ class TestResolution:
         assert ctx["identity_enabled"]
         assert not ctx["has_global_identity"]
         assert not ctx["has_provisional"]
+
+
+# ============================================================
+# Regresiones obligatorias Fase 2B.1 (R01-R10) — SQLite
+# ============================================================
+
+_PHONE_A = "+5491130000001"
+_PHONE_B = "+5491130000002"
+_PHONE_C = "+5491130000003"
+_EMAIL_A = "ana.fase2b@example.com"
+
+
+def _enable_identity(conn: sqlite3.Connection, business_id: int) -> None:
+    conn.execute(
+        "UPDATE business_settings SET customer_identity_enabled = 1 WHERE business_id = ?",
+        (business_id,),
+    )
+
+
+def _insert_evidence(
+    conn: sqlite3.Connection,
+    *,
+    customer_id: int,
+    channel: str,
+    destination: str,
+    business_id: int | None,
+    purpose: str = "channel_link",
+    status: str = "pending",
+    created_at: str = "2026-01-01 00:00:00",
+    expires_at: str = "2099-01-01T00:00:00",
+    consumed_at: str | None = None,
+) -> int:
+    cur = conn.execute(
+        "INSERT INTO contact_verifications "
+        "(customer_id, channel, destination_normalized, business_id, purpose, "
+        " code_hash, status, created_at, expires_at, consumed_at, evidence_ref) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            customer_id,
+            channel,
+            destination,
+            business_id,
+            purpose,
+            "a" * 64,
+            status,
+            created_at,
+            expires_at,
+            consumed_at,
+            f"ev-{destination}",
+        ),
+    )
+    assert cur.lastrowid is not None
+    return int(cur.lastrowid)
+
+
+class TestRegressions:
+    def test_r01_new_channel_without_evidence(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import ChannelError, get_channel_by_value
+        from services.identity.consent import grant_consent
+        from services.identity.registry import get_customer_by_id
+        from services.identity.resolution import verify_and_link_customer
+
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+
+        with pytest.raises(ChannelError):
+            verify_and_link_customer(db, business_id, customer_id, phone=_PHONE_A)
+
+        assert get_channel_by_value(db, "phone", _PHONE_A, active_only=False) is None
+        assert get_customer_by_id(db, customer_id)["status"] == "unverified"
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM business_customers WHERE business_id = ?", (business_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+    def test_r02_evidence_of_another_customer_is_rejected(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_a = _new_customer(db, "A")
+        customer_b = _new_customer(db, "B")
+        from services.identity.channels import ChannelError, add_channel, get_channel_by_value
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        grant_consent(db, customer_a, "identity_link", "v1", business_id=business_id)
+        add_channel(db, customer_a, "phone", _PHONE_A)
+        ev = _insert_evidence(
+            db,
+            customer_id=customer_b,
+            channel="phone",
+            destination=_PHONE_A,
+            business_id=business_id,
+        )
+
+        with pytest.raises(ChannelError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_a,
+                phone=_PHONE_A,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=_PHONE_A,
+            )
+
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+        ch = get_channel_by_value(db, "phone", _PHONE_A, active_only=False)
+        assert ch is not None and ch["verified_at"] is None
+
+    def test_r03_evidence_with_other_destination_is_rejected(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import ChannelError, add_channel
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+        add_channel(db, customer_id, "phone", _PHONE_A)
+        ev = _insert_evidence(
+            db,
+            customer_id=customer_id,
+            channel="phone",
+            destination=_PHONE_B,
+            business_id=business_id,
+        )
+
+        with pytest.raises(ChannelError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                phone=_PHONE_A,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=_PHONE_B,
+            )
+
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+
+    def test_r04_expired_evidence_is_rejected(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import ChannelError, add_channel
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+        add_channel(db, customer_id, "phone", _PHONE_A)
+        ev = _insert_evidence(
+            db,
+            customer_id=customer_id,
+            channel="phone",
+            destination=_PHONE_A,
+            business_id=business_id,
+            created_at="2020-01-01 00:00:00",
+            expires_at="2020-01-01 00:10:00",
+        )
+
+        with pytest.raises(ChannelError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                phone=_PHONE_A,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=_PHONE_A,
+            )
+
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+
+    def test_r05_consumed_evidence_cannot_be_reused(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import ChannelError, add_channel
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+        add_channel(db, customer_id, "phone", _PHONE_A)
+        ev = _insert_evidence(
+            db,
+            customer_id=customer_id,
+            channel="phone",
+            destination=_PHONE_A,
+            business_id=business_id,
+            status="consumed",
+            created_at="2020-01-01 00:00:00",
+            consumed_at="2020-01-01 00:05:00",
+        )
+
+        with pytest.raises(ChannelError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                phone=_PHONE_A,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=_PHONE_A,
+            )
+
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "consumed" and row[1] == "2020-01-01 00:05:00"
+
+    def test_r06_without_consent_nothing_changes(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import add_channel, get_channel_by_value
+        from services.identity.consent import ConsentRequiredError
+        from services.identity.resolution import verify_and_link_customer
+
+        add_channel(db, customer_id, "phone", _PHONE_A)
+        ev = _insert_evidence(
+            db,
+            customer_id=customer_id,
+            channel="phone",
+            destination=_PHONE_A,
+            business_id=business_id,
+        )
+
+        with pytest.raises(ConsentRequiredError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                phone=_PHONE_A,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=_PHONE_A,
+            )
+
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+        ch = get_channel_by_value(db, "phone", _PHONE_A, active_only=False)
+        assert ch is not None and ch["verified_at"] is None
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM business_customers WHERE business_id = ?", (business_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+    def test_r07_rollback_after_consuming_evidence(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import get_channel_by_value
+        from services.identity.consent import grant_consent
+        from services.identity.registry import IdentityError, get_customer_by_id
+        from services.identity.resolution import verify_and_link_customer
+
+        email = f"r07-{customer_id}@example.com"
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+        ev = _insert_evidence(
+            db, customer_id=customer_id, channel="email", destination=email, business_id=business_id
+        )
+        db.commit()
+
+        with pytest.raises(IdentityError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                email=email,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=email,
+            )
+        db.rollback()
+
+        assert get_channel_by_value(db, "email", email, active_only=False) is None
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+        assert get_customer_by_id(db, customer_id)["status"] == "unverified"
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM business_customers WHERE business_id = ?", (business_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+    def test_r07b_rollback_when_link_conflicts(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.business_customers import verify_link
+        from services.identity.channels import add_channel, get_channel_by_value, verify_channel
+        from services.identity.consent import grant_consent
+        from services.identity.registry import IdentityError
+        from services.identity.resolution import verify_and_link_customer
+
+        phone_channel = add_channel(db, customer_id, "phone", _PHONE_A)
+        verify_channel(db, phone_channel, verification_method="whatsapp")
+        existing_link = verify_link(db, business_id, customer_id)
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+        email = f"r07b-{customer_id}@example.com"
+        ev = _insert_evidence(
+            db, customer_id=customer_id, channel="email", destination=email, business_id=business_id
+        )
+        db.commit()
+
+        with pytest.raises(IdentityError):
+            verify_and_link_customer(
+                db,
+                business_id,
+                customer_id,
+                email=email,
+                verification_evidence_id=str(ev),
+                verification_evidence_destination=email,
+            )
+        db.rollback()
+
+        assert get_channel_by_value(db, "email", email, active_only=False) is None
+        row = db.execute(
+            "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
+        ).fetchone()
+        assert row[0] == "pending" and row[1] is None
+        link = db.execute(
+            "SELECT id, link_status FROM business_customers WHERE business_id = ? AND customer_id = ?",
+            (business_id, customer_id),
+        ).fetchone()
+        assert link is not None and link[0] == existing_link and link[1] == "verified"
+
+    def test_r08_resolution_requires_authentication(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import add_channel, verify_channel
+        from services.identity.resolution import resolve_identity_for_booking
+
+        ch_id = add_channel(db, customer_id, "phone", _PHONE_A)
+        verify_channel(db, ch_id, verification_method="whatsapp")
+        count_before = db.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+
+        result = resolve_identity_for_booking(db, business_id, _PHONE_A, region="AR")
+
+        assert result["customer_id"] is None
+        assert result["authenticated"] is False
+        assert result["is_provisional"] is True
+        assert result["candidate_customer_id"] == customer_id
+        count_after = db.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+        assert count_after == count_before
+
+    def test_r08_no_public_route_exposes_identity_services(self):
+        """Ningún endpoint público puede aceptar customer_id/evidencia arbitrarios."""
+        forbidden = (
+            "resolve_identity_for_booking",
+            "verify_and_link_customer",
+            "authenticated_customer_id",
+            "verification_evidence_id",
+        )
+        offenders: list[tuple[str, str]] = []
+        for base in ("routes", "application"):
+            for path in (ROOT / base).rglob("*.py"):
+                text = path.read_text(encoding="utf-8", errors="ignore")
+                for token in forbidden:
+                    if token in text:
+                        offenders.append((path.name, token))
+        assert not offenders, offenders
+
+    def test_r09_cross_business_consent_isolation(self, db):
+        business_1 = _new_business(db, "B1", "b1")
+        business_2 = _new_business(db, "B2", "b2")
+        _enable_identity(db, business_1)
+        _enable_identity(db, business_2)
+        customer_id = _new_customer(db)
+        from services.identity.business_customers import verify_link
+        from services.identity.channels import add_channel, verify_channel
+        from services.identity.consent import ConsentRequiredError, grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        ch_id = add_channel(db, customer_id, "phone", _PHONE_A)
+        verify_channel(db, ch_id, verification_method="whatsapp")
+        link_1 = verify_link(db, business_1, customer_id)
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_1)
+
+        with pytest.raises(ConsentRequiredError):
+            verify_and_link_customer(db, business_2, customer_id, phone=_PHONE_A)
+
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM business_customers WHERE business_id = ? AND customer_id = ?",
+                (business_2, customer_id),
+            ).fetchone()[0]
+            == 0
+        )
+        keep = db.execute(
+            "SELECT id FROM business_customers WHERE business_id = ? AND customer_id = ?",
+            (business_1, customer_id),
+        ).fetchone()
+        assert keep is not None and keep[0] == link_1
+
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_2)
+        result = verify_and_link_customer(db, business_2, customer_id, phone=_PHONE_A)
+        assert result["link_id"] is not None
+        link_2 = db.execute(
+            "SELECT id, link_status FROM business_customers WHERE business_id = ? AND customer_id = ?",
+            (business_2, customer_id),
+        ).fetchone()
+        assert link_2 is not None and link_2[1] == "verified" and link_2[0] != link_1
+
+    def test_r10_disabled_business_rejects_everything(self, db):
+        business_id = _new_business(db)
+        customer_id = _new_customer(db)
+        from services.identity.business_customers import IdentityNotEnabledError
+        from services.identity.channels import get_channel_by_value
+        from services.identity.resolution import verify_and_link_customer
+
+        with pytest.raises(IdentityNotEnabledError):
+            verify_and_link_customer(db, business_id, customer_id, phone=_PHONE_A)
+
+        assert get_channel_by_value(db, "phone", _PHONE_A, active_only=False) is None
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM business_customers WHERE business_id = ?", (business_id,)
+            ).fetchone()[0]
+            == 0
+        )

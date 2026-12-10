@@ -190,7 +190,7 @@ def get_verified_channels(conn: Any, customer_id: int) -> list[dict[str, Any]]:
     """Lista solo los canales verificados (activos con verified_at)."""
     placeholder = _placeholder(conn)
     cur = conn.execute(
-        f"SELECT id, channel, normalized_value, verification_method, verified_at "
+        f"SELECT id, channel, normalized_value, is_shared, verification_method, verified_at "
         f"FROM customer_channels WHERE customer_id = {placeholder} "
         f"AND status = 'active' AND verified_at IS NOT NULL ORDER BY verified_at",
         (int(customer_id),),

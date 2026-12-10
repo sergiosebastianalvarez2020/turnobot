@@ -223,12 +223,10 @@ def verify_and_link_customer(
     El orden lógico es:
     1. Comprobar que el comercio tiene habilitada Identidad TurnoBot.
     2. Validar la existencia y el estado de la identidad.
-    3. Validar la prueba de autenticación y posesión del canal.
-    4. Comprobar el consentimiento vigente y específico del comercio.
-    5. Comprobar que la vinculación está permitida.
-    6. Realizar las modificaciones de canales.
-    7. Crear o actualizar la relación comercial.
-    8. Actualizar los estados correspondientes.
+    3. Comprobar el consentimiento vigente y específico del comercio.
+    4. Validar evidencia y realizar modificaciones de canal.
+    5. Crear o actualizar la relación comercial.
+    6. Actualizar el estado del cliente solo si quedó verificado con evidencia real.
 
     Todo se ejecuta como una operación transaccional coherente.
 
@@ -266,44 +264,60 @@ def verify_and_link_customer(
     if customer["status"] == "merged":
         raise IdentityError("Cliente fusionado, usar raíz")
 
-    # 3. Validar la prueba de autenticación y posesión del canal
-    verified_channels = []
+    # 3. Comprobar el consentimiento vigente y específico del comercio (ANTES de mutaciones)
+    require_consent(conn, customer_id, consent_purpose, business_id)
+
+    # 4. Validar evidencia y realizar modificaciones de canales
+    verified_channels: list[dict[str, Any]] = []
+
+    def _verify_or_assert(channel_row: dict[str, Any], *, destination: str) -> bool:
+        is_verified = channel_row["status"] == "active" and channel_row["verified_at"] is not None
+        if is_verified:
+            return True
+        if not verification_evidence_id or not verification_evidence_destination:
+            raise ChannelError("Se requiere evidencia real para verificar el canal")
+        if verification_evidence_destination != destination:
+            raise ChannelError("El destino de la evidencia no coincide con el canal")
+        verify_channel_with_evidence(
+            conn,
+            int(channel_row["id"]),
+            evidence_conversation_id=str(verification_evidence_id),
+            evidence_customer_id=int(customer_id),
+            evidence_destination=destination,
+            evidence_business_id=int(business_id),
+            evidence_purpose="channel_link",
+            verified_at=None,
+        )
+        refreshed = get_channel_by_value(
+            conn, str(channel_row["channel"]), destination, active_only=False
+        )
+        return bool(refreshed and refreshed["verified_at"] is not None)
 
     if phone:
         phone_e164 = normalize_phone_e164(phone)
         channel = get_channel_by_value(conn, "phone", phone_e164, active_only=False)
 
         if channel is None:
-            # Añadir canal (sin verificar aún - necesita evidencia)
+            if not verification_evidence_id or not verification_evidence_destination:
+                raise ChannelError(
+                    "No se puede agregar un canal sin evidencia de verificación real"
+                )
+            if verification_evidence_destination != phone_e164:
+                raise ChannelError("El destino de la evidencia no coincide con el canal")
             channel_id = add_channel(conn, customer_id, "phone", phone_e164, is_shared=False)
+            created = get_channel_by_value(conn, "phone", phone_e164, active_only=False)
+            if created is None:
+                raise ChannelError("No se pudo cargar el canal creado")
+            verified = _verify_or_assert(created, destination=phone_e164)
             verified_channels.append(
-                {"channel": "phone", "channel_id": channel_id, "verified": False}
+                {"channel": "phone", "channel_id": channel_id, "verified": verified}
             )
-        elif channel["customer_id"] != customer_id:
-            # El teléfono pertenece a otro cliente -> rechazar (no reasignar sin autorización)
+        elif int(channel["customer_id"]) != int(customer_id):
             raise ChannelError("El teléfono ya está asociado a otra identidad global")
         else:
-            # Ya es de este cliente
-            if channel["status"] != "active" or channel["verified_at"] is None:
-                # Verificar con evidencia si se proporciona
-                if verification_evidence_id and verification_evidence_destination:
-                    verify_channel_with_evidence(
-                        conn,
-                        channel["id"],
-                        evidence_conversation_id=verification_evidence_id,
-                        evidence_customer_id=customer_id,
-                        evidence_destination=verification_evidence_destination,
-                        verified_at=None,
-                    )
-                else:
-                    # Sin evidencia, no se puede verificar
-                    pass
+            verified = _verify_or_assert(channel, destination=phone_e164)
             verified_channels.append(
-                {
-                    "channel": "phone",
-                    "channel_id": channel["id"],
-                    "verified": channel["verified_at"] is not None,
-                }
+                {"channel": "phone", "channel_id": int(channel["id"]), "verified": verified}
             )
 
     if email:
@@ -311,38 +325,37 @@ def verify_and_link_customer(
         channel = get_channel_by_value(conn, "email", email_norm, active_only=False)
 
         if channel is None:
+            if not verification_evidence_id or not verification_evidence_destination:
+                raise ChannelError(
+                    "No se puede agregar un canal sin evidencia de verificación real"
+                )
+            if verification_evidence_destination != email_norm:
+                raise ChannelError("El destino de la evidencia no coincide con el canal")
             channel_id = add_channel(conn, customer_id, "email", email_norm, is_shared=False)
+            created = get_channel_by_value(conn, "email", email_norm, active_only=False)
+            if created is None:
+                raise ChannelError("No se pudo cargar el canal creado")
+            verified = _verify_or_assert(created, destination=email_norm)
             verified_channels.append(
-                {"channel": "email", "channel_id": channel_id, "verified": False}
+                {"channel": "email", "channel_id": channel_id, "verified": verified}
             )
-        elif channel["customer_id"] != customer_id:
+        elif int(channel["customer_id"]) != int(customer_id):
             raise ChannelError("El email ya está asociado a otra identidad global")
         else:
-            if channel["status"] != "active" or channel["verified_at"] is None:
-                if verification_evidence_id and verification_evidence_destination:
-                    verify_channel_with_evidence(
-                        conn,
-                        channel["id"],
-                        evidence_conversation_id=verification_evidence_id,
-                        evidence_customer_id=customer_id,
-                        evidence_destination=verification_evidence_destination,
-                        verified_at=None,
-                    )
+            verified = _verify_or_assert(channel, destination=email_norm)
             verified_channels.append(
-                {
-                    "channel": "email",
-                    "channel_id": channel["id"],
-                    "verified": channel["verified_at"] is not None,
-                }
+                {"channel": "email", "channel_id": int(channel["id"]), "verified": verified}
             )
-
-    # 4. Comprobar el consentimiento vigente y específico del comercio (ANTES de modificaciones)
-    require_consent(conn, customer_id, consent_purpose, business_id)
 
     # 5. Verificar/crear vínculo
     link_id = verify_link(conn, business_id, customer_id)
 
-    # 6. Actualizar estado del cliente a verified si no lo está
+    # 6. Actualizar estado a verified solo con prueba real en un canal personal y activo.
+    personal_verified = [
+        c for c in get_verified_channels(conn, customer_id) if not int(c.get("is_shared") or 0)
+    ]
+    if not personal_verified:
+        raise ChannelError("No se puede marcar verificado sin un canal personal verificado real")
     if customer["status"] != "verified":
         from services.identity.registry import set_customer_status
 
