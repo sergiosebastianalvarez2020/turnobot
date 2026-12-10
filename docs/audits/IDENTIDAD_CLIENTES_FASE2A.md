@@ -2,7 +2,7 @@
 
 > **Nota de vigencia (2026-12-10):** las secciones 1–14 conservan el contenido y los hallazgos históricos de la auditoría de Fase 2A (2026-12-09). El estado actualizado de Fase 2B/2B.1 está en la **sección 15**, que prevalece sobre las afirmaciones de "Fase 2B no iniciada" de este registro histórico.
 
-**Estado actual (2026-12-10):** Fase 2A aprobada y conservada. Fase 2B y Fase 2B.1 ya cuentan con implementación de servicios, correcciones A-12 a A-19, endurecimiento de seguridad y regresiones R01–R10/R07b, con pruebas locales reportadas en SQLite y PostgreSQL 16. **La validación integral en CI sobre el nuevo SHA sigue pendiente.** No se declara el sistema listo para producción. **Fase 3 no iniciada.**
+**Estado actual (2026-12-10):** Fase 2A aprobada y conservada. Fase 2B y Fase 2B.1 ya cuentan con implementación de servicios, correcciones A-12 a A-19, endurecimiento de seguridad y regresiones R01–R10/R07b, con pruebas locales reportadas en SQLite y PostgreSQL 16. **La validación integral en CI ya fue ejecutada y aprobada** sobre el SHA `028e5009d830cb3321c1b6a5eaba398021438e09` (Run #48469840073). No se declara el sistema listo para producción. **Fase 3 no iniciada.**
 **Auditoría original:** 2026-12-09, solo lectura, sobre el commit `acaaed0`.
 **Rama:** `feature/customer-identity-schema`
 **Base:** `main` @ `9aa667a`
@@ -503,7 +503,7 @@ Cobertura nueva: cross-tenant de backfill (A-02), estados/ciclos de fusión (A-0
 
 ## 15. Actualización posterior — Fase 2B y Fase 2B.1 (2026-12-10)
 
-> Esta sección actualiza la presentación del estado actual sin alterar los hallazgos históricos de las secciones 1–14. **Fase 3 no está iniciada.** **El sistema no está declarado listo para producción.** **La CI integral sobre el nuevo SHA todavía no se ejecutó.**
+> Esta sección actualiza la presentación del estado actual sin alterar los hallazgos históricos de las secciones 1–14. **Fase 3 no está iniciada.** **El sistema no está declarado listo para producción.** **La CI integral ya fue ejecutada y aprobada** sobre el SHA `028e5009d830cb3321c1b6a5eaba398021438e09` (Run #48469840073).
 
 ### 15.1 Implementación de Fase 2B
 
@@ -565,11 +565,36 @@ Resultados **locales en Windows** (no equivalen a la suite integral):
 | Ruff check | **All checks passed** |
 | Ruff format | **8 files already formatted** |
 
-### 15.5 CI integral: pendiente de ejecución
+### 15.5 CI integral: ejecutada y aprobada
 
-- La suite completa `tests/` + `tests_pg/` **no se ejecutó todavía sobre el nuevo SHA** de la rama.
-- No se declara la suite integral aprobada ni se atribuye a este cambio ninguna ejecución de CI previa.
-- La validación integral requiere `push` a `origin/feature/customer-identity-schema` y ejecución en GitHub Actions (Linux, Python 3.12, PostgreSQL 16). Al finalizar, deben adjuntarse el enlace de la ejecución y los conteos exactos (aprobadas, fallidas, omitidas, errores).
+- **Run:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **SHA evaluado:** `028e5009d830cb3321c1b6a5eaba398021438e09`
+- **Evento:** `workflow_dispatch`
+- **Resultado global:** **SUCCESS**
+
+| Job | Estado |
+|---|---|
+| `test (3.12)` | success |
+| `visual-tests` | success |
+| `sonarqube_analysis` | success |
+
+| Comprobación | Resultado |
+|---|---|
+| Ruff check | All checks passed |
+| Ruff format | 267 files already formatted |
+| MyPy incremental | 43 source files, no issues |
+| PostgreSQL connectivity | SUCCESS |
+| PostgreSQL 16 `tests_pg` | 209 passed, 82 warnings |
+| Suite general secuencial (`tests/`, SQLite por defecto) | 2321 passed, 2 skipped, 108 warnings, 35 subtests |
+| Guard `tests_pg` | SUCCESS |
+| Guard tests general | SUCCESS |
+| T4–T6 multi-tenant | 3 passed |
+| Visual tests | 4 passed |
+| SonarCloud | ANALYSIS SUCCESSFUL / EXECUTION SUCCESS |
+
+Los 2 skips corresponden a la integración opcional de Gemini y a la cobertura pendiente del contrato SQLite de turnos seguros. La variante paralela y sus uploads se omitieron intencionalmente; se ejecutó la variante secuencial. Los warnings registrados no provocaron fallos.
+
+No se reporta un conteo separado de SQLite en CI: la suite general incluye `tests/` sobre SQLite por defecto. La suite focalizada local reportó 40 pruebas de identidad aprobadas y 72 al incluir esquema.
 
 ### 15.6 Pendientes que continúan abiertos
 
@@ -577,16 +602,22 @@ Resultados **locales en Windows** (no equivalen a la suite integral):
 - **A-10 (RLS):** el aislamiento multi-tenant se apoya en FKs y filtros de aplicación; RLS permanece fuera de alcance y sin resolución definitiva.
 - **A-11 (índices):** las migraciones PostgreSQL usan `CREATE INDEX` no `CONCURRENTLY`; la ventana de mantenimiento en producción sigue pendiente de planificación.
 
-### 15.7 Estado Git de esta actualización
+### 15.7 Estado Git y evidencia CI
 
 | Commit | SHA | Descripción |
 |---|---|---|
-| Base de Fase 2B/2B.1 | `85af87b` | Último commit publicado en `origin` al iniciar la revisión |
-| Implementación Fase 2B/2B.1 | `a152283` | Servicios endurecidos, regresiones R01–R10/R07b y auditoría Fase 2B |
-| Actualización documental | *(SHA generado al crear este commit)* | Actualización de este informe Fase 2A |
+| Base de Fase 2B/2B.1 | `85af87b4a43e0e0a459ea0ea04dc437aa4c78c52` | Último commit publicado en `origin` al iniciar la revisión |
+| Implementación Fase 2B/2B.1 | `a15228359c94414aac0afee1ad6b9c640d70c120` | Servicios endurecidos, regresiones R01–R10/R07b y auditoría Fase 2B |
+| Actualización documental anterior | `028e5009d830cb3321c1b6a5eaba398021438e09` | Actualización de estado Fase 2B/2B.1 en este informe |
 
-- `origin/feature/customer-identity-schema` permanece en `85af87b`; el `push` **no** se realizó.
+- **Run CI:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **SHA evaluado por CI:** `028e5009d830cb3321c1b6a5eaba398021438e09`
+- **Evento:** `workflow_dispatch` — resultado global **SUCCESS**.
+- Al ejecutar CI, `origin/feature/customer-identity-schema` coincidía exactamente con el SHA evaluado (`028e500`).
+- El commit documental de esta actualización no modifica código; el SHA de código evaluado por CI sigue siendo `028e500`.
 - Sin fusión con `main`, sin despliegue y sin operaciones sobre producción.
+
+**Estado Fase 2B.1: IMPLEMENTACIÓN Y CI INTEGRAL APROBADAS. NO AUTORIZADA PARA PRODUCCIÓN. FASE 3 NO INICIADA.**
 
 ---
 

@@ -2,7 +2,8 @@
 
 **Fecha:** 2026-12-10
 **Rama:** `feature/customer-identity-schema`
-**Commit base (HEAD):** `85af87b4a43e0e0a459ea0ea04dc437aa4c78c52`
+**Commit base de la revisión:** `85af87b4a43e0e0a459ea0ea04dc437aa4c78c52`
+**Commit evaluado por CI:** `028e5009d830cb3321c1b6a5eaba398021438e09`
 **Alcance:** servicios `services/identity/*`, regresiones SQLite y PostgreSQL 16, endurecimiento del
 contrato de verificación/vinculación y auditoría de puntos de entrada.
 **Fase 3:** NO iniciada.
@@ -127,7 +128,9 @@ server-side; ninguna ruta debe poblarlo desde datos de request.
 
 ---
 
-## 7. Validación ejecutada (local, Windows)
+## 7. Validación ejecutada
+
+### 7.1 Local (Windows)
 
 | Comprobación | Comando | Resultado |
 |---|---|---|
@@ -139,10 +142,36 @@ server-side; ninguna ruta debe poblarlo desde datos de request.
 | Identidad PostgreSQL | `pytest tests_pg/test_identity_services_pg.py` | 35 passed |
 | Identidad PG + esquema/ops | `pytest tests_pg/test_identity_services_pg.py tests_pg/test_customer_identity_schema_pg.py tests_pg/test_customer_identity_operations_pg.py` | 47 passed |
 
-**Pendiente de validación integral:** la suite completa `tests/` + `tests_pg/` debe
-ejecutarse en GitHub Actions (Linux, PostgreSQL, Python 3.12). Esa ejecución requiere
-`commit` + `push` a `origin/feature/customer-identity-schema`, que no se realizó en esta
-revisión porque no hubo autorización explícita. No se declara la suite integral aprobada.
+### 7.2 Integral en CI (GitHub Actions) — APROBADA
+
+- **Run:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **SHA evaluado:** `028e5009d830cb3321c1b6a5eaba398021438e09`
+- **Evento:** `workflow_dispatch`
+- **Resultado global:** **SUCCESS**
+
+| Job | Estado |
+|---|---|
+| `test (3.12)` | success |
+| `visual-tests` | success |
+| `sonarqube_analysis` | success |
+
+| Comprobación | Resultado |
+|---|---|
+| Ruff check | All checks passed |
+| Ruff format | 267 files already formatted |
+| MyPy incremental | 43 source files, no issues |
+| PostgreSQL connectivity | SUCCESS |
+| PostgreSQL 16 `tests_pg` | 209 passed, 82 warnings |
+| Suite general secuencial (`tests/`, SQLite por defecto) | 2321 passed, 2 skipped, 108 warnings, 35 subtests |
+| Guard `tests_pg` | SUCCESS |
+| Guard tests general | SUCCESS |
+| T4–T6 multi-tenant | 3 passed |
+| Visual tests | 4 passed |
+| SonarCloud | ANALYSIS SUCCESSFUL / EXECUTION SUCCESS |
+
+Los 2 skips corresponden a la integración opcional de Gemini y a la cobertura pendiente del contrato SQLite de turnos seguros. La variante paralela y sus uploads se omitieron intencionalmente; se ejecutó la variante secuencial. Los warnings registrados no provocaron fallos.
+
+No se reporta un conteo separado de SQLite en CI: la suite general incluye `tests/` sobre SQLite por defecto. La suite focalizada local reportó 40 pruebas de identidad aprobadas y 72 al incluir esquema.
 
 ---
 
@@ -186,9 +215,11 @@ trabajo (manuales, `ssm_*.json`, scripts sueltos).
 
 ## 10. Próximo paso
 
-1. Autorizar `commit` y `push` de los cambios de esta revisión a
-   `origin/feature/customer-identity-schema`.
-2. Ejecutar la suite integral en GitHub Actions (Linux + PostgreSQL 16) y adjuntar el
-   enlace y los conteos exactos a este informe.
-3. Decidir A-06/A-10/A-11 antes de cualquier operación de producción.
+1. **Publicación:** completada. Los cambios están en `origin/feature/customer-identity-schema`.
+2. **Validación integral:** completada y aprobada en el Run #48469840073 sobre el SHA `028e5009d830cb3321c1b6a5eaba398021438e09`.
+3. Mantener A-06 (retención), A-10 (RLS), A-11 (índices), la vinculación solo con teléfono verificado y la unicidad de evidencia como asuntos pendientes antes de cualquier operación de producción.
 4. No iniciar Fase 3 sin aprobación explícita.
+
+---
+
+**Estado Fase 2B.1: IMPLEMENTACIÓN Y CI INTEGRAL APROBADAS. NO AUTORIZADA PARA PRODUCCIÓN. FASE 3 NO INICIADA.**
