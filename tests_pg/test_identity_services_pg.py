@@ -35,6 +35,7 @@ from services.identity.channels import (
     InvalidPhoneError,
     add_channel,
     get_channel_by_value,
+    get_shared_channels_for_value,
     normalize_phone_e164,
     reassign_channel,
     revoke_channel,
@@ -170,6 +171,41 @@ class TestChannelsPG:
             channel_id = add_channel(conn, customer_id, "phone", phone)
             ok = revoke_channel(conn, channel_id, reason="test")
             assert ok
+
+    def test_add_channel_rejects_whatsapp_bsuid_pg(self, pg_test_database):
+        """B2B-01: el BSUID de WhatsApp no es un canal global de identidad."""
+        with _pg_conn(pg_test_database) as conn:
+            customer_id = _customer(conn)
+
+            with pytest.raises(ChannelError):
+                add_channel(conn, customer_id, "whatsapp_bsuid", "bsuid-123")
+
+            count = conn.execute("SELECT COUNT(*) FROM customer_channels").fetchone()
+            assert count is not None
+            assert count[0] == 0
+
+    def test_get_shared_channels_for_value_pg(self, pg_test_database):
+        """B2B-02: solo canales compartidos activos, sin personales ni revocados."""
+        with _pg_conn(pg_test_database) as conn:
+            customer_a = _customer(conn, display_name="A")
+            customer_b = _customer(conn, display_name="B")
+            personal = _customer(conn, display_name="Personal")
+            revoked_customer = _customer(conn, display_name="Revocado")
+
+            phone = _unique_phone()
+            add_channel(conn, customer_a, "phone", phone, is_shared=True)
+            add_channel(conn, customer_b, "phone", phone, is_shared=True)
+            add_channel(conn, personal, "phone", phone)
+            revoked_id = add_channel(conn, revoked_customer, "phone", phone, is_shared=True)
+            revoke_channel(conn, revoked_id, reason="test")
+
+            shared = get_shared_channels_for_value(conn, "phone", phone)
+            assert len(shared) == 2
+            assert {row["customer_id"] for row in shared} == {customer_a, customer_b}
+            assert all(row["is_shared"] is True for row in shared)
+            assert all(row["status"] == "active" for row in shared)
+
+            assert get_shared_channels_for_value(conn, "phone", _unique_phone()) == []
 
     def test_reassign_channel_returns_real_ids_pg(self, pg_test_database):
         """A-18: reassign_channel debe devolver el ID real del canal revocado."""

@@ -1,7 +1,8 @@
 """Customer Channels — gestión de canales de contacto (Fase 2B).
 
-Gestiona teléfonos, emails y BSUIDs de WhatsApp con verificación,
-compartición y revocación.
+Gestiona los canales globales de identidad (teléfono y email) con verificación,
+compartición y revocación. El BSUID de WhatsApp no es un canal global: pertenece
+al modelo específico de la integración de WhatsApp (no implementado todavía).
 """
 
 from __future__ import annotations
@@ -116,10 +117,15 @@ def add_channel(
 ) -> int:
     """Añade un canal de contacto a una identidad global.
 
+    Solo se admiten los canales globales de identidad ``phone`` y ``email``.
+    Un BSUID de WhatsApp es específico de la cuenta de WhatsApp Business y no
+    identifica por sí solo a un cliente global: su lugar es el modelo de la
+    integración de WhatsApp (no implementado todavía), nunca ``customer_channels``.
+
     Args:
         conn: Conexión a la BD (transacción abierta por el llamador).
         customer_id: ID de la identidad global.
-        channel: 'phone' | 'email' | 'whatsapp_bsuid'.
+        channel: 'phone' | 'email'.
         normalized_value: Valor normalizado (E.164 para phone, lowercase para email).
         verification_method: Método de verificación usado.
         verified_at: Timestamp de verificación (si ya está verificado).
@@ -133,9 +139,9 @@ def add_channel(
                                    con el mismo valor (único parcial).
         IdentityError: Si el cliente no existe.
     """
-    valid_channels = {"phone", "email", "whatsapp_bsuid"}
+    valid_channels = {"phone", "email"}
     if channel not in valid_channels:
-        raise ChannelError(f"Canal inválido: {channel}")
+        raise ChannelError(f"Canal inválido: {channel}. Canales globales permitidos: phone, email")
 
     placeholder = _placeholder(conn)
     now = _now_ts()
@@ -474,12 +480,15 @@ def get_shared_channels_for_value(
 ) -> list[dict[str, Any]]:
     """Lista todos los canales compartidos para un valor (para resolución ambigua)."""
     placeholder = _placeholder(conn)
+    # SQLite guarda is_shared como 0/1; PostgreSQL lo declara BOOLEAN. Se usa un
+    # literal explícito por backend para no depender de adaptaciones globales.
+    shared_true = "1" if _is_sqlite(conn) else "TRUE"
     cur = conn.execute(
         f"SELECT id, customer_id, channel, normalized_value, status, is_shared, "
         f"verification_method, verified_at, revoked_at, revocation_reason, created_at "
         f"FROM customer_channels "
         f"WHERE channel = {placeholder} AND normalized_value = {placeholder} "
-        f"AND is_shared = 1 AND status = 'active' ORDER BY created_at",
+        f"AND is_shared = {shared_true} AND status = 'active' ORDER BY created_at",
         (channel, normalized_value),
     )
     rows = cur.fetchall()

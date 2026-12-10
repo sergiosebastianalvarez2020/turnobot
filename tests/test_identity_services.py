@@ -196,6 +196,45 @@ class TestChannels:
         ok = revoke_channel(db, channel_id, reason="test")
         assert ok
 
+    def test_add_channel_rejects_whatsapp_bsuid(self, db):
+        """B2B-01: el BSUID de WhatsApp no es un canal global de identidad."""
+        customer_id = _new_customer(db)
+        from services.identity.channels import ChannelError, add_channel
+
+        with pytest.raises(ChannelError):
+            add_channel(db, customer_id, "whatsapp_bsuid", "bsuid-123")
+
+        count = db.execute("SELECT COUNT(*) FROM customer_channels").fetchone()[0]
+        assert count == 0
+
+    def test_get_shared_channels_for_value(self, db):
+        """B2B-02: solo canales compartidos activos, sin personales ni revocados."""
+        customer_a = _new_customer(db)
+        customer_b = _new_customer(db)
+        personal = _new_customer(db)
+        revoked_customer = _new_customer(db)
+        from services.identity.channels import (
+            add_channel,
+            get_shared_channels_for_value,
+            normalize_phone_e164,
+            revoke_channel,
+        )
+
+        phone = normalize_phone_e164("+5491123456789")
+        add_channel(db, customer_a, "phone", phone, is_shared=True)
+        add_channel(db, customer_b, "phone", phone, is_shared=True)
+        add_channel(db, personal, "phone", phone)
+        revoked_id = add_channel(db, revoked_customer, "phone", phone, is_shared=True)
+        revoke_channel(db, revoked_id, reason="test")
+
+        shared = get_shared_channels_for_value(db, "phone", phone)
+        assert len(shared) == 2
+        assert {row["customer_id"] for row in shared} == {customer_a, customer_b}
+        assert all(int(row["is_shared"]) == 1 for row in shared)
+        assert all(row["status"] == "active" for row in shared)
+
+        assert get_shared_channels_for_value(db, "phone", "+5491100000000") == []
+
 
 class TestBusinessCustomers:
     def test_create_provisional_link(self, db):
