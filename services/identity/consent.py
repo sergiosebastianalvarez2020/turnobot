@@ -114,12 +114,6 @@ def grant_consent(
         # Revocar el anterior antes de crear uno nuevo
         revoke_consent(conn, existing["id"], reason="superseded")
 
-    cursor = conn.execute(
-        f"INSERT INTO customer_consents "
-        f"(customer_id, business_id, purpose, policy_version, granted_at, source) "
-        f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
-        (int(customer_id), business_id, purpose, policy_version, now, source),
-    )
     if _is_postgres(conn):
         row = conn.execute(
             f"INSERT INTO customer_consents "
@@ -132,6 +126,12 @@ def grant_consent(
             raise ConsentError("No se pudo crear el consentimiento")
         return int(row[0])
 
+    cursor = conn.execute(
+        f"INSERT INTO customer_consents "
+        f"(customer_id, business_id, purpose, policy_version, granted_at, source) "
+        f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder})",
+        (int(customer_id), business_id, purpose, policy_version, now, source),
+    )
     if cursor.lastrowid is None:
         raise ConsentError("No se pudo crear el consentimiento")
     return int(cursor.lastrowid)

@@ -111,14 +111,6 @@ def create_provisional_link(
             f"Vínculo provisional ya existe para {provisional_phone_e164} en comercio {business_id}"
         )
 
-    cursor = conn.execute(
-        f"INSERT INTO business_customers "
-        f"(business_id, provisional_phone_e164, display_name, link_status, "
-        f"first_seen_at, last_seen_at) "
-        f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'provisional', "
-        f"{placeholder}, {placeholder})",
-        (int(business_id), provisional_phone_e164, display_name, now, now),
-    )
     if _is_postgres(conn):
         row = conn.execute(
             f"INSERT INTO business_customers "
@@ -133,6 +125,14 @@ def create_provisional_link(
             raise BusinessCustomerError("No se pudo crear el vínculo provisional")
         return int(row[0])
 
+    cursor = conn.execute(
+        f"INSERT INTO business_customers "
+        f"(business_id, provisional_phone_e164, display_name, link_status, "
+        f"first_seen_at, last_seen_at) "
+        f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'provisional', "
+        f"{placeholder}, {placeholder})",
+        (int(business_id), provisional_phone_e164, display_name, now, now),
+    )
     if cursor.lastrowid is None:
         raise BusinessCustomerError("No se pudo crear el vínculo provisional")
     return int(cursor.lastrowid)
@@ -249,14 +249,6 @@ def verify_link(
                 f"Vínculo verificado ya existe para cliente {customer_id} en comercio {business_id}"
             )
 
-        cursor = conn.execute(
-            f"INSERT INTO business_customers "
-            f"(business_id, customer_id, display_name, link_status, verified_at, "
-            f"first_seen_at, last_seen_at) "
-            f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
-            f"{placeholder}, {placeholder}, {placeholder})",
-            (int(business_id), int(customer_id), dn, vt, now, now),
-        )
         if _is_postgres(conn):
             row = conn.execute(
                 f"INSERT INTO business_customers "
@@ -271,6 +263,14 @@ def verify_link(
                 raise BusinessCustomerError("No se pudo crear el vínculo verificado")
             return int(row[0])
 
+        cursor = conn.execute(
+            f"INSERT INTO business_customers "
+            f"(business_id, customer_id, display_name, link_status, verified_at, "
+            f"first_seen_at, last_seen_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
+            f"{placeholder}, {placeholder}, {placeholder})",
+            (int(business_id), int(customer_id), dn, vt, now, now),
+        )
         if cursor.lastrowid is None:
             raise BusinessCustomerError("No se pudo crear el vínculo verificado")
         return int(cursor.lastrowid)
