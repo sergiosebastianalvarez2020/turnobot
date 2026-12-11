@@ -132,7 +132,7 @@ def get_business_customer(conn: Any, business_id: int, customer_id: int) -> Any 
     """Acceso multi-tenant explícito: siempre exige ``business_id`` (A-10)."""
     placeholder = _placeholder(conn)
     return conn.execute(
-        "SELECT id, business_id, customer_id, link_status "
+        "SELECT id, business_id, customer_id, link_status, security_level_override "
         "FROM business_customers "
         f"WHERE business_id = {placeholder} AND customer_id = {placeholder}",
         (int(business_id), int(customer_id)),

@@ -316,11 +316,12 @@ def update_business_customer_display_name(
 ) -> bool:
     """Actualiza el nombre operativo del cliente en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
         f"UPDATE business_customers SET display_name = {placeholder}, "
-        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"last_seen_at = {placeholder} WHERE business_id = {placeholder} "
         f"AND customer_id = {placeholder} AND link_status = 'verified'",
-        (display_name, int(business_id), int(customer_id)),
+        (display_name, now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -328,11 +329,12 @@ def update_business_customer_display_name(
 def update_last_seen(conn: Any, business_id: int, customer_id: int) -> bool:
     """Actualiza la última actividad del cliente en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
-        f"UPDATE business_customers SET last_seen_at = CURRENT_TIMESTAMP "
+        f"UPDATE business_customers SET last_seen_at = {placeholder} "
         f"WHERE business_id = {placeholder} AND customer_id = {placeholder} "
         f"AND link_status = 'verified'",
-        (int(business_id), int(customer_id)),
+        (now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -340,11 +342,12 @@ def update_last_seen(conn: Any, business_id: int, customer_id: int) -> bool:
 def increment_booking_count(conn: Any, business_id: int, customer_id: int) -> bool:
     """Incrementa el contador de reservas del cliente en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
         f"UPDATE business_customers SET bookings_count = bookings_count + 1, "
-        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"last_seen_at = {placeholder} WHERE business_id = {placeholder} "
         f"AND customer_id = {placeholder} AND link_status = 'verified'",
-        (int(business_id), int(customer_id)),
+        (now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -352,11 +355,12 @@ def increment_booking_count(conn: Any, business_id: int, customer_id: int) -> bo
 def increment_no_show_count(conn: Any, business_id: int, customer_id: int) -> bool:
     """Incrementa el contador de no-shows del cliente en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
         f"UPDATE business_customers SET no_shows_count = no_shows_count + 1, "
-        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"last_seen_at = {placeholder} WHERE business_id = {placeholder} "
         f"AND customer_id = {placeholder} AND link_status = 'verified'",
-        (int(business_id), int(customer_id)),
+        (now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -364,11 +368,12 @@ def increment_no_show_count(conn: Any, business_id: int, customer_id: int) -> bo
 def block_link(conn: Any, business_id: int, customer_id: int, *, reason: str = "") -> bool:
     """Bloquea un vínculo verificado en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
         f"UPDATE business_customers SET link_status = 'blocked', "
-        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"last_seen_at = {placeholder} WHERE business_id = {placeholder} "
         f"AND customer_id = {placeholder} AND link_status = 'verified'",
-        (int(business_id), int(customer_id)),
+        (now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -376,11 +381,12 @@ def block_link(conn: Any, business_id: int, customer_id: int, *, reason: str = "
 def unblock_link(conn: Any, business_id: int, customer_id: int) -> bool:
     """Desbloquea un vínculo en el comercio."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
         f"UPDATE business_customers SET link_status = 'verified', "
-        f"last_seen_at = CURRENT_TIMESTAMP WHERE business_id = {placeholder} "
+        f"last_seen_at = {placeholder} WHERE business_id = {placeholder} "
         f"AND customer_id = {placeholder} AND link_status = 'blocked'",
-        (int(business_id), int(customer_id)),
+        (now, int(business_id), int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
