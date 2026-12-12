@@ -61,11 +61,19 @@ MIGRATION_TABLE_ORDER = [
     "businesses",
     "roles",
     "users",
+    "customers",
+    "customer_channels",
     "business_settings",
     "weekly_schedules",
     "services",
     "resources",
     "appointments",
+    "business_customers",
+    "contact_verifications",
+    "customer_sessions",
+    "trusted_devices",
+    "customer_consents",
+    "identity_backfill_issues",
     "business_users",
     "sessions",
     "platform_users",
@@ -85,6 +93,13 @@ MIGRATION_TABLE_ORDER = [
     "conversation_analytics",
     "password_reset_tokens",
 ]
+
+# Columnas autorreferenciales que se insertan en una segunda fase para evitar
+# depender del orden de las filas dentro de la misma tabla.
+SELF_FK_COLUMNS: dict[str, tuple[str, ...]] = {
+    "customers": ("merged_into_id",),
+    "customer_sessions": ("rotated_from_id",),
+}
 
 
 @dataclasses.dataclass
@@ -280,6 +295,68 @@ def _build_insert_sql(table_name: str, columns: list[str]) -> str:
     return f'INSERT INTO "{table_name}" ({cols_str}) VALUES ({placeholders})'
 
 
+def _validate_self_fk_source(sqlite_conn: sqlite3.Connection) -> None:
+    """Rechaza datos de origen incompatibles con las restricciones del destino."""
+    if _sqlite_table_exists(sqlite_conn, "customers"):
+        row = sqlite_conn.execute(
+            "SELECT id FROM customers "
+            "WHERE (status = 'merged') <> (merged_into_id IS NOT NULL) "
+            "OR merged_into_id = id LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            raise MigrationError(
+                f"customers.id={row[0]} tiene status/merged_into_id incoherente o autorreferencia"
+            )
+
+    for table_name, columns in SELF_FK_COLUMNS.items():
+        if not _sqlite_table_exists(sqlite_conn, table_name):
+            continue
+        sqlite_cols = set(_get_user_columns_sqlite(sqlite_conn, table_name))
+        for column in columns:
+            if column not in sqlite_cols:
+                continue
+            row = sqlite_conn.execute(
+                f'SELECT id FROM "{table_name}" WHERE "{column}" = id LIMIT 1'
+            ).fetchone()
+            if row is not None:
+                raise MigrationError(f"{table_name}.id={row[0]} tiene autorreferencia en {column}")
+
+
+def _migrate_self_fks(
+    sqlite_conn: sqlite3.Connection, pg_conn: psycopg.Connection, table_names: list[str]
+) -> None:
+    """Completa columnas autorreferenciales después de insertar todas las filas."""
+    for table_name in table_names:
+        columns = SELF_FK_COLUMNS.get(table_name)
+        if not columns or not _sqlite_table_exists(sqlite_conn, table_name):
+            continue
+        sqlite_cols = set(_get_user_columns_sqlite(sqlite_conn, table_name))
+        pg_cols = set(_get_user_columns_pg(pg_conn, table_name))
+
+        for column in columns:
+            if column not in sqlite_cols or column not in pg_cols:
+                raise MigrationError(f"Columna autorreferencial ausente: {table_name}.{column}")
+
+            rows = sqlite_conn.execute(
+                f'SELECT id, "{column}" FROM "{table_name}" WHERE "{column}" IS NOT NULL'
+            ).fetchall()
+            if not rows:
+                continue
+
+            with pg_conn.cursor() as cur:
+                if table_name == "customers":
+                    cur.executemany(
+                        'UPDATE "customers" SET "merged_into_id" = %s, "status" = %s '
+                        'WHERE "id" = %s',
+                        [(row[1], "merged", row[0]) for row in rows],
+                    )
+                else:
+                    cur.executemany(
+                        f'UPDATE "{table_name}" SET "{column}" = %s WHERE "id" = %s',
+                        [(row[1], row[0]) for row in rows],
+                    )
+
+
 def _migrate_table(
     sqlite_conn: sqlite3.Connection,
     pg_conn: psycopg.Connection,
@@ -305,7 +382,15 @@ def _migrate_table(
     pg_types = _get_column_types_pg(pg_conn, table_name)
     generated_cols = _get_generated_columns_pg(pg_conn, table_name)
 
-    columns_to_migrate = [c for c in sqlite_cols if c in pg_cols and c not in generated_cols]
+    self_fk_columns = SELF_FK_COLUMNS.get(table_name, ())
+    columns_to_migrate = [
+        c
+        for c in sqlite_cols
+        if c in pg_cols and c not in generated_cols and c not in self_fk_columns
+    ]
+    select_columns = columns_to_migrate + [
+        c for c in self_fk_columns if c in sqlite_cols and c not in columns_to_migrate
+    ]
 
     if not columns_to_migrate:
         result.duration_seconds = round(time.monotonic() - start, 3)
@@ -317,7 +402,7 @@ def _migrate_table(
         offset = 0
         while True:
             rows = sqlite_conn.execute(
-                f'SELECT {", ".join(columns_to_migrate)} FROM "{table_name}" '
+                f'SELECT {", ".join(select_columns)} FROM "{table_name}" '
                 f"LIMIT {batch_size} OFFSET {offset}"
             ).fetchall()
 
@@ -328,7 +413,13 @@ def _migrate_table(
 
             values_list: list[list[Any]] = []
             for row in rows:
-                row_dict = dict(zip(columns_to_migrate, row))
+                row_dict = dict(zip(select_columns, row))
+                if (
+                    table_name == "customers"
+                    and row_dict.get("merged_into_id") is not None
+                    and row_dict.get("status") == "merged"
+                ):
+                    row_dict["status"] = "unverified"
                 values_list.append(
                     [_convert_value(row_dict[col], pg_types.get(col)) for col in columns_to_migrate]
                 )
@@ -454,6 +545,7 @@ def migrate_sqlite_to_postgres(
 
         try:
             tables = [t for t in tables if _sqlite_table_exists(sqlite_conn, t)]
+            _validate_self_fk_source(sqlite_conn)
             non_empty = _check_target_not_empty(pg_conn, tables)
             if non_empty:
                 raise MigrationTargetNotEmptyError(
@@ -540,6 +632,8 @@ def migrate_sqlite_to_postgres(
                                     f"Tabla no existe en SQLite: {table_name}"
                                 ) from e
                             raise
+
+                    _migrate_self_fks(sqlite_conn, pg_conn, tables)
 
                     seq_messages = _reset_sequences_pg(pg_conn, tables)
                     for msg in seq_messages:

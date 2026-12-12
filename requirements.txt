@@ -8,6 +8,7 @@ psycopg-pool==3.2.4
 dnspython==2.9.2
 cryptography==50.0.1
 qrcode[pil]==8.2
+phonenumbers==9.0.45
 
 Pillow==13.0.0
 boto3==1.44.10
