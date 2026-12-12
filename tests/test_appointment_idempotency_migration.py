@@ -140,7 +140,7 @@ class TestAppointmentIdempotencyKeyMigration(unittest.TestCase):
                 (f"Cliente {hora}", "123456789", "Corte", "2099-01-01", hora, "11:30", 30),
             )
 
-        # Misma clave en el mismo negocio: violaci��n.
+        # Misma clave en el mismo negocio: violación.
         connection.execute(
             "INSERT INTO appointments (customer_name, phone, service, appointment_date, "
             "appointment_time, appointment_end, duration, status, business_id, idempotency_key) "
