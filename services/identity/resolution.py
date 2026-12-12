@@ -37,6 +37,8 @@ from services.identity.registry import (
     get_verified_channels,
 )
 
+_EVIDENCE_DESTINATION_MISMATCH = "El destino de la evidencia no coincide con el canal"
+
 
 class ResolutionError(IdentityError):
     """Error base de resolución de identidades."""
@@ -60,6 +62,98 @@ class AmbiguousIdentityError(ResolutionError):
 
 class ProvisionalLinkExistsError(ResolutionError):
     """Ya existe un vínculo provisional para este contacto/comercio."""
+
+
+def _authenticated_booking_result(
+    conn: Any, business_id: int, authenticated_customer_id: int
+) -> dict[str, Any]:
+    """Resuelve la reserva para un cliente ya autenticado (con o sin vínculo previo)."""
+    customer = get_customer_by_id(conn, authenticated_customer_id)
+    if customer is None:
+        raise IdentityError("Cliente autenticado no encontrado")
+    if customer["status"] == "merged":
+        raise IdentityError("Cliente fusionado, usar raíz")
+
+    link = get_business_customer(conn, business_id, authenticated_customer_id)
+    if link is not None:
+        if link["link_status"] == "verified":
+            return {
+                "customer_id": authenticated_customer_id,
+                "link_id": link["id"],
+                "is_new": False,
+                "is_provisional": False,
+                "requires_verification": False,
+                "channel_status": "verified",
+                "authenticated": True,
+                "candidate_customer_id": None,
+            }
+        if link["link_status"] == "blocked":
+            raise IdentityNotLinkableError("Cliente bloqueado en este comercio")
+
+    # Cliente autenticado pero sin vínculo verificado en este comercio:
+    # verificar consentimiento antes de vincular.
+    require_consent(conn, authenticated_customer_id, "identity_link", business_id)
+    link_id = verify_link(conn, business_id, authenticated_customer_id)
+    return {
+        "customer_id": authenticated_customer_id,
+        "link_id": link_id,
+        "is_new": False,
+        "is_provisional": False,
+        "requires_verification": False,
+        "channel_status": "verified",
+        "authenticated": True,
+        "candidate_customer_id": None,
+    }
+
+
+def _anonymous_booking_result(conn: Any, business_id: int, phone_e164: str) -> dict[str, Any]:
+    """Resuelve la reserva sin autenticación: candidato, provisional o nuevo provisional.
+
+    Una coincidencia telefónica verificada nunca autentica ni vincula por sí
+    sola: se devuelve únicamente como candidata (`candidate_customer_id`).
+    """
+    existing_customer_id = find_customer_by_verified_channel(conn, "phone", phone_e164)
+
+    if existing_customer_id is not None:
+        customer_root = get_customer_root(conn, existing_customer_id)
+        link = get_business_customer(conn, business_id, customer_root)
+        return {
+            "customer_id": None,
+            "link_id": link["id"] if link else None,
+            "is_new": False,
+            "is_provisional": True,
+            "requires_verification": True,
+            "channel_status": "pending",
+            "authenticated": False,
+            "candidate_customer_id": customer_root,
+        }
+
+    provisional = get_provisional_link(conn, business_id, phone_e164)
+    if provisional is not None:
+        return {
+            "customer_id": None,
+            "link_id": provisional["id"],
+            "is_new": False,
+            "is_provisional": True,
+            "requires_verification": True,
+            "channel_status": "pending",
+            "authenticated": False,
+            "candidate_customer_id": None,
+        }
+
+    # No hay identidad ni provisional: crear solo vínculo provisional local.
+    # NO crear identidad global (A-17).
+    link_id = create_provisional_link(conn, business_id, phone_e164)
+    return {
+        "customer_id": None,
+        "link_id": link_id,
+        "is_new": True,
+        "is_provisional": True,
+        "requires_verification": True,
+        "channel_status": "unverified",
+        "authenticated": False,
+        "candidate_customer_id": None,
+    }
 
 
 def resolve_identity_for_booking(
@@ -106,103 +200,96 @@ def resolve_identity_for_booking(
     """
     from database.customer_identity import is_identity_enabled
 
-    # 1. Verificar que identidad esté habilitada para el comercio
     if not is_identity_enabled(conn, business_id):
         raise IdentityNotEnabledError(f"Identidad deshabilitada para comercio {business_id}")
 
-    # 2. Normalizar teléfono
     phone_e164 = normalize_phone_e164(phone, region)
 
-    # 3. Si hay cliente autenticado, verificar vínculo con este comercio
     if authenticated_customer_id is not None:
-        customer = get_customer_by_id(conn, authenticated_customer_id)
-        if customer is None:
-            raise IdentityError("Cliente autenticado no encontrado")
-        if customer["status"] == "merged":
-            raise IdentityError("Cliente fusionado, usar raíz")
+        return _authenticated_booking_result(conn, business_id, authenticated_customer_id)
+    return _anonymous_booking_result(conn, business_id, phone_e164)
 
-        # Verificar vínculo existente
-        link = get_business_customer(conn, business_id, authenticated_customer_id)
-        if link is not None:
-            if link["link_status"] == "verified":
-                return {
-                    "customer_id": authenticated_customer_id,
-                    "link_id": link["id"],
-                    "is_new": False,
-                    "is_provisional": False,
-                    "requires_verification": False,
-                    "channel_status": "verified",
-                    "authenticated": True,
-                    "candidate_customer_id": None,
-                }
-            elif link["link_status"] == "blocked":
-                raise IdentityNotLinkableError("Cliente bloqueado en este comercio")
 
-        # Cliente autenticado pero sin vínculo en este comercio
-        # Verificar consentimiento antes de vincular
-        require_consent(conn, authenticated_customer_id, "identity_link", business_id)
-        link_id = verify_link(conn, business_id, authenticated_customer_id)
-        return {
-            "customer_id": authenticated_customer_id,
-            "link_id": link_id,
-            "is_new": False,
-            "is_provisional": False,
-            "requires_verification": False,
-            "channel_status": "verified",
-            "authenticated": True,
-            "candidate_customer_id": None,
-        }
+def _assert_channel_verified(
+    conn: Any,
+    *,
+    business_id: int,
+    customer_id: int,
+    channel_row: dict[str, Any],
+    destination: str,
+    verification_evidence_id: str | None,
+    verification_evidence_destination: str | None,
+) -> bool:
+    """Devuelve True si el canal ya está verificado; si no, lo verifica con evidencia real."""
+    if channel_row["status"] == "active" and channel_row["verified_at"] is not None:
+        return True
+    if not verification_evidence_id or not verification_evidence_destination:
+        raise ChannelError("Se requiere evidencia real para verificar el canal")
+    if verification_evidence_destination != destination:
+        raise ChannelError(_EVIDENCE_DESTINATION_MISMATCH)
+    verify_channel_with_evidence(
+        conn,
+        int(channel_row["id"]),
+        evidence_conversation_id=str(verification_evidence_id),
+        evidence_customer_id=int(customer_id),
+        evidence_destination=destination,
+        evidence_business_id=int(business_id),
+        evidence_purpose="channel_link",
+        verified_at=None,
+    )
+    refreshed = get_channel_by_value(
+        conn, str(channel_row["channel"]), destination, active_only=False
+    )
+    return bool(refreshed and refreshed["verified_at"] is not None)
 
-    # 4. No hay autenticación: buscar coincidencia telefónica (solo candidato)
-    existing_customer_id = find_customer_by_verified_channel(conn, "phone", phone_e164)
 
-    if existing_customer_id is not None:
-        # Coincidencia telefónica pero NO autenticado -> candidato, no vínculo
-        customer_root = get_customer_root(conn, existing_customer_id)
-        customer = get_customer_by_id(conn, customer_root)
-        link = get_business_customer(conn, business_id, customer_root)
+def _link_verified_channel(
+    conn: Any,
+    *,
+    business_id: int,
+    customer_id: int,
+    channel_type: str,
+    value: str,
+    owner_conflict_message: str,
+    verification_evidence_id: str | None,
+    verification_evidence_destination: str | None,
+) -> dict[str, Any]:
+    """Crea (con evidencia) o reutiliza un canal del cliente y lo deja verificado."""
+    channel = get_channel_by_value(conn, channel_type, value, active_only=False)
 
-        return {
-            "customer_id": None,
-            "link_id": link["id"] if link else None,
-            "is_new": False,
-            "is_provisional": True,
-            "requires_verification": True,
-            "channel_status": "pending",
-            "authenticated": False,
-            "candidate_customer_id": customer_root,
-        }
+    if channel is None:
+        if not verification_evidence_id or not verification_evidence_destination:
+            raise ChannelError("No se puede agregar un canal sin evidencia de verificación real")
+        if verification_evidence_destination != value:
+            raise ChannelError(_EVIDENCE_DESTINATION_MISMATCH)
+        channel_id = add_channel(conn, customer_id, channel_type, value, is_shared=False)
+        created = get_channel_by_value(conn, channel_type, value, active_only=False)
+        if created is None:
+            raise ChannelError("No se pudo cargar el canal creado")
+        verified = _assert_channel_verified(
+            conn,
+            business_id=business_id,
+            customer_id=customer_id,
+            channel_row=created,
+            destination=value,
+            verification_evidence_id=verification_evidence_id,
+            verification_evidence_destination=verification_evidence_destination,
+        )
+        return {"channel": channel_type, "channel_id": channel_id, "verified": verified}
 
-    # 5. No hay coincidencia telefónica verificada
-    # Buscar provisional existente en este comercio (sin crear identidad global)
-    provisional = get_provisional_link(conn, business_id, phone_e164)
+    if int(channel["customer_id"]) != int(customer_id):
+        raise ChannelError(owner_conflict_message)
 
-    if provisional is not None:
-        return {
-            "customer_id": None,
-            "link_id": provisional["id"],
-            "is_new": False,
-            "is_provisional": True,
-            "requires_verification": True,
-            "channel_status": "pending",
-            "authenticated": False,
-            "candidate_customer_id": None,
-        }
-
-    # 6. No hay identidad ni provisional: crear solo vínculo provisional local
-    # NO crear identidad global (A-17)
-    link_id = create_provisional_link(conn, business_id, phone_e164)
-
-    return {
-        "customer_id": None,
-        "link_id": link_id,
-        "is_new": True,
-        "is_provisional": True,
-        "requires_verification": True,
-        "channel_status": "unverified",
-        "authenticated": False,
-        "candidate_customer_id": None,
-    }
+    verified = _assert_channel_verified(
+        conn,
+        business_id=business_id,
+        customer_id=customer_id,
+        channel_row=channel,
+        destination=value,
+        verification_evidence_id=verification_evidence_id,
+        verification_evidence_destination=verification_evidence_destination,
+    )
+    return {"channel": channel_type, "channel_id": int(channel["id"]), "verified": verified}
 
 
 def verify_and_link_customer(
@@ -270,82 +357,33 @@ def verify_and_link_customer(
     # 4. Validar evidencia y realizar modificaciones de canales
     verified_channels: list[dict[str, Any]] = []
 
-    def _verify_or_assert(channel_row: dict[str, Any], *, destination: str) -> bool:
-        is_verified = channel_row["status"] == "active" and channel_row["verified_at"] is not None
-        if is_verified:
-            return True
-        if not verification_evidence_id or not verification_evidence_destination:
-            raise ChannelError("Se requiere evidencia real para verificar el canal")
-        if verification_evidence_destination != destination:
-            raise ChannelError("El destino de la evidencia no coincide con el canal")
-        verify_channel_with_evidence(
-            conn,
-            int(channel_row["id"]),
-            evidence_conversation_id=str(verification_evidence_id),
-            evidence_customer_id=int(customer_id),
-            evidence_destination=destination,
-            evidence_business_id=int(business_id),
-            evidence_purpose="channel_link",
-            verified_at=None,
-        )
-        refreshed = get_channel_by_value(
-            conn, str(channel_row["channel"]), destination, active_only=False
-        )
-        return bool(refreshed and refreshed["verified_at"] is not None)
-
     if phone:
-        phone_e164 = normalize_phone_e164(phone)
-        channel = get_channel_by_value(conn, "phone", phone_e164, active_only=False)
-
-        if channel is None:
-            if not verification_evidence_id or not verification_evidence_destination:
-                raise ChannelError(
-                    "No se puede agregar un canal sin evidencia de verificación real"
-                )
-            if verification_evidence_destination != phone_e164:
-                raise ChannelError("El destino de la evidencia no coincide con el canal")
-            channel_id = add_channel(conn, customer_id, "phone", phone_e164, is_shared=False)
-            created = get_channel_by_value(conn, "phone", phone_e164, active_only=False)
-            if created is None:
-                raise ChannelError("No se pudo cargar el canal creado")
-            verified = _verify_or_assert(created, destination=phone_e164)
-            verified_channels.append(
-                {"channel": "phone", "channel_id": channel_id, "verified": verified}
+        verified_channels.append(
+            _link_verified_channel(
+                conn,
+                business_id=business_id,
+                customer_id=customer_id,
+                channel_type="phone",
+                value=normalize_phone_e164(phone),
+                owner_conflict_message=("El teléfono ya está asociado a otra identidad global"),
+                verification_evidence_id=verification_evidence_id,
+                verification_evidence_destination=verification_evidence_destination,
             )
-        elif int(channel["customer_id"]) != int(customer_id):
-            raise ChannelError("El teléfono ya está asociado a otra identidad global")
-        else:
-            verified = _verify_or_assert(channel, destination=phone_e164)
-            verified_channels.append(
-                {"channel": "phone", "channel_id": int(channel["id"]), "verified": verified}
-            )
+        )
 
     if email:
-        email_norm = email.strip().lower()
-        channel = get_channel_by_value(conn, "email", email_norm, active_only=False)
-
-        if channel is None:
-            if not verification_evidence_id or not verification_evidence_destination:
-                raise ChannelError(
-                    "No se puede agregar un canal sin evidencia de verificación real"
-                )
-            if verification_evidence_destination != email_norm:
-                raise ChannelError("El destino de la evidencia no coincide con el canal")
-            channel_id = add_channel(conn, customer_id, "email", email_norm, is_shared=False)
-            created = get_channel_by_value(conn, "email", email_norm, active_only=False)
-            if created is None:
-                raise ChannelError("No se pudo cargar el canal creado")
-            verified = _verify_or_assert(created, destination=email_norm)
-            verified_channels.append(
-                {"channel": "email", "channel_id": channel_id, "verified": verified}
+        verified_channels.append(
+            _link_verified_channel(
+                conn,
+                business_id=business_id,
+                customer_id=customer_id,
+                channel_type="email",
+                value=email.strip().lower(),
+                owner_conflict_message="El email ya está asociado a otra identidad global",
+                verification_evidence_id=verification_evidence_id,
+                verification_evidence_destination=verification_evidence_destination,
             )
-        elif int(channel["customer_id"]) != int(customer_id):
-            raise ChannelError("El email ya está asociado a otra identidad global")
-        else:
-            verified = _verify_or_assert(channel, destination=email_norm)
-            verified_channels.append(
-                {"channel": "email", "channel_id": int(channel["id"]), "verified": verified}
-            )
+        )
 
     # 5. Verificar/crear vínculo
     link_id = verify_link(conn, business_id, customer_id)
@@ -415,6 +453,33 @@ def get_customer_resolution_context(
     return context
 
 
+def _duplicate_candidate(
+    conn: Any, channel_type: str, value: str, *, require_personal: bool
+) -> dict[str, Any] | None:
+    """Arma el candidato duplicado para un canal, o None si no aplica.
+
+    `require_personal` preserva la asimetría histórica: el teléfono solo
+    cuenta si el canal no es compartido; el email cuenta en ambos casos.
+    """
+    channel = get_channel_by_value(conn, channel_type, value, active_only=False)
+    if channel is None:
+        return None
+    if require_personal and int(channel["is_shared"]) != 0:
+        return None
+    customer = get_customer_by_id(conn, channel["customer_id"])
+    if not customer:
+        return None
+    return {
+        "customer_id": customer["id"],
+        "public_id": customer["public_id"],
+        "display_name": customer["display_name"],
+        "status": customer["status"],
+        "match_channel": channel_type,
+        "match_value": value,
+        "channel_verified": channel["status"] == "active" and channel["verified_at"] is not None,
+    }
+
+
 def detect_duplicate_candidates(
     conn: Any, phone: str, email: str | None = None, region: str | None = None
 ) -> list[dict[str, Any]]:
@@ -423,48 +488,22 @@ def detect_duplicate_candidates(
     Busca identidades globales que tengan el mismo teléfono o email
     (verificados o no) para alertar sobre posibles duplicados.
     """
-    phone_e164 = normalize_phone_e164(phone, region)
+    candidates: list[dict[str, Any]] = []
 
-    candidates = []
+    phone_candidate = _duplicate_candidate(
+        conn, "phone", normalize_phone_e164(phone, region), require_personal=True
+    )
+    if phone_candidate is not None:
+        candidates.append(phone_candidate)
 
-    # Por teléfono (solo canales personales, no compartidos)
-    channel = get_channel_by_value(conn, "phone", phone_e164, active_only=False)
-    if channel is not None and int(channel["is_shared"]) == 0:
-        customer = get_customer_by_id(conn, channel["customer_id"])
-        if customer:
-            candidates.append(
-                {
-                    "customer_id": customer["id"],
-                    "public_id": customer["public_id"],
-                    "display_name": customer["display_name"],
-                    "status": customer["status"],
-                    "match_channel": "phone",
-                    "match_value": phone_e164,
-                    "channel_verified": channel["status"] == "active"
-                    and channel["verified_at"] is not None,
-                }
-            )
-
-    # Por email
     if email:
-        email_norm = email.strip().lower()
-        channel = get_channel_by_value(conn, "email", email_norm, active_only=False)
-        if channel is not None:
-            customer = get_customer_by_id(conn, channel["customer_id"])
-            if customer:
-                # Evitar duplicado si ya está en la lista
-                if not any(c["customer_id"] == customer["id"] for c in candidates):
-                    candidates.append(
-                        {
-                            "customer_id": customer["id"],
-                            "public_id": customer["public_id"],
-                            "display_name": customer["display_name"],
-                            "status": customer["status"],
-                            "match_channel": "email",
-                            "match_value": email_norm,
-                            "channel_verified": channel["status"] == "active"
-                            and channel["verified_at"] is not None,
-                        }
-                    )
+        email_candidate = _duplicate_candidate(
+            conn, "email", email.strip().lower(), require_personal=False
+        )
+        # Evitar duplicado si ya está en la lista
+        if email_candidate is not None and not any(
+            c["customer_id"] == email_candidate["customer_id"] for c in candidates
+        ):
+            candidates.append(email_candidate)
 
     return candidates

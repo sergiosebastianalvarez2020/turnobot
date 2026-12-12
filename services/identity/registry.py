@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from database.customer_identity import (
@@ -61,7 +61,7 @@ def _placeholder(conn: Any) -> str:
 
 
 def _now_ts() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def generate_public_id() -> str:
@@ -139,10 +139,11 @@ def get_customer_by_public_id(conn: Any, public_id: str) -> dict[str, Any] | Non
 def update_customer_display_name(conn: Any, customer_id: int, display_name: str) -> bool:
     """Actualiza el display_name de una identidad global."""
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
-        f"UPDATE customers SET display_name = {placeholder}, updated_at = CURRENT_TIMESTAMP "
+        f"UPDATE customers SET display_name = {placeholder}, updated_at = {placeholder} "
         f"WHERE id = {placeholder} AND status <> 'merged'",
-        (display_name, int(customer_id)),
+        (display_name, now, int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 
@@ -157,10 +158,11 @@ def set_customer_status(conn: Any, customer_id: int, status: str) -> bool:
         raise IdentityError(f"Estado inválido: {status}")
 
     placeholder = _placeholder(conn)
+    now = _now_ts()
     cursor = conn.execute(
-        f"UPDATE customers SET status = {placeholder}, updated_at = CURRENT_TIMESTAMP "
+        f"UPDATE customers SET status = {placeholder}, updated_at = {placeholder} "
         f"WHERE id = {placeholder}",
-        (status, int(customer_id)),
+        (status, now, int(customer_id)),
     )
     return getattr(cursor, "rowcount", 0) == 1
 

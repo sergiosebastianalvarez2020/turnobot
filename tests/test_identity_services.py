@@ -50,7 +50,7 @@ def _new_customer(conn: sqlite3.Connection, display_name: str = "") -> int:
     return create_customer(conn, display_name=display_name)
 
 
-@pytest.fixture()
+@pytest.fixture
 def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
     _apply(conn, 1, 34)  # Aplicar todas las migraciones hasta 034
@@ -908,3 +908,126 @@ class TestRegressions:
             ).fetchone()[0]
             == 0
         )
+
+
+class TestResolutionRefactorA1138:
+    """Cobertura de ramas de resolution.py tras la refactorización A-11.38."""
+
+    def test_authenticated_customer_not_found(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        from services.identity.registry import IdentityError
+        from services.identity.resolution import resolve_identity_for_booking
+
+        with pytest.raises(IdentityError, match="no encontrado"):
+            resolve_identity_for_booking(
+                db, business_id, _PHONE_A, region="AR", authenticated_customer_id=999999
+            )
+
+    def test_authenticated_merged_customer_rejected(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        from database.customer_identity import merge_customer
+        from services.identity.registry import IdentityError
+        from services.identity.resolution import resolve_identity_for_booking
+
+        root_id = _new_customer(db)
+        merged_id = _new_customer(db)
+        merge_customer(db, merged_id, root_id)
+
+        with pytest.raises(IdentityError, match="fusionado"):
+            resolve_identity_for_booking(
+                db, business_id, _PHONE_A, region="AR", authenticated_customer_id=merged_id
+            )
+
+    def test_anonymous_existing_provisional_is_reused(self, db):
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        from services.identity.resolution import resolve_identity_for_booking
+
+        first = resolve_identity_for_booking(db, business_id, _PHONE_A, region="AR")
+        second = resolve_identity_for_booking(db, business_id, _PHONE_A, region="AR")
+
+        assert first["is_new"] is True
+        assert second["is_new"] is False
+        assert second["link_id"] == first["link_id"]
+        assert second["customer_id"] is None
+        assert second["channel_status"] == "pending"
+
+    def test_anonymous_candidate_does_not_leak_link_across_businesses(self, db):
+        business_1 = _new_business(db, "B1", "b1")
+        business_2 = _new_business(db, "B2", "b2")
+        _enable_identity(db, business_1)
+        _enable_identity(db, business_2)
+        customer_id = _new_customer(db)
+        from services.identity.business_customers import verify_link
+        from services.identity.channels import add_channel, verify_channel
+        from services.identity.resolution import resolve_identity_for_booking
+
+        ch_id = add_channel(db, customer_id, "phone", _PHONE_A)
+        verify_channel(db, ch_id, verification_method="whatsapp")
+        verify_link(db, business_1, customer_id)
+
+        result = resolve_identity_for_booking(db, business_2, _PHONE_A, region="AR")
+
+        assert result["customer_id"] is None
+        assert result["authenticated"] is False
+        assert result["candidate_customer_id"] == customer_id
+        assert result["link_id"] is None  # sin vínculo en business_2: no filtra el de business_1
+
+    def test_verify_and_link_accepts_consent_source_kwarg(self, db):
+        """A-11.40: `consent_source` se conserva por contrato público (compatible)."""
+        business_id = _new_business(db)
+        _enable_identity(db, business_id)
+        customer_id = _new_customer(db)
+        from services.identity.channels import add_channel, verify_channel
+        from services.identity.consent import grant_consent
+        from services.identity.resolution import verify_and_link_customer
+
+        ch_id = add_channel(db, customer_id, "phone", _PHONE_A)
+        verify_channel(db, ch_id, verification_method="whatsapp")
+        grant_consent(db, customer_id, "identity_link", "v1", business_id=business_id)
+
+        result = verify_and_link_customer(
+            db, business_id, customer_id, phone=_PHONE_A, consent_source="api"
+        )
+
+        assert result["customer_id"] == customer_id
+        assert result["link_id"] is not None
+
+    def test_detect_duplicate_candidates_dedupes_same_customer(self, db):
+        customer_id = _new_customer(db)
+        from services.identity.channels import add_channel
+        from services.identity.resolution import detect_duplicate_candidates
+
+        add_channel(db, customer_id, "phone", _PHONE_A)
+        add_channel(db, customer_id, "email", "dup@example.com")
+
+        candidates = detect_duplicate_candidates(db, _PHONE_A, email="Dup@Example.com", region="AR")
+
+        assert len(candidates) == 1
+        assert candidates[0]["customer_id"] == customer_id
+        assert candidates[0]["match_channel"] == "phone"
+
+
+class TestTimestampConsistencyA1138:
+    """_now_ts() debe emitir UTC aware en los cuatro servicios (A-11.38, Fase D)."""
+
+    def test_all_now_ts_are_aware_utc_isoformat(self):
+        from datetime import datetime
+
+        from services.identity import business_customers, channels, consent, registry
+
+        for module in (business_customers, channels, consent, registry):
+            parsed = datetime.fromisoformat(module._now_ts())
+            assert parsed.tzinfo is not None
+            assert parsed.utcoffset().total_seconds() == 0
+
+    def test_registry_updates_persist_aware_timestamp(self, db):
+        customer_id = _new_customer(db)
+        from services.identity.registry import get_customer_by_id, update_customer_display_name
+
+        assert update_customer_display_name(db, customer_id, "Ana")
+
+        customer = get_customer_by_id(db, customer_id)
+        assert customer["updated_at"].endswith("+00:00")

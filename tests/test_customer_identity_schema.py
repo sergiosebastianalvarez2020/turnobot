@@ -69,7 +69,7 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-@pytest.fixture()
+@pytest.fixture
 def db() -> Generator[sqlite3.Connection, None, None]:
     conn = _connect()
     _apply(conn)

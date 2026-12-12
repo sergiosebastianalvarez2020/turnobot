@@ -76,7 +76,7 @@ def _verify_channel(conn: sqlite3.Connection, channel_id: int) -> None:
     verify_channel(conn, channel_id, verification_method="whatsapp")
 
 
-@pytest.fixture()
+@pytest.fixture
 def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
     _apply(conn, 1, 34)

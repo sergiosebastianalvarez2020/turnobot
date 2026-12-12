@@ -8,7 +8,7 @@ al modelo específico de la integración de WhatsApp (no implementado todavía).
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import phonenumbers
@@ -67,7 +67,7 @@ def _is_postgres(conn: Any) -> bool:
 
 
 def _now_ts() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def normalize_phone_e164(phone: str, region: str | None = None) -> str:

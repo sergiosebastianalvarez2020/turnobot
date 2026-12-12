@@ -6,7 +6,7 @@ Gestiona vínculos provisionales, verificados y bloqueados por comercio.
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from database.customer_identity import get_business_customer as db_get_business_customer
@@ -59,7 +59,7 @@ def _is_postgres(conn: Any) -> bool:
 
 
 def _now_ts() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def require_identity_enabled(conn: Any, business_id: int) -> None:
@@ -189,7 +189,6 @@ def verify_link(
         )
 
     placeholder = _placeholder(conn)
-    vt = verified_at or _now_ts()
 
     # Verificar que el cliente existe y no está fusionado
     from services.identity.registry import get_customer_by_id

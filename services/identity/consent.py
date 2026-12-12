@@ -6,7 +6,7 @@ Implementa registro, consulta y revocación de consentimientos por finalidad y c
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from services.identity.registry import IdentityError
@@ -50,7 +50,7 @@ def _is_postgres(conn: Any) -> bool:
 
 
 def _now_ts() -> str:
-    return datetime.utcnow().isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 VALID_PURPOSES = frozenset(
