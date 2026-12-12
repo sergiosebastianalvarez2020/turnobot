@@ -583,9 +583,11 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
         ch = get_channel_by_value(db, "phone", _PHONE_A, active_only=False)
-        assert ch is not None and ch["verified_at"] is None
+        assert ch is not None
+        assert ch["verified_at"] is None
 
     def test_r03_evidence_with_other_destination_is_rejected(self, db):
         business_id = _new_business(db)
@@ -618,7 +620,8 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
 
     def test_r04_expired_evidence_is_rejected(self, db):
         business_id = _new_business(db)
@@ -653,7 +656,8 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
 
     def test_r05_consumed_evidence_cannot_be_reused(self, db):
         business_id = _new_business(db)
@@ -689,7 +693,8 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "consumed" and row[1] == "2020-01-01 00:05:00"
+        assert row[0] == "consumed"
+        assert row[1] == "2020-01-01 00:05:00"
 
     def test_r06_without_consent_nothing_changes(self, db):
         business_id = _new_business(db)
@@ -721,9 +726,11 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
         ch = get_channel_by_value(db, "phone", _PHONE_A, active_only=False)
-        assert ch is not None and ch["verified_at"] is None
+        assert ch is not None
+        assert ch["verified_at"] is None
         assert (
             db.execute(
                 "SELECT COUNT(*) FROM business_customers WHERE business_id = ?", (business_id,)
@@ -762,7 +769,8 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
         assert get_customer_by_id(db, customer_id)["status"] == "unverified"
         assert (
             db.execute(
@@ -806,12 +814,15 @@ class TestRegressions:
         row = db.execute(
             "SELECT status, consumed_at FROM contact_verifications WHERE id = ?", (ev,)
         ).fetchone()
-        assert row[0] == "pending" and row[1] is None
+        assert row[0] == "pending"
+        assert row[1] is None
         link = db.execute(
             "SELECT id, link_status FROM business_customers WHERE business_id = ? AND customer_id = ?",
             (business_id, customer_id),
         ).fetchone()
-        assert link is not None and link[0] == existing_link and link[1] == "verified"
+        assert link is not None
+        assert link[0] == existing_link
+        assert link[1] == "verified"
 
     def test_r08_resolution_requires_authentication(self, db):
         business_id = _new_business(db)
@@ -880,7 +891,8 @@ class TestRegressions:
             "SELECT id FROM business_customers WHERE business_id = ? AND customer_id = ?",
             (business_1, customer_id),
         ).fetchone()
-        assert keep is not None and keep[0] == link_1
+        assert keep is not None
+        assert keep[0] == link_1
 
         grant_consent(db, customer_id, "identity_link", "v1", business_id=business_2)
         result = verify_and_link_customer(db, business_2, customer_id, phone=_PHONE_A)
@@ -889,7 +901,9 @@ class TestRegressions:
             "SELECT id, link_status FROM business_customers WHERE business_id = ? AND customer_id = ?",
             (business_2, customer_id),
         ).fetchone()
-        assert link_2 is not None and link_2[1] == "verified" and link_2[0] != link_1
+        assert link_2 is not None
+        assert link_2[1] == "verified"
+        assert link_2[0] != link_1
 
     def test_r10_disabled_business_rejects_everything(self, db):
         business_id = _new_business(db)

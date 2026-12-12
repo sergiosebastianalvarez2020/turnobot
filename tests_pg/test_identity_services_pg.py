@@ -393,9 +393,10 @@ class TestBusinessCustomersPG:
             business_id = seed_business(pg_test_database)
             seed_business_settings(pg_test_database, business_id)
             # Identidad desactivada por defecto
+            phone = _unique_phone()
 
             with pytest.raises(IdentityNotEnabledError):
-                create_provisional_link(conn, business_id, _unique_phone())
+                create_provisional_link(conn, business_id, phone)
 
     def test_verify_link_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -458,8 +459,10 @@ class TestResolutionPG:
 
             from services.identity.business_customers import IdentityNotEnabledError
 
+            phone = _unique_phone()
+
             with pytest.raises(IdentityNotEnabledError):
-                resolve_identity_for_booking(conn, business_id, _unique_phone(), region="AR")
+                resolve_identity_for_booking(conn, business_id, phone, region="AR")
 
     def test_no_global_identity_from_public_form_pg(self, pg_test_database):
         """A-17: No se crea identidad global desde formulario público."""
@@ -597,7 +600,8 @@ class TestRegressionsPG:
             assert get_channel_by_value(conn, "phone", phone, active_only=False) is None
             assert get_business_customer(conn, business_id, customer_id) is None
             cust = get_customer_by_id(conn, customer_id)
-            assert cust is not None and cust["status"] == "unverified"
+            assert cust is not None
+            assert cust["status"] == "unverified"
 
     def test_r02_evidence_of_another_customer_is_rejected_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -630,9 +634,12 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
             ch = get_channel_by_value(conn, "phone", phone, active_only=False)
-            assert ch is not None and ch["verified_at"] is None
+            assert ch is not None
+            assert ch["verified_at"] is None
 
     def test_r03_evidence_with_other_destination_is_rejected_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -665,7 +672,9 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
 
     def test_r04_expired_evidence_is_rejected_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -699,7 +708,9 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
 
     def test_r05_consumed_evidence_cannot_be_reused_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -735,7 +746,8 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "consumed"
+            assert row is not None
+            assert row[0] == "consumed"
             assert row[1].isoformat().startswith("2020-01-01T00:05:00")
 
     def test_r06_without_consent_nothing_changes_pg(self, pg_test_database):
@@ -767,9 +779,12 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
             ch = get_channel_by_value(conn, "phone", phone, active_only=False)
-            assert ch is not None and ch["verified_at"] is None
+            assert ch is not None
+            assert ch["verified_at"] is None
             assert get_business_customer(conn, business_id, customer_id) is None
 
     def test_r07_rollback_after_consuming_evidence_pg(self, pg_test_database):
@@ -808,10 +823,13 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
             assert get_business_customer(conn, business_id, customer_id) is None
             cust = get_customer_by_id(conn, customer_id)
-            assert cust is not None and cust["status"] == "unverified"
+            assert cust is not None
+            assert cust["status"] == "unverified"
 
     def test_r07b_rollback_when_link_conflicts_pg(self, pg_test_database):
         business_id = seed_business(pg_test_database)
@@ -853,13 +871,16 @@ class TestRegressionsPG:
             row = conn.execute(
                 "SELECT status, consumed_at FROM contact_verifications WHERE id = %s", (ev,)
             ).fetchone()
-            assert row is not None and row[0] == "pending" and row[1] is None
+            assert row is not None
+            assert row[0] == "pending"
+            assert row[1] is None
             link = conn.execute(
                 "SELECT id, link_status FROM business_customers "
                 "WHERE business_id = %s AND customer_id = %s",
                 (business_id, customer_id),
             ).fetchone()
-            assert link is not None and int(link[0]) == existing_link
+            assert link is not None
+            assert int(link[0]) == existing_link
             assert link[1] == "verified"
 
     def test_r08_resolution_requires_authentication_pg(self, pg_test_database):
@@ -905,7 +926,8 @@ class TestRegressionsPG:
                 "SELECT id FROM business_customers WHERE business_id = %s AND customer_id = %s",
                 (business_1, customer_id),
             ).fetchone()
-            assert keep is not None and int(keep[0]) == link_1
+            assert keep is not None
+            assert int(keep[0]) == link_1
 
             grant_consent(conn, customer_id, "identity_link", "v1", business_id=business_2)
             result = verify_and_link_customer(conn, business_2, customer_id, phone=phone)
@@ -915,7 +937,8 @@ class TestRegressionsPG:
                 "WHERE business_id = %s AND customer_id = %s",
                 (business_2, customer_id),
             ).fetchone()
-            assert link_2 is not None and link_2[1] == "verified"
+            assert link_2 is not None
+            assert link_2[1] == "verified"
             assert int(link_2[0]) != link_1
 
     def test_r10_disabled_business_rejects_everything_pg(self, pg_test_database):

@@ -322,6 +322,44 @@ def _validate_self_fk_source(sqlite_conn: sqlite3.Connection) -> None:
                 raise MigrationError(f"{table_name}.id={row[0]} tiene autorreferencia en {column}")
 
 
+def _self_fk_update(
+    table_name: str, column: str, rows: list[Any]
+) -> tuple[str, list[tuple[Any, ...]]]:
+    """SQL y parámetros para completar una columna autorreferencial ya leída."""
+    if table_name == "customers":
+        return (
+            'UPDATE "customers" SET "merged_into_id" = %s, "status" = %s WHERE "id" = %s',
+            [(row[1], "merged", row[0]) for row in rows],
+        )
+    return (
+        f'UPDATE "{table_name}" SET "{column}" = %s WHERE "id" = %s',
+        [(row[1], row[0]) for row in rows],
+    )
+
+
+def _migrate_self_fk_column(
+    sqlite_conn: sqlite3.Connection,
+    pg_conn: psycopg.Connection,
+    table_name: str,
+    column: str,
+    sqlite_cols: set[str],
+    pg_cols: set[str],
+) -> None:
+    """Completa una columna autorreferencial de una tabla (SQLite hacia PostgreSQL)."""
+    if column not in sqlite_cols or column not in pg_cols:
+        raise MigrationError(f"Columna autorreferencial ausente: {table_name}.{column}")
+
+    rows = sqlite_conn.execute(
+        f'SELECT id, "{column}" FROM "{table_name}" WHERE "{column}" IS NOT NULL'
+    ).fetchall()
+    if not rows:
+        return
+
+    update_sql, update_params = _self_fk_update(table_name, column, rows)
+    with pg_conn.cursor() as cur:
+        cur.executemany(update_sql, update_params)
+
+
 def _migrate_self_fks(
     sqlite_conn: sqlite3.Connection, pg_conn: psycopg.Connection, table_names: list[str]
 ) -> None:
@@ -334,27 +372,7 @@ def _migrate_self_fks(
         pg_cols = set(_get_user_columns_pg(pg_conn, table_name))
 
         for column in columns:
-            if column not in sqlite_cols or column not in pg_cols:
-                raise MigrationError(f"Columna autorreferencial ausente: {table_name}.{column}")
-
-            rows = sqlite_conn.execute(
-                f'SELECT id, "{column}" FROM "{table_name}" WHERE "{column}" IS NOT NULL'
-            ).fetchall()
-            if not rows:
-                continue
-
-            with pg_conn.cursor() as cur:
-                if table_name == "customers":
-                    cur.executemany(
-                        'UPDATE "customers" SET "merged_into_id" = %s, "status" = %s '
-                        'WHERE "id" = %s',
-                        [(row[1], "merged", row[0]) for row in rows],
-                    )
-                else:
-                    cur.executemany(
-                        f'UPDATE "{table_name}" SET "{column}" = %s WHERE "id" = %s',
-                        [(row[1], row[0]) for row in rows],
-                    )
+            _migrate_self_fk_column(sqlite_conn, pg_conn, table_name, column, sqlite_cols, pg_cols)
 
 
 def _migrate_table(

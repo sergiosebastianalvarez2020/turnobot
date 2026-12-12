@@ -156,6 +156,117 @@ def get_provisional_link(
     return _row_to_dict(row, cur) if row else None
 
 
+def _require_linkable_customer(conn: Any, customer_id: int) -> None:
+    """Exige que el cliente exista y no esté fusionado."""
+    from services.identity.registry import get_customer_by_id
+
+    customer = get_customer_by_id(conn, customer_id)
+    if customer is None:
+        raise IdentityError("Cliente no encontrado")
+    if customer["status"] == "merged":
+        raise IdentityError("Cliente fusionado, usar raíz")
+
+
+def _verified_phone_channel(conn: Any, customer_id: int) -> dict[str, Any]:
+    """Devuelve el primer canal telefónico verificado del cliente."""
+    from services.identity.registry import get_verified_channels
+
+    verified_channels = get_verified_channels(conn, customer_id)
+    phone_channels = [c for c in verified_channels if c["channel"] == "phone"]
+    if not phone_channels:
+        raise BusinessCustomerError("Cliente sin teléfono verificado")
+    return phone_channels[0]
+
+
+def _find_provisional_link_id(
+    conn: Any, business_id: int, phone_e164: str, placeholder: str
+) -> int | None:
+    """ID del vínculo provisional pendiente para el teléfono, si existe."""
+    row = conn.execute(
+        f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
+        f"AND provisional_phone_e164 = {placeholder} AND customer_id IS NULL "
+        f"AND link_status = 'provisional'",
+        (int(business_id), phone_e164),
+    ).fetchone()
+    return int(row[0]) if row is not None else None
+
+
+def _activate_provisional_link(
+    conn: Any,
+    *,
+    placeholder: str,
+    link_id: int,
+    customer_id: int,
+    verified_ts: str,
+    display_name: str,
+    now: str,
+) -> int:
+    """Convierte el vínculo provisional en verificado."""
+    cursor = conn.execute(
+        f"UPDATE business_customers SET customer_id = {placeholder}, "
+        f"provisional_phone_e164 = NULL, link_status = 'verified', "
+        f"verified_at = {placeholder}, display_name = COALESCE({placeholder}, display_name), "
+        f"last_seen_at = {placeholder} WHERE id = {placeholder}",
+        (int(customer_id), verified_ts, display_name, now, link_id),
+    )
+    if getattr(cursor, "rowcount", 0) == 0:
+        raise LinkStateError("No se pudo actualizar el vínculo provisional")
+    return link_id
+
+
+def _require_no_existing_verified_link(
+    conn: Any, *, placeholder: str, business_id: int, customer_id: int
+) -> None:
+    """Exige que no exista ya un vínculo verificado/bloqueado para el cliente."""
+    existing = conn.execute(
+        f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
+        f"AND customer_id = {placeholder} AND link_status IN ('verified', 'blocked')",
+        (int(business_id), int(customer_id)),
+    ).fetchone()
+    if existing is not None:
+        raise LinkAlreadyExistsError(
+            f"Vínculo verificado ya existe para cliente {customer_id} en comercio {business_id}"
+        )
+
+
+def _insert_verified_link(
+    conn: Any,
+    *,
+    placeholder: str,
+    business_id: int,
+    customer_id: int,
+    display_name: str,
+    verified_ts: str,
+    now: str,
+) -> int:
+    """Crea un nuevo vínculo verificado sin provisional previo."""
+    if _is_postgres(conn):
+        row = conn.execute(
+            f"INSERT INTO business_customers "
+            f"(business_id, customer_id, display_name, link_status, verified_at, "
+            f"first_seen_at, last_seen_at) "
+            f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
+            f"{placeholder}, {placeholder}, {placeholder}) "
+            f"RETURNING id",
+            (int(business_id), int(customer_id), display_name, verified_ts, now, now),
+        ).fetchone()
+        if row is None:
+            raise BusinessCustomerError("No se pudo crear el vínculo verificado")
+        return int(row[0])
+
+    cursor = conn.execute(
+        f"INSERT INTO business_customers "
+        f"(business_id, customer_id, display_name, link_status, verified_at, "
+        f"first_seen_at, last_seen_at) "
+        f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
+        f"{placeholder}, {placeholder}, {placeholder})",
+        (int(business_id), int(customer_id), display_name, verified_ts, now, now),
+    )
+    if cursor.lastrowid is None:
+        raise BusinessCustomerError("No se pudo crear el vínculo verificado")
+    return int(cursor.lastrowid)
+
+
 def verify_link(
     conn: Any,
     business_id: int,
@@ -191,88 +302,43 @@ def verify_link(
     placeholder = _placeholder(conn)
 
     # Verificar que el cliente existe y no está fusionado
-    from services.identity.registry import get_customer_by_id
+    _require_linkable_customer(conn, customer_id)
 
-    customer = get_customer_by_id(conn, customer_id)
-    if customer is None:
-        raise IdentityError("Cliente no encontrado")
-    if customer["status"] == "merged":
-        raise IdentityError("Cliente fusionado, usar raíz")
+    # Obtener el teléfono del canal verificado del cliente
+    phone_channel = _verified_phone_channel(conn, customer_id)
+    phone_e164 = phone_channel["normalized_value"]
 
     # Buscar provisional existente para este teléfono en este comercio
-    # Primero obtenemos el teléfono del canal verificado del cliente
-    from services.identity.registry import get_verified_channels
-
-    verified_channels = get_verified_channels(conn, customer_id)
-    phone_channels = [c for c in verified_channels if c["channel"] == "phone"]
-    if not phone_channels:
-        raise BusinessCustomerError("Cliente sin teléfono verificado")
-
-    phone_e164 = phone_channels[0]["normalized_value"]
-
-    # Buscar provisional
-    row = conn.execute(
-        f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
-        f"AND provisional_phone_e164 = {placeholder} AND customer_id IS NULL "
-        f"AND link_status = 'provisional'",
-        (int(business_id), phone_e164),
-    ).fetchone()
+    provisional_id = _find_provisional_link_id(conn, business_id, phone_e164, placeholder)
 
     now = _now_ts()
     vt = verified_at or now
-    dn = display_name or phone_channels[0].get("display_name", "")
+    dn = display_name or phone_channel.get("display_name", "")
 
-    if row is not None:
-        # Actualizar provisional existente
-        link_id = int(row[0])
-        cursor = conn.execute(
-            f"UPDATE business_customers SET customer_id = {placeholder}, "
-            f"provisional_phone_e164 = NULL, link_status = 'verified', "
-            f"verified_at = {placeholder}, display_name = COALESCE({placeholder}, display_name), "
-            f"last_seen_at = {placeholder} WHERE id = {placeholder}",
-            (int(customer_id), vt, dn, now, link_id),
+    if provisional_id is not None:
+        return _activate_provisional_link(
+            conn,
+            placeholder=placeholder,
+            link_id=provisional_id,
+            customer_id=customer_id,
+            verified_ts=vt,
+            display_name=dn,
+            now=now,
         )
-        if getattr(cursor, "rowcount", 0) == 0:
-            raise LinkStateError("No se pudo actualizar el vínculo provisional")
-        return link_id
-    else:
-        # Crear nuevo vínculo verificado (sin provisional previo)
-        # Verificar que no exista ya un vínculo verificado para este cliente/comercio
-        existing = conn.execute(
-            f"SELECT id FROM business_customers WHERE business_id = {placeholder} "
-            f"AND customer_id = {placeholder} AND link_status IN ('verified', 'blocked')",
-            (int(business_id), int(customer_id)),
-        ).fetchone()
-        if existing is not None:
-            raise LinkAlreadyExistsError(
-                f"Vínculo verificado ya existe para cliente {customer_id} en comercio {business_id}"
-            )
 
-        if _is_postgres(conn):
-            row = conn.execute(
-                f"INSERT INTO business_customers "
-                f"(business_id, customer_id, display_name, link_status, verified_at, "
-                f"first_seen_at, last_seen_at) "
-                f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
-                f"{placeholder}, {placeholder}, {placeholder}) "
-                f"RETURNING id",
-                (int(business_id), int(customer_id), dn, vt, now, now),
-            ).fetchone()
-            if row is None:
-                raise BusinessCustomerError("No se pudo crear el vínculo verificado")
-            return int(row[0])
-
-        cursor = conn.execute(
-            f"INSERT INTO business_customers "
-            f"(business_id, customer_id, display_name, link_status, verified_at, "
-            f"first_seen_at, last_seen_at) "
-            f"VALUES ({placeholder}, {placeholder}, {placeholder}, 'verified', "
-            f"{placeholder}, {placeholder}, {placeholder})",
-            (int(business_id), int(customer_id), dn, vt, now, now),
-        )
-        if cursor.lastrowid is None:
-            raise BusinessCustomerError("No se pudo crear el vínculo verificado")
-        return int(cursor.lastrowid)
+    # Sin provisional previo: exigir que no exista ya un vínculo verificado
+    _require_no_existing_verified_link(
+        conn, placeholder=placeholder, business_id=business_id, customer_id=customer_id
+    )
+    return _insert_verified_link(
+        conn,
+        placeholder=placeholder,
+        business_id=business_id,
+        customer_id=customer_id,
+        display_name=dn,
+        verified_ts=vt,
+        now=now,
+    )
 
 
 def get_business_customer(conn: Any, business_id: int, customer_id: int) -> dict[str, Any] | None:

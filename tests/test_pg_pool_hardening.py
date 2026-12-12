@@ -648,3 +648,39 @@ def test_pool_creado_con_open_false_conserva_su_contrato(monkeypatch):
     close_pg_pool(pool)
     assert get_pg_pool() is None
     close_pg_pool(pool)
+
+
+class TestSplitSqlDollarTags:
+    """S6353: el tag de dollar-quoting se restringe a identificadores ASCII.
+
+    La expresión vigente es ``[A-Za-z_]\\w*`` con ``re.ASCII``; sin el flag,
+    ``\\w`` aceptaría letras Unicode (p. ej. la ``ñ``) que antes se rechazaban.
+    Si el tag no es un delimitador válido, el ``;`` interno sí separa sentencias.
+    """
+
+    def test_tag_with_letter_start_is_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $abc$1;2$abc$; SELECT 3")
+        assert stmts == ["SELECT $abc$1;2$abc$", "SELECT 3"]
+
+    def test_tag_with_underscore_and_digits_is_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $_a1$1;2$_a1$; SELECT 3")
+        assert stmts == ["SELECT $_a1$1;2$_a1$", "SELECT 3"]
+
+    def test_empty_tag_is_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $$1;2$$; SELECT 3")
+        assert stmts == ["SELECT $$1;2$$", "SELECT 3"]
+
+    def test_tag_starting_with_digit_is_not_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $1abc$1;2$1abc$; SELECT 3")
+        assert len(stmts) == 3
+        assert stmts[0] == "SELECT $1abc$1"
+
+    def test_tag_with_hyphen_is_not_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $a-b$1;2$a-b$; SELECT 3")
+        assert len(stmts) == 3
+        assert stmts[0] == "SELECT $a-b$1"
+
+    def test_tag_with_unicode_letter_is_not_a_delimiter(self):
+        stmts = pg_pool_mod.split_sql_statements("SELECT $añadir$1;2$añadir$; SELECT 3")
+        assert len(stmts) == 3
+        assert stmts[0] == "SELECT $añadir$1"

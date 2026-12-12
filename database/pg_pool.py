@@ -521,7 +521,7 @@ def split_sql_statements(sql: str) -> list[str]:
             close_tag = sql.find("$", i + 1)
             if close_tag != -1:
                 tag = sql[i + 1 : close_tag]
-                if tag == "" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tag):
+                if tag == "" or re.fullmatch(r"[A-Za-z_]\w*", tag, flags=re.ASCII):
                     delimiter = f"${tag}$"
                     end = sql.find(delimiter, close_tag + 1)
                     if end != -1:

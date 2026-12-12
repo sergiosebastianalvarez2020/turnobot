@@ -244,6 +244,125 @@ def verify_channel(
     return getattr(cursor, "rowcount", 0) == 1
 
 
+def _fetch_channel(conn: Any, channel_id: int, placeholder: str) -> dict[str, Any] | None:
+    """Canal por id como dict, o None si no existe."""
+    cur = conn.execute(
+        f"SELECT id, customer_id, channel, normalized_value, status, verified_at "
+        f"FROM customer_channels WHERE id = {placeholder}",
+        (int(channel_id),),
+    )
+    channel_row = cur.fetchone()
+    return _row_to_dict(channel_row, cur) if channel_row is not None else None
+
+
+def _validate_channel_matches_evidence(
+    channel: dict[str, Any], *, evidence_customer_id: int, evidence_destination: str
+) -> None:
+    """Exige que el canal pertenezca al cliente/destino de la evidencia y no esté revocado."""
+    if int(channel["customer_id"]) != int(evidence_customer_id):
+        raise ChannelError("El canal no pertenece al cliente de la evidencia de verificación")
+    if str(channel["normalized_value"]) != evidence_destination:
+        raise ChannelError("El destino del canal no coincide con la evidencia de verificación")
+    if str(channel["status"]) == "revoked":
+        raise ChannelError("No se puede verificar un canal revocado")
+
+
+def _evidence_query_filters(
+    placeholder: str,
+    *,
+    channel_type: str,
+    evidence_conversation_id: str,
+    evidence_customer_id: int,
+    evidence_destination: str,
+    evidence_business_id: int | None,
+    evidence_purpose: str | None,
+    now: str,
+) -> tuple[list[str], list[Any]]:
+    """Filtros y parámetros de la evidencia pendiente buscada."""
+    evidence_filters = [
+        f"customer_id = {placeholder}",
+        f"channel = {placeholder}",
+        f"destination_normalized = {placeholder}",
+        "status = 'pending'",
+        f"expires_at > {placeholder}",
+        "consumed_at IS NULL",
+    ]
+    evidence_params: list[Any] = [
+        int(evidence_customer_id),
+        channel_type,
+        evidence_destination,
+        now,
+    ]
+    # evidence_conversation_id: aceptar id numérico o evidence_ref
+    if isinstance(evidence_conversation_id, int) or (
+        isinstance(evidence_conversation_id, str) and evidence_conversation_id.isdigit()
+    ):
+        evidence_filters.append(f"id = {placeholder}")
+        evidence_params.append(int(evidence_conversation_id))
+    else:
+        evidence_filters.append(f"evidence_ref = {placeholder}")
+        evidence_params.append(str(evidence_conversation_id))
+    if evidence_purpose is not None:
+        evidence_filters.append(f"purpose = {placeholder}")
+        evidence_params.append(evidence_purpose)
+    if evidence_business_id is None:
+        evidence_filters.append("business_id IS NULL")
+    else:
+        evidence_filters.append(f"business_id = {placeholder}")
+        evidence_params.append(int(evidence_business_id))
+    return evidence_filters, evidence_params
+
+
+def _find_pending_evidence(conn: Any, filters: list[str], params: list[Any]) -> dict[str, Any]:
+    """Evidencia pendiente válida; exige que exista al menos una."""
+    evidence_cur = conn.execute(
+        f"SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
+        f"status, expires_at, consumed_at FROM contact_verifications "
+        f"WHERE {' AND '.join(filters)} "
+        f"LIMIT 1",
+        tuple(params),
+    )
+    evidence_row = evidence_cur.fetchone()
+    if evidence_row is None:
+        raise ChannelError(
+            "No hay evidencia de verificación válida (pendiente, no vencida, no consumida)"
+        )
+    return _row_to_dict(evidence_row, evidence_cur)
+
+
+def _consume_pending_evidence(conn: Any, *, placeholder: str, evidence_id: int, now: str) -> None:
+    """Consume la evidencia de forma atómica; exige ganar la carrera."""
+    cursor = conn.execute(
+        f"UPDATE contact_verifications SET status = 'consumed', consumed_at = {placeholder} "
+        f"WHERE id = {placeholder} AND status = 'pending' AND consumed_at IS NULL",
+        (now, int(evidence_id)),
+    )
+    if int(getattr(cursor, "rowcount", 0) or 0) == 0:
+        raise ChannelError("La evidencia ya fue consumida por otra operación")
+
+
+def _mark_channel_verified(
+    conn: Any,
+    *,
+    placeholder: str,
+    channel_id: int,
+    channel_type: str,
+    verification_method: str | None,
+    verified_ts: str,
+) -> bool:
+    """Persiste la verificación del canal con el método real de control."""
+    method = verification_method or ("email" if channel_type == "email" else "whatsapp")
+    if method not in {"whatsapp", "sms", "email"}:
+        raise ChannelError(f"Método de verificación inválido: {method}")
+    cursor = conn.execute(
+        f"UPDATE customer_channels SET status = 'active', verified_at = {placeholder}, "
+        f"verification_method = {placeholder} WHERE id = {placeholder} "
+        f"AND status <> 'revoked'",
+        (verified_ts, method, int(channel_id)),
+    )
+    return int(getattr(cursor, "rowcount", 0) or 0) == 1
+
+
 def verify_channel_with_evidence(
     conn: Any,
     channel_id: int,
@@ -288,99 +407,47 @@ def verify_channel_with_evidence(
     vt = verified_at or now
 
     # 1. Obtener el canal y verificar que pertenece al cliente de la evidencia
-    cur = conn.execute(
-        f"SELECT id, customer_id, channel, normalized_value, status, verified_at "
-        f"FROM customer_channels WHERE id = {placeholder}",
-        (int(channel_id),),
-    )
-    channel_row = cur.fetchone()
-    if channel_row is None:
+    channel = _fetch_channel(conn, channel_id, placeholder)
+    if channel is None:
         return False
 
-    channel = _row_to_dict(channel_row, cur)
-    channel_customer_id = int(channel["customer_id"])
-    channel_normalized = str(channel["normalized_value"])
     channel_type = str(channel["channel"])
-
-    if channel_customer_id != int(evidence_customer_id):
-        raise ChannelError("El canal no pertenece al cliente de la evidencia de verificación")
-    if channel_normalized != evidence_destination:
-        raise ChannelError("El destino del canal no coincide con la evidencia de verificación")
-    if str(channel["status"]) == "revoked":
-        raise ChannelError("No se puede verificar un canal revocado")
+    _validate_channel_matches_evidence(
+        channel,
+        evidence_customer_id=evidence_customer_id,
+        evidence_destination=evidence_destination,
+    )
     if channel["verified_at"] is not None:
         # Ya verificado
         return True
 
     # 2. Buscar evidencia válida en contact_verifications
-    evidence_filters = [
-        f"customer_id = {placeholder}",
-        f"channel = {placeholder}",
-        f"destination_normalized = {placeholder}",
-        "status = 'pending'",
-        f"expires_at > {placeholder}",
-        "consumed_at IS NULL",
-    ]
-    evidence_params: list[Any] = [
-        int(evidence_customer_id),
-        channel_type,
-        evidence_destination,
-        now,
-    ]
-    # evidence_conversation_id: aceptar id numérico o evidence_ref
-    if isinstance(evidence_conversation_id, int) or (
-        isinstance(evidence_conversation_id, str) and evidence_conversation_id.isdigit()
-    ):
-        evidence_filters.append(f"id = {placeholder}")
-        evidence_params.append(int(evidence_conversation_id))
-    else:
-        evidence_filters.append(f"evidence_ref = {placeholder}")
-        evidence_params.append(str(evidence_conversation_id))
-    if evidence_purpose is not None:
-        evidence_filters.append(f"purpose = {placeholder}")
-        evidence_params.append(evidence_purpose)
-    if evidence_business_id is None:
-        evidence_filters.append("business_id IS NULL")
-    else:
-        evidence_filters.append(f"business_id = {placeholder}")
-        evidence_params.append(int(evidence_business_id))
-
-    evidence_cur = conn.execute(
-        f"SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
-        f"status, expires_at, consumed_at FROM contact_verifications "
-        f"WHERE {' AND '.join(evidence_filters)} "
-        f"LIMIT 1",
-        tuple(evidence_params),
+    evidence_filters, evidence_params = _evidence_query_filters(
+        placeholder,
+        channel_type=channel_type,
+        evidence_conversation_id=evidence_conversation_id,
+        evidence_customer_id=evidence_customer_id,
+        evidence_destination=evidence_destination,
+        evidence_business_id=evidence_business_id,
+        evidence_purpose=evidence_purpose,
+        now=now,
     )
-    evidence_row = evidence_cur.fetchone()
-
-    if evidence_row is None:
-        raise ChannelError(
-            "No hay evidencia de verificación válida (pendiente, no vencida, no consumida)"
-        )
-
-    evidence = _row_to_dict(evidence_row, evidence_cur)
+    evidence = _find_pending_evidence(conn, evidence_filters, evidence_params)
 
     # 3. Consumir la evidencia de forma atómica
-    cursor = conn.execute(
-        f"UPDATE contact_verifications SET status = 'consumed', consumed_at = {placeholder} "
-        f"WHERE id = {placeholder} AND status = 'pending' AND consumed_at IS NULL",
-        (now, int(evidence["id"])),
+    _consume_pending_evidence(
+        conn, placeholder=placeholder, evidence_id=int(evidence["id"]), now=now
     )
-    if int(getattr(cursor, "rowcount", 0) or 0) == 0:
-        raise ChannelError("La evidencia ya fue consumida por otra operación")
 
     # 4. Marcar el canal como verificado con el método real de control.
-    method = verification_method or ("email" if channel_type == "email" else "whatsapp")
-    if method not in {"whatsapp", "sms", "email"}:
-        raise ChannelError(f"Método de verificación inválido: {method}")
-    cursor = conn.execute(
-        f"UPDATE customer_channels SET status = 'active', verified_at = {placeholder}, "
-        f"verification_method = {placeholder} WHERE id = {placeholder} "
-        f"AND status <> 'revoked'",
-        (vt, method, int(channel_id)),
+    return _mark_channel_verified(
+        conn,
+        placeholder=placeholder,
+        channel_id=channel_id,
+        channel_type=channel_type,
+        verification_method=verification_method,
+        verified_ts=vt,
     )
-    return int(getattr(cursor, "rowcount", 0) or 0) == 1
 
 
 def revoke_channel(
