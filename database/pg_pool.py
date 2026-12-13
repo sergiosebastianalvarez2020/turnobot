@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -431,6 +431,239 @@ def close_pg_pool(
             logger.warning("Error al cerrar pool PostgreSQL: %s", err)
 
 
+# ============================================================
+# POOL COMERCIAL INDEPENDIENTE DE MÉTRICAS DE SOLO LECTURA (A-11.55)
+# ============================================================
+#
+# El rol de métricas comerciales (turnobot_metrics_business_ro) es
+# deliberadamente distinto del rol de la aplicación y del rol de métricas
+# globales (turnobot_metrics_ro). Solo lectura, sin acceso a columnas PII ni
+# BSUID (customer_id, external_customer_id), con un límite de conexiones bajo.
+# Reutilizar el pool de la app anularía ese aislamiento y, ante una
+# configuración ausente, podría conectar con credenciales de escritura.
+# Por eso este pool:
+#   - exige TURNOBOT_METRICS_BUSINESS_PG_URL y NUNCA cae a DATABASE_URL ni a
+#     TURNOBOT_METRICS_PG_URL;
+#   - rechaza que el DSN sea idéntico a cualquiera de los anteriores;
+#   - fija max_size=2 y timeouts cortos;
+#   - marca application_name para identificar sus sesiones;
+#   - establece default_transaction_read_only=on en cada conexión.
+#
+# Aislamiento importante: este rol COMPARTIDO no aísla entre comercios a nivel
+# de PostgreSQL. El aislamiento comercial continúa dependiendo de Flask
+# (sesión autenticada + slug de URL resuelto por el servidor). Este pool solo
+# reduce la superficie de privilegios (solo lectura, sin PII/BSUID).
+#
+METRICS_BUSINESS_PG_URL_ENV = "TURNOBOT_METRICS_BUSINESS_PG_URL"
+METRICS_GLOBAL_PG_URL_ENV = "TURNOBOT_METRICS_PG_URL"
+METRICS_BUSINESS_APPLICATION_NAME = "turnobot-metrics-business-ro"
+METRICS_BUSINESS_POOL_MAX_SIZE = 2
+METRICS_BUSINESS_POOL_TIMEOUT = 5.0
+METRICS_BUSINESS_CONNECT_TIMEOUT = 5
+METRICS_BUSINESS_MAX_IDLE = 300.0
+METRICS_BUSINESS_MAX_LIFETIME = 1800.0
+
+_metrics_business_pool: psycopg_pool.ConnectionPool | None = None
+_metrics_business_pool_conninfo: str | None = None
+_metrics_business_atexit_registered = False
+
+
+class MetricsBusinessPoolConfigError(RuntimeError):
+    """Configuración inválida o ausente del pool de métricas comerciales.
+
+    El mensaje nunca incluye el DSN ni la contraseña: solo el nombre de la
+    variable de entorno o la causa estructural del rechazo.
+    """
+
+
+def _validate_metrics_business_pg_url(url: str) -> str:
+    """Valida que ``url`` sea una URL PostgreSQL completa y la normaliza."""
+    normalized = normalize_database_url(url)
+    if not normalized:
+        raise MetricsBusinessPoolConfigError(f"{METRICS_BUSINESS_PG_URL_ENV} no puede estar vacía")
+    parsed = urlsplit(normalized)
+    if parsed.scheme.lower() not in ("postgres", "postgresql"):
+        raise MetricsBusinessPoolConfigError(f"{METRICS_BUSINESS_PG_URL_ENV} debe usar PostgreSQL")
+    if not parsed.hostname or not parsed.path or parsed.path == "/":
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} debe incluir host y base de datos"
+        )
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} tiene un puerto inválido"
+        ) from error
+    if port is not None and not 1 <= port <= 65535:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} tiene un puerto inválido"
+        )
+    return normalized
+
+
+def resolve_metrics_business_pg_url(
+    environ: Mapping[str, str] | None = None, *, app_url: str | None = None
+) -> str:
+    """Resuelve y valida el DSN exclusivo de métricas comerciales.
+
+    Rechaza si el DSN es idéntico a DATABASE_URL o a TURNOBOT_METRICS_PG_URL.
+    No existe fallback a ninguno de esos DSN.
+    """
+    source = os.environ if environ is None else environ
+    raw = source.get(METRICS_BUSINESS_PG_URL_ENV)
+    if raw is None or not raw.strip():
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no está definida; el pool de "
+            "métricas comerciales permanece deshabilitado"
+        )
+    normalized = _validate_metrics_business_pg_url(raw)
+    primary = app_url if app_url is not None else source.get("DATABASE_URL")
+    normalized_primary = normalize_database_url(primary)
+    if normalized_primary and normalized == normalized_primary:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a DATABASE_URL"
+        )
+    metrics_url = source.get(METRICS_GLOBAL_PG_URL_ENV)
+    normalized_metrics = normalize_database_url(metrics_url)
+    if normalized_metrics and normalized == normalized_metrics:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a {METRICS_GLOBAL_PG_URL_ENV}"
+        )
+    return normalized
+
+
+def configure_metrics_business_session(connection: Any) -> None:
+    """Configura una conexión del pool comercial en modo solo lectura.
+
+    ``default_transaction_read_only`` es defensa en profundidad: el rol ya debe
+    carecer de escritura, pero esta sesión falla cerrada aunque el rol cambie.
+    """
+    connection.autocommit = True
+    try:
+        connection.execute("SELECT set_config('default_transaction_read_only', 'on', false)")
+        connection.execute("SELECT set_config('TimeZone', %s, false)", (PG_SESSION_TIMEZONE,))
+        connection.execute("SELECT set_config('lock_timeout', %s, false)", (PG_LOCK_TIMEOUT,))
+        connection.execute(
+            "SELECT set_config('statement_timeout', %s, false)", (PG_STATEMENT_TIMEOUT,)
+        )
+        connection.execute("SELECT set_config('idle_in_transaction_session_timeout', '60s', false)")
+    finally:
+        connection.autocommit = False
+
+
+def create_metrics_business_pg_pool(
+    conninfo: str, *, open: bool = True
+) -> psycopg_pool.ConnectionPool:
+    """Crea el pool dedicado de métricas comerciales con límites fijos.
+
+    El límite máximo es siempre 2 conexiones; no se expone como parámetro para
+    que ningún caller pueda ampliarlo accidentalmente.
+    """
+    normalized = _validate_metrics_business_pg_url(conninfo)
+    logger.info(
+        "Creando pool de métricas comerciales PostgreSQL para %s (max_size=%d)",
+        sanitize_database_url(normalized),
+        METRICS_BUSINESS_POOL_MAX_SIZE,
+    )
+    return psycopg_pool.ConnectionPool(
+        conninfo=normalized,
+        min_size=0,
+        max_size=METRICS_BUSINESS_POOL_MAX_SIZE,
+        max_idle=METRICS_BUSINESS_MAX_IDLE,
+        max_lifetime=METRICS_BUSINESS_MAX_LIFETIME,
+        timeout=METRICS_BUSINESS_POOL_TIMEOUT,
+        open=open,
+        configure=configure_metrics_business_session,
+        kwargs={
+            "application_name": METRICS_BUSINESS_APPLICATION_NAME,
+            "connect_timeout": METRICS_BUSINESS_CONNECT_TIMEOUT,
+        },
+    )
+
+
+def init_metrics_business_pg_pool(
+    conninfo: str | None = None, *, app_url: str | None = None, open: bool = True
+) -> psycopg_pool.ConnectionPool:
+    """Inicializa (idempotentemente) el pool de métricas comerciales.
+
+    ``conninfo`` se valida contra DATABASE_URL y TURNOBOT_METRICS_PG_URL:
+    un caller no puede saltarse la prohibición de reutilizar esos DSN.
+    """
+    global \
+        _metrics_business_pool, \
+        _metrics_business_pool_conninfo, \
+        _metrics_business_atexit_registered
+
+    if conninfo is None:
+        normalized = resolve_metrics_business_pg_url(app_url=app_url)
+    else:
+        normalized = _validate_metrics_business_pg_url(conninfo)
+        primary = app_url if app_url is not None else os.getenv("DATABASE_URL")
+        normalized_primary = normalize_database_url(primary)
+        if normalized_primary and normalized == normalized_primary:
+            raise MetricsBusinessPoolConfigError(
+                f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a DATABASE_URL"
+            )
+        metrics_url = os.getenv(METRICS_GLOBAL_PG_URL_ENV)
+        normalized_metrics = normalize_database_url(metrics_url)
+        if normalized_metrics and normalized == normalized_metrics:
+            raise MetricsBusinessPoolConfigError(
+                f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a {METRICS_GLOBAL_PG_URL_ENV}"
+            )
+
+    if _metrics_business_pool is not None and _metrics_business_pool_conninfo == normalized:
+        return _metrics_business_pool
+
+    close_metrics_business_pg_pool()
+    pool = create_metrics_business_pg_pool(normalized, open=open)
+    _metrics_business_pool = pool
+    _metrics_business_pool_conninfo = normalized
+    if not _metrics_business_atexit_registered:
+        atexit.register(_shutdown_metrics_business_pg_pool)
+        _metrics_business_atexit_registered = True
+    return pool
+
+
+def get_metrics_business_pg_pool() -> psycopg_pool.ConnectionPool | None:
+    """Devuelve el pool de métricas comerciales vigente, o ``None`` si no fue
+    inicializado. No cae al pool de la aplicación ni al de métricas globales."""
+    return _metrics_business_pool
+
+
+def close_metrics_business_pg_pool(
+    pool: psycopg_pool.ConnectionPool | None = None, timeout: float = 5.0
+) -> None:
+    """Cierra el pool indicado (por defecto el global de métricas
+    comerciales). Idempotente."""
+    global _metrics_business_pool, _metrics_business_pool_conninfo
+
+    target = pool if pool is not None else _metrics_business_pool
+    if target is None:
+        return
+    if target is _metrics_business_pool:
+        _metrics_business_pool = None
+        _metrics_business_pool_conninfo = None
+    try:
+        logger.info("Cerrando pool de métricas comerciales PostgreSQL")
+        target.close(timeout=timeout)
+    except Exception as err:
+        logger.warning(
+            "Error al cerrar pool de métricas comerciales PostgreSQL: %s",
+            sanitize_database_url(str(err)),
+        )
+
+
+def _shutdown_metrics_business_pg_pool() -> None:
+    close_metrics_business_pg_pool()
+
+
+def register_metrics_business_pg_pool_teardown() -> Callable[[], None]:
+    """Registra el cierre del pool de métricas comerciales en ``atexit``."""
+    global _metrics_business_atexit_registered
+    if not _metrics_business_atexit_registered:
+        atexit.register(_shutdown_metrics_business_pg_pool)
+        _metrics_business_atexit_registered = True
+    return _shutdown_metrics_business_pg_pool
 def register_pg_pool_teardown(app: Flask) -> Callable[[], None]:
     """Engancha el cierre del pool al fin de vida de la aplicación Flask.
 
