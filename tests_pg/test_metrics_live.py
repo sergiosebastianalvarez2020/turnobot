@@ -26,11 +26,70 @@ def _utc(*args):
 
 @pytest.fixture
 def metrics_conn(pg_pool, pg_seed, monkeypatch):
-    """Dirige services.metrics + database.database al pool de la base de test."""
+    """Dirige las consultas de métricas a la base PostgreSQL descartable.
+
+    El instalador SECURITY DEFINER de clientes es deliberadamente una operación
+    manual y no forma parte del esquema de migraciones que crea estas bases.
+    La suite dedicada ``test_metrics_business_pg.py`` prueba el instalador y sus
+    cuatro agregados con PostgreSQL real; aquí aislamos ese agregado para seguir
+    cubriendo el resto del panel contra el esquema temporal de tests_pg.
+    """
     import database.database as database
 
     monkeypatch.setattr("services.metrics.get_connection", lambda: make_pg_proxy(pg_pool))
     monkeypatch.setattr("database.database.get_connection", lambda: make_pg_proxy(pg_pool))
+    monkeypatch.setattr(
+        "services.metrics.get_metrics_business_connection", lambda: make_pg_proxy(pg_pool)
+    )
+
+    def clients_from_test_schema(business_id, start, end, today, connection=None):
+        """Adaptador de prueba: agrega teléfonos en el esquema temporal legacy."""
+        import re
+
+        own = connection is None
+        connection = connection or make_pg_proxy(pg_pool)
+        try:
+            rows = connection.execute(
+                """SELECT phone, MIN(appointment_date) AS first_date,
+                          MAX(appointment_date) AS last_date, COUNT(*) AS total
+                   FROM appointments
+                   WHERE business_id = ? AND status = 'completed'
+                     AND phone IS NOT NULL AND btrim(phone) <> ''
+                   GROUP BY phone""",
+                (business_id,),
+            ).fetchall()
+            in_period = {
+                re.sub(r"[\\s()\\-]", "", row[0]).removeprefix("+")
+                for row in connection.execute(
+                    """SELECT DISTINCT phone FROM appointments
+                       WHERE business_id = ? AND status = 'completed'
+                         AND appointment_date >= ? AND appointment_date <= ?
+                         AND phone IS NOT NULL AND btrim(phone) <> ''""",
+                    (business_id, start.isoformat(), end.isoformat()),
+                ).fetchall()
+            }
+            grouped = {}
+            for row in rows:
+                normalized = re.sub(r"[\\s()\\-]", "", row[0]).removeprefix("+")
+                if normalized.isdigit():
+                    grouped[normalized] = row
+            in_period &= grouped.keys()
+            cutoff = today - datetime.timedelta(days=60)
+            inactive = sum(
+                int(row["total"]) >= 2 and row["last_date"] < cutoff for row in grouped.values()
+            )
+            return {
+                "unique_completed": len(in_period),
+                "new": sum(grouped[phone]["first_date"] >= start for phone in in_period),
+                "recurrent": sum(grouped[phone]["first_date"] < start for phone in in_period),
+                "inactive_count": inactive,
+                "inactive_sample": [],
+            }
+        finally:
+            if own:
+                connection.close()
+
+    monkeypatch.setattr("services.metrics._clients", clients_from_test_schema)
     return database
 
 
