@@ -664,6 +664,8 @@ def register_metrics_business_pg_pool_teardown() -> Callable[[], None]:
         atexit.register(_shutdown_metrics_business_pg_pool)
         _metrics_business_atexit_registered = True
     return _shutdown_metrics_business_pg_pool
+
+
 def register_pg_pool_teardown(app: Flask) -> Callable[[], None]:
     """Engancha el cierre del pool al fin de vida de la aplicación Flask.
 
