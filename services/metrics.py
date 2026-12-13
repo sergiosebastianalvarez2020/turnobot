@@ -36,7 +36,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from database.database import get_connection
+from database.database import get_backend, get_connection, get_metrics_business_connection
 from services.appointments import DEFAULT_TIMEZONE, get_business_timezone, normalize_phone
 
 logger = logging.getLogger("turnobot.metrics")
@@ -300,11 +300,14 @@ def _demand_cells(business_id, start, end, connection=None) -> dict:
 
 
 def _completed_by_phone(business_id, connection=None) -> list:
-    """Agregado SQL por teléfono crudo de turnos completed (todo el historial).
+    """Agregado SQL por teléfono de turnos completed (todo el historial).
 
-    Devuelve filas con phone, customer_name, first_date, total y in_period ya
-    calculados en SQL; la normalización y fusión de variantes del mismo número
-    se hace en Python (`_merge_phones`).
+    Solo usado en SQLite (no hay control de privilegios a nivel de columna).
+    En PostgreSQL se usa la función SECURITY DEFINER
+    calcular_metricas_clientes_negocio en su lugar.
+
+    Devuelve una lista de dicts con phone (normalizado), name, first_date,
+    last_date y total por cada teléfono con turnos completed.
     """
     own = connection is None
     connection = connection or get_connection()
@@ -320,47 +323,50 @@ def _completed_by_phone(business_id, connection=None) -> list:
                GROUP BY phone""",
             (business_id,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            phone = normalize_phone(row["phone"] or "")
+            if not phone:
+                continue
+            first = _as_date_str(row["first_date"])
+            last = _as_date_str(row["last_date"])
+            if first is None:
+                continue
+            result.append(
+                {
+                    "phone": phone,
+                    "name": (row["customer_name"] or "").strip(),
+                    "first_date": first,
+                    "last_date": last,
+                    "total": int(row["total"] or 0),
+                }
+            )
+        return result
     finally:
         if own:
             connection.close()
 
 
-def _merge_phones(rows) -> list:
-    """Fusiona variantes del mismo número normalizado; excluye no identificables."""
-    merged: dict[str, dict] = {}
-    for row in rows:
-        phone = normalize_phone(row.get("phone") or "")
-        if not phone:
-            continue
-        first = _as_date_str(row.get("first_date"))
-        last = _as_date_str(row.get("last_date"))
-        if first is None:
-            continue
-        # Turnos del período: se recalcula sobre el rango con las fechas
-        # extremas no alcanza; el conteo en período se obtiene aparte.
-        item = merged.setdefault(
-            phone,
-            {
-                "phone": phone,
-                "name": (row.get("customer_name") or "").strip(),
-                "first_date": first,
-                "last_date": last,
-                "total": 0,
-            },
-        )
-        item["total"] += int(row.get("total") or 0)
-        if first < item["first_date"]:
-            item["first_date"] = first
-        if last and (not item["last_date"] or last > item["last_date"]):
-            item["last_date"] = last
-    return list(merged.values())
-
-
 def _clients(business_id, start, end, today, connection=None) -> dict:
-    """Clientes únicos y recurrencia sobre turnos completed con teléfono válido."""
+    """Clientes únicos y recurrencia sobre turnos completed (agregado sin PII).
+
+    En PostgreSQL se ejecuta una función SECURITY DEFINER (propietario dedicado,
+    NOLOGIN/NOBYPASSRLS) que usa internamente la columna phone para agrupar
+    clientes y devuelve únicamente agregados numéricos. El rol de métricas
+    comerciales no tiene SELECT directo sobre columnas PII ni BSUID.
+
+    En SQLite no hay control de privilegios a nivel de columna, por tanto se
+    usa la lógica Python original que lee phone directamente.
+    """
+    if get_backend() == "postgresql":
+        return _clients_via_function(business_id, start, end, today, connection=connection)
+
+    # --- SQLite (default): lógica Python con acceso directo a phone ---
     rows = _completed_by_phone(business_id, connection=connection)
-    # Conteo en período por teléfono normalizado (una sola query agregada).
+    start_iso = start.isoformat()
+    cutoff = (today - timedelta(days=60)).isoformat()
+
+    # Qué teléfonos (normalizados) tienen al menos un completed en el período.
     own = connection is None
     connection = connection or get_connection()
     try:
@@ -375,29 +381,43 @@ def _clients(business_id, start, end, today, connection=None) -> dict:
     finally:
         if own:
             connection.close()
-    in_period: dict[str, int] = {}
+    in_period = set()
     for row in in_rows:
         phone = normalize_phone(row["phone"] or "")
         if phone:
-            in_period[phone] = in_period.get(phone, 0) + int(row["n"])
+            in_period.add(phone)
 
-    merged = _merge_phones(rows)
-    start_iso = start.isoformat()
+    # Fusionar variantes del mismo teléfono normalizado (ej. "549 3333333" y
+    # "5493333333" son el mismo cliente).
+    merged: dict[str, dict] = {}
+    for item in rows:
+        key = item["phone"]
+        if key not in merged:
+            merged[key] = {
+                "phone": key,
+                "name": item["name"],
+                "first_date": item["first_date"],
+                "last_date": item["last_date"],
+                "total": 0,
+            }
+        m = merged[key]
+        m["total"] += item["total"]
+        if item["first_date"] < m["first_date"]:
+            m["first_date"] = item["first_date"]
+        if item["last_date"] and (not m["last_date"] or item["last_date"] > m["last_date"]):
+            m["last_date"] = item["last_date"]
+
     uniques = new = recurrent = 0
-    for item in merged:
-        if in_period.get(item["phone"]):
+    inactive = []
+    for item in merged.values():
+        if item["phone"] in in_period:
             uniques += 1
             if item["first_date"] >= start_iso:
                 new += 1
             else:
                 recurrent += 1
-    # Inactivos: regla del proyecto (>=2 completados y >=60 días sin volver).
-    cutoff = (today - timedelta(days=60)).isoformat()
-    inactive = [
-        item
-        for item in merged
-        if item["total"] >= 2 and item["last_date"] and item["last_date"] < cutoff
-    ]
+        if item["total"] >= 2 and item["last_date"] and item["last_date"] < cutoff:
+            inactive.append(item)
     inactive.sort(key=lambda item: item["last_date"] or "")
     return {
         "unique_completed": uniques,
@@ -414,6 +434,36 @@ def _clients(business_id, start, end, today, connection=None) -> dict:
             for item in inactive[:20]
         ],
     }
+
+
+def _clients_via_function(business_id, start, end, today, connection=None) -> dict:
+    """Llama a la función SECURITY DEFINER calcular_metricas_clientes_negocio
+    en PostgreSQL y devuelve solo agregados (sin filas personales)."""
+    own = connection is None
+    connection = connection or get_connection()
+    try:
+        row = connection.execute(
+            """SELECT * FROM metrica_agregada.calcular_metricas_clientes_negocio(%s, %s, %s, %s)""",
+            (business_id, start, end, today),
+        ).fetchone()
+        if row is None:
+            return {
+                "unique_completed": 0,
+                "new": 0,
+                "recurrent": 0,
+                "inactive_count": 0,
+                "inactive_sample": [],
+            }
+        return {
+            "unique_completed": row["unique_completed"],
+            "new": row["new_clients"],
+            "recurrent": row["recurrent_clients"],
+            "inactive_count": row["inactive_count"],
+            "inactive_sample": [],
+        }
+    finally:
+        if own:
+            connection.close()
 
 
 def _chat(business_id, start_utc, end_utc, connection=None) -> dict:
@@ -529,7 +579,7 @@ def get_metrics(business_id, start, end, prev_start, prev_end, today=None) -> di
     tz = ZoneInfo(tz_name)
     today = today or datetime.now(tz).date()
 
-    connection = get_connection()
+    connection = get_metrics_business_connection()
     try:
         counts = _status_counts(business_id, start, end, connection)
         prev_counts = _status_counts(business_id, prev_start, prev_end, connection)
