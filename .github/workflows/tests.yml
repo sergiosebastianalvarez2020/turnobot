@@ -54,6 +54,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -r requirements-dev.txt
+          sudo apt-get update
+          sudo apt-get install --yes postgresql-client
       - name: Lint (ruff check)
         run: git ls-files -z '*.py' | xargs -0 python -m ruff check
       - name: Format check (ruff format)
@@ -103,6 +105,11 @@ jobs:
           PY
 
           python /tmp/check_postgres.py
+      - name: Run A-11.55.4 SECURITY DEFINER tests
+        env:
+          TURNOBOT_A11554_PG_URL: postgresql://postgres:${{ env.POSTGRES_PASSWORD }}@localhost:5432/postgres
+          TURNOBOT_A11554_DIRECT_PSQL: "1"
+        run: python -m pytest tests/test_metrics_business_pg.py -v --tb=short -p no:cacheprovider --no-cov
       - name: Run PostgreSQL integration tests (tests_pg)
         id: tests_pg
         env:
@@ -195,6 +202,13 @@ jobs:
           allowed_skips = {
               "tests.test_secure_turnos_contract::test_crear_consultar_cancelar_reprogramar_con_token_propio",
               "tests.integration.test_gemini.TestGeminiIntegration::test_gemini_responde",
+              # A-11.55.4 PostgreSQL tests run in the dedicated step above.
+              "tests.test_metrics_business_pg::test_clean_install_is_idempotent_and_separates_owners",
+              "tests.test_metrics_business_pg::test_only_expected_columns_and_execute_are_granted",
+              "tests.test_metrics_business_pg::test_aggregates_are_correct_and_return_no_personal_data",
+              "tests.test_metrics_business_pg::test_invalid_inputs_are_rejected",
+              "tests.test_metrics_business_pg::test_search_path_and_temp_object_spoofing_are_inert",
+              "tests.test_metrics_business_pg::test_untrusted_role_cannot_create_or_assume_owners",
           }
           junit_file = "/tmp/tests_junit.xml"
 

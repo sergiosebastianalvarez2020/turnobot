@@ -89,9 +89,14 @@ def security_lab():
     port = parts.get("port", "")
     if not port:
         pytest.fail("The A-11.55.4 test URL must specify the dedicated lab port")
-    _check_lab_container(port)
+    direct_psql = os.getenv("TURNOBOT_A11554_DIRECT_PSQL") == "1"
+    if not direct_psql:
+        _check_lab_container(port)
     docker = shutil.which("docker")
-    if docker is None:
+    psql = shutil.which("psql") if direct_psql else None
+    if direct_psql and psql is None:
+        pytest.fail("psql is required when TURNOBOT_A11554_DIRECT_PSQL=1")
+    if not direct_psql and docker is None:
         pytest.fail("Docker CLI is required to execute the installer in the disposable lab")
 
     admin_url = _dsn_for_database(parts, "postgres")
@@ -182,8 +187,10 @@ def security_lab():
         def install() -> None:
             nonlocal install_number
             install_number += 1
-            result = subprocess.run(
-                [
+            command = (
+                [psql, "-X", "-U", parts.get("user", "postgres"), "--no-password"]
+                if direct_psql
+                else [
                     docker,
                     "exec",
                     "-i",
@@ -193,6 +200,11 @@ def security_lab():
                     "-U",
                     parts.get("user", "postgres"),
                     "--no-password",
+                ]
+            )
+            result = subprocess.run(
+                command
+                + [
                     "-v",
                     "ON_ERROR_STOP=1",
                     "-v",
