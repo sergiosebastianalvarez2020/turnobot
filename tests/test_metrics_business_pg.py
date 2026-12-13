@@ -485,3 +485,296 @@ def test_untrusted_role_cannot_create_or_assume_owners(security_lab):
                 "SELECT * FROM metrica_agregada.calcular_metricas_clientes_negocio(%s,%s,%s,%s)",
                 (1, "2026-01-02", "2026-01-02", "2026-04-01"),
             )
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("", "no puede estar vacía"),
+        ("mysql://user:secret@localhost/metrics", "debe usar PostgreSQL"),
+        ("postgresql:///metrics", "debe incluir host y base de datos"),
+        ("postgresql://localhost", "debe incluir host y base de datos"),
+        ("postgresql://localhost:notaport/metrics", "puerto inválido"),
+        ("postgresql://localhost:65536/metrics", "puerto inválido"),
+    ],
+)
+def test_business_pool_url_validation_rejects_invalid_values(url, message):
+    from database import pg_pool
+
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match=message):
+        pg_pool._validate_metrics_business_pg_url(url)
+
+
+def test_business_pool_url_resolution_requires_a_distinct_postgres_dsn():
+    from database import pg_pool
+
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="no está definida"):
+        pg_pool.resolve_metrics_business_pg_url(environ={})
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="no está definida"):
+        pg_pool.resolve_metrics_business_pg_url(environ={pg_pool.METRICS_BUSINESS_PG_URL_ENV: "  "})
+
+    dsn = "postgresql://metrics:secret@localhost:5432/metrics"
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="DATABASE_URL"):
+        pg_pool.resolve_metrics_business_pg_url(
+            environ={pg_pool.METRICS_BUSINESS_PG_URL_ENV: dsn, "DATABASE_URL": dsn}
+        )
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="TURNOBOT_METRICS_PG_URL"):
+        pg_pool.resolve_metrics_business_pg_url(
+            environ={
+                pg_pool.METRICS_BUSINESS_PG_URL_ENV: dsn,
+                pg_pool.METRICS_GLOBAL_PG_URL_ENV: dsn,
+            }
+        )
+
+    resolved = pg_pool.resolve_metrics_business_pg_url(
+        environ={pg_pool.METRICS_BUSINESS_PG_URL_ENV: dsn.replace("postgresql://", "postgres://")}
+    )
+    assert resolved == dsn
+
+
+def test_business_pool_session_configuration_is_read_only_and_restores_autocommit():
+    from database import pg_pool
+
+    class Connection:
+        autocommit = False
+
+        def __init__(self, fail=False):
+            self.calls = []
+            self.fail = fail
+
+        def execute(self, query, params=None):
+            self.calls.append((query, params))
+            if self.fail and len(self.calls) == 3:
+                raise RuntimeError("session setup failed")
+
+    connection = Connection()
+    pg_pool.configure_metrics_business_session(connection)
+    assert connection.autocommit is False
+    assert len(connection.calls) == 5
+    assert "default_transaction_read_only" in connection.calls[0][0]
+    assert "'on'" in connection.calls[0][0]
+
+    failing = Connection(fail=True)
+    with pytest.raises(RuntimeError, match="session setup failed"):
+        pg_pool.configure_metrics_business_session(failing)
+    assert failing.autocommit is False
+
+
+def test_business_pool_factory_uses_fixed_limits_and_session_hook(monkeypatch):
+    from database import pg_pool
+
+    received = {}
+    sentinel = object()
+
+    def make_pool(**kwargs):
+        received.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(pg_pool.psycopg_pool, "ConnectionPool", make_pool)
+    dsn = "postgresql://metrics:secret@localhost:5432/metrics"
+    assert pg_pool.create_metrics_business_pg_pool(dsn, open=False) is sentinel
+    assert received["conninfo"] == dsn
+    assert received["min_size"] == 0
+    assert received["max_size"] == pg_pool.METRICS_BUSINESS_POOL_MAX_SIZE == 2
+    assert received["open"] is False
+    assert received["configure"] is pg_pool.configure_metrics_business_session
+    assert received["kwargs"] == {
+        "application_name": pg_pool.METRICS_BUSINESS_APPLICATION_NAME,
+        "connect_timeout": pg_pool.METRICS_BUSINESS_CONNECT_TIMEOUT,
+    }
+
+
+def test_business_pool_init_is_idempotent_replaces_old_pool_and_registers_once(monkeypatch):
+    from database import pg_pool
+
+    class Pool:
+        def __init__(self):
+            self.close_calls = []
+
+        def close(self, timeout=5.0):
+            self.close_calls.append(timeout)
+
+    old_pool = Pool()
+    new_pool = Pool()
+    created = []
+    registered = []
+    dsn = "postgresql://metrics:secret@localhost:5432/metrics"
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv(pg_pool.METRICS_GLOBAL_PG_URL_ENV, raising=False)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool", old_pool)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool_conninfo", "postgresql://old/db")
+    monkeypatch.setattr(pg_pool, "_metrics_business_atexit_registered", False)
+    monkeypatch.setattr(
+        pg_pool,
+        "create_metrics_business_pg_pool",
+        lambda conninfo, *, open: created.append((conninfo, open)) or new_pool,
+    )
+    monkeypatch.setattr(pg_pool.atexit, "register", lambda callback: registered.append(callback))
+
+    initialized = pg_pool.init_metrics_business_pg_pool(
+        dsn, app_url="postgresql://app:secret@localhost:5432/app", open=False
+    )
+    assert initialized is new_pool
+    assert old_pool.close_calls == [5.0]
+    assert created == [(dsn, False)]
+    assert registered == [pg_pool._shutdown_metrics_business_pg_pool]
+    assert pg_pool.get_metrics_business_pg_pool() is new_pool
+
+    again = pg_pool.init_metrics_business_pg_pool(
+        dsn, app_url="postgresql://app:secret@localhost:5432/app", open=False
+    )
+    assert again is new_pool
+    assert len(created) == 1
+    assert len(registered) == 1
+
+
+def test_business_pool_close_is_safe_for_missing_external_and_broken_pools(monkeypatch):
+    from database import pg_pool
+
+    class Pool:
+        def __init__(self, fail=False):
+            self.calls = []
+            self.fail = fail
+
+        def close(self, timeout=5.0):
+            self.calls.append(timeout)
+            if self.fail:
+                raise RuntimeError("temporary close failure")
+
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool", None)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool_conninfo", None)
+    pg_pool.close_metrics_business_pg_pool()
+
+    global_pool = Pool()
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool", global_pool)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool_conninfo", "postgresql://u@host/db")
+    pg_pool.close_metrics_business_pg_pool(timeout=1.25)
+    assert global_pool.calls == [1.25]
+    assert pg_pool.get_metrics_business_pg_pool() is None
+
+    external_pool = Pool()
+    pg_pool.close_metrics_business_pg_pool(external_pool)
+    assert external_pool.calls == [5.0]
+
+    broken_pool = Pool(fail=True)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool", broken_pool)
+    monkeypatch.setattr(pg_pool, "_metrics_business_pool_conninfo", "postgresql://u@host/db")
+    pg_pool.close_metrics_business_pg_pool(broken_pool)
+    assert pg_pool.get_metrics_business_pg_pool() is None
+
+
+def test_business_pool_teardown_registration_is_idempotent(monkeypatch):
+    from database import pg_pool
+
+    registered = []
+    monkeypatch.setattr(pg_pool, "_metrics_business_atexit_registered", False)
+    monkeypatch.setattr(pg_pool.atexit, "register", lambda callback: registered.append(callback))
+
+    first = pg_pool.register_metrics_business_pg_pool_teardown()
+    second = pg_pool.register_metrics_business_pg_pool_teardown()
+    assert first is pg_pool._shutdown_metrics_business_pg_pool
+    assert second is first
+    assert registered == [pg_pool._shutdown_metrics_business_pg_pool]
+
+
+def test_database_metrics_business_connection_fails_closed_or_checks_out(monkeypatch):
+    import database.database as database
+    from database import pg_pool
+
+    monkeypatch.setattr(database, "get_backend", lambda: "postgresql")
+    monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: None)
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="permanece deshabilitado"):
+        database.get_metrics_business_connection()
+
+    connection = object()
+
+    class Pool:
+        def getconn(self):
+            return connection
+
+    monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: Pool())
+    assert database.get_metrics_business_connection() is connection
+
+
+def test_metrics_postgres_client_aggregation_delegates_and_returns_only_counts(monkeypatch):
+    from services import metrics
+
+    marker = object()
+    start, end, today = ("start", "end", "today")
+    delegated = []
+    with monkeypatch.context() as context:
+        context.setattr(metrics, "get_backend", lambda: "postgresql")
+        context.setattr(
+            metrics,
+            "_clients_via_function",
+            lambda business_id, got_start, got_end, got_today, *, connection: (
+                delegated.append((business_id, got_start, got_end, got_today, connection))
+                or {"unique_completed": 2}
+            ),
+        )
+        result = metrics._clients(14, start, end, today, connection=marker)
+    assert result == {"unique_completed": 2}
+    assert delegated == [(14, start, end, today, marker)]
+
+    class Connection:
+        def __init__(self, row):
+            self.row = row
+            self.closed = False
+            self.query = None
+            self.params = None
+
+        def execute(self, query, params):
+            self.query = query
+            self.params = params
+            return self
+
+        def fetchone(self):
+            return self.row
+
+        def close(self):
+            self.closed = True
+
+    empty = Connection(None)
+    monkeypatch.setattr(metrics, "get_connection", lambda: empty)
+    assert metrics._clients_via_function(14, start, end, today) == {
+        "unique_completed": 0,
+        "new": 0,
+        "recurrent": 0,
+        "inactive_count": 0,
+        "inactive_sample": [],
+    }
+    assert empty.closed is True
+    assert empty.params == (14, start, end, today)
+    assert "metrica_agregada.calcular_metricas_clientes_negocio" in empty.query
+
+    aggregate = Connection(
+        {"unique_completed": 3, "new_clients": 1, "recurrent_clients": 2, "inactive_count": 1}
+    )
+    result = metrics._clients_via_function(14, start, end, today, connection=aggregate)
+    assert result == {
+        "unique_completed": 3,
+        "new": 1,
+        "recurrent": 2,
+        "inactive_count": 1,
+        "inactive_sample": [],
+    }
+    assert aggregate.closed is False
+
+
+def test_metrics_business_connection_sqlite_path_and_pool_error(monkeypatch, tmp_path):
+    import database.database as database
+    from database import pg_pool
+
+    monkeypatch.setattr(database, "get_backend", lambda: "sqlite")
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "metrics-business.sqlite")
+    connection = database.get_metrics_business_connection()
+    try:
+        assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert connection.execute("PRAGMA busy_timeout").fetchone()[0] == 10000
+    finally:
+        connection.close()
+
+    monkeypatch.setattr(database, "get_backend", lambda: "postgresql")
+    monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: None)
+    with pytest.raises(pg_pool.MetricsBusinessPoolConfigError):
+        database.get_metrics_business_connection()
