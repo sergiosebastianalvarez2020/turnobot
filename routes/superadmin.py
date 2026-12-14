@@ -36,7 +36,7 @@ import logging
 import secrets
 from urllib.parse import quote
 
-from flask import abort, redirect, render_template, request, session
+from flask import abort, jsonify, redirect, render_template, request, session
 
 from application.platform import (
     _clear_platform_session,
@@ -63,6 +63,7 @@ from database.database import (
     list_members_scoped,
     revoke_all_platform_sessions,
 )
+from database.pg_pool import init_metrics_admin_pg_pool
 from extensions import valid_csrf_token
 from services import platform as platform_service
 from services import visual_identity as visual_identity_service
@@ -86,6 +87,8 @@ from services.notifications import send_apply_confirmation_email, send_apply_not
 # Mensajes de error reutilizados por las vistas de IA del superadmin.
 ERROR_RATE_LIMIT = "Demasiadas solicitudes. Esperá unos minutos."
 ERROR_PROVIDER_NOT_FOUND = "Proveedor no encontrado."
+
+logger = logging.getLogger(__name__)
 
 
 def _superadmin_gate():
@@ -187,6 +190,52 @@ def superadmin_audit():
     return render_template(
         "superadmin.html", superadmin=user, section="audit", audit_rows=audit_rows
     )
+
+
+def superadmin_metrics():
+    """Métricas globales agregadas, solo superadmin autenticado."""
+    denied = _superadmin_gate()
+    if denied:
+        return denied
+    user, _ = _platform_current_user()
+    if user is None:
+        return redirect("/superadmin/login")
+
+    try:
+        from database.metrics_admin import run_admin_metrics
+        from database.pg_pool import MetricsAdminPoolConfigError
+
+        pool = init_metrics_admin_pg_pool()
+    except MetricsAdminPoolConfigError:
+        response = jsonify({"status": "unavailable", "error": "Métricas globales no disponibles."})
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception:
+        logger.exception("Error inicializando pool administrativo de métricas")
+        response = jsonify(
+            {"status": "error", "error": "No se pudo inicializar métricas administrativas."}
+        )
+        response.status_code = 503
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    try:
+        with pool.connection() as connection:
+            payload = run_admin_metrics(connection)
+    except Exception:
+        logger.exception("Error ejecutando métricas administrativas")
+        response = jsonify(
+            {"status": "error", "error": "No se pudieron obtener métricas administrativas."}
+        )
+        response.status_code = 500
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    response = jsonify(payload)
+    response.status_code = 200 if payload.get("status") == "ok" else 207
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def superadmin_negocios_crear():

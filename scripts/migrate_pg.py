@@ -39,6 +39,7 @@ from dotenv import load_dotenv
 # de conexión. `override=False` conserva la precedencia del entorno existente.
 load_dotenv()
 
+from database.migration_window import MigrationWindowError, validate_window_manifest
 from database.pg_migrator import MIGRATIONS_PG_DIR, MigrationError, MigrationResult, run_migrations
 from database.pg_pool import get_database_backend, sanitize_database_url
 
@@ -117,6 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Permite usar un directorio de migraciones fuera del repositorio (uso en tests/desarrollo)",
     )
+    parser.add_argument(
+        "--require-window-manifest",
+        default=None,
+        metavar="RUTA",
+        help=(
+            "Exige que --migrations-dir coincida exactamente con el manifiesto "
+            "001-010 generado por prepare_pg_migration_window"
+        ),
+    )
     return parser
 
 
@@ -139,6 +149,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"Destino: {target}")
+    if args.require_window_manifest:
+        try:
+            manifest = validate_window_manifest(args.migrations_dir, args.require_window_manifest)
+        except MigrationWindowError as error:
+            print(f"ERROR: {_safe_error(error)}", file=sys.stderr)
+            return 1
+        print(f"Ventana validada: {manifest.get('window')}")
+
     try:
         result = run_migrations(
             args.url,

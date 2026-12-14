@@ -122,8 +122,13 @@ class MigrationResult:
         return bool(self.adopted or self.applied)
 
 
-def _checksum(text: str) -> str:
+def migration_checksum(text: str) -> str:
+    """SHA-256 del texto UTF-8 de una migración, tal como lo registra el runner."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _checksum(text: str) -> str:
+    return migration_checksum(text)
 
 
 def _validate_migrations_dir(migrations_dir: Path | str, *, allow_external: bool = False) -> Path:

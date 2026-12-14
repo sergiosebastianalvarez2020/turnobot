@@ -1,5 +1,7 @@
 # Identidad de Clientes — A-11: Runbook de Producción para la Migración 010
 
+> **ESTADO: SUPERADO (PostgreSQL 16).** Este documento se conserva como evidencia histórica y **no debe usarse como runbook vigente**. La referencia operativa actual es PostgreSQL 18.7: [`IDENTIDAD_CLIENTES_A119_RUNBOOK_PRODUCCION.md`](IDENTIDAD_CLIENTES_A119_RUNBOOK_PRODUCCION.md). Sus resultados corresponden al entorno y la versión documentados; no se reinterpretan como ejecutados en 18.7.
+
 **Fecha:** 2026-12-10
 **Rama:** `feature/customer-identity-schema`
 **SHA:** `295ee593155c6239b4018cee398ded2cb93d12a6`
