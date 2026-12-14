@@ -31,6 +31,7 @@ from database.migrator import (
     migrate_sqlite_to_postgres,
 )
 from tests_pg._helpers import (
+    apply_current_schema,
     apply_initial_schema,
     build_test_db_conninfo,
     connect_autocommit,
@@ -209,6 +210,90 @@ def _setup_pg_target(pg_enabled: str) -> tuple[str, str, str]:
     db_url = conninfo_to_url(db_conninfo)
     apply_initial_schema(db_url)
     return dbname, db_conninfo, db_url
+
+
+def _setup_pg_current_target(pg_enabled: str) -> tuple[str, str, str]:
+    """Crea una base PG descartable con baseline + todas las migraciones."""
+    dbname = new_db_name()
+    create_test_database(pg_enabled, dbname)
+    db_conninfo = build_test_db_conninfo(pg_enabled, dbname)
+    db_url = conninfo_to_url(db_conninfo)
+    apply_current_schema(db_url)
+    return dbname, db_conninfo, db_url
+
+
+def _create_current_sqlite_db() -> tuple[Path, Any]:
+    """Aplica las migraciones SQLite reales y siembra identidad con self-FKs."""
+    temp_dir = tempfile.TemporaryDirectory()
+    db_path = Path(temp_dir.name) / "current_migration.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA foreign_keys = ON")
+    migrations_dir = Path(__file__).resolve().parent.parent / "migrations"
+    for migration in sorted(migrations_dir.glob("[0-9][0-9][0-9]_*.sql")):
+        conn.executescript(migration.read_text(encoding="utf-8"))
+
+    conn.execute(
+        "INSERT OR IGNORE INTO businesses (id, name, slug, active, pending) "
+        "VALUES (1, 'Negocio Test', 'test-slug', 1, 0)"
+    )
+    conn.executemany(
+        "INSERT INTO customers (id, public_id, status) VALUES (?, ?, 'unverified')",
+        [(1, "root-1"), (2, "middle-1"), (3, "leaf-1")],
+    )
+    conn.execute("UPDATE customers SET status='merged', merged_into_id=1 WHERE id=2")
+    conn.execute("UPDATE customers SET status='merged', merged_into_id=2 WHERE id=3")
+    conn.execute(
+        "INSERT INTO customer_channels "
+        "(customer_id, channel, normalized_value, verification_method, verified_at) "
+        "VALUES (3, 'phone', '+5491100000700', 'import', '2099-01-01T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO business_customers "
+        "(business_id, customer_id, link_status, verified_at) "
+        "VALUES (1, 1, 'verified', '2099-01-01T00:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO appointments (id, customer_name, phone, service, appointment_date, "
+        "appointment_time, appointment_end, duration, status, business_id, customer_id) "
+        "VALUES (1, 'Ana', '5551234', 'Corte', '2099-06-15', '10:00', '10:30', 30, "
+        "'confirmed', 1, 3)"
+    )
+    conn.execute(
+        "INSERT INTO identity_backfill_issues "
+        "(business_id, appointment_id, raw_phone, reason) VALUES (1, 1, 'abc', 'invalid')"
+    )
+    conn.execute(
+        "INSERT INTO contact_verifications "
+        "(customer_id, business_id, channel, destination_normalized, purpose, code_hash, expires_at) "
+        "VALUES (1, 1, 'phone', '+5491100000701', 'manage', ?, '2099-01-02T00:00:00')",
+        ("a" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO customer_sessions "
+        "(id, customer_id, token_hash, csrf_hash, absolute_expires_at, idle_expires_at) "
+        "VALUES (1, 1, ?, ?, '2099-01-02T00:00:00', '2099-01-02T00:00:00')",
+        ("b" * 64, "c" * 64),
+    )
+    conn.execute(
+        "INSERT INTO customer_sessions "
+        "(id, customer_id, token_hash, csrf_hash, absolute_expires_at, idle_expires_at, "
+        "rotated_from_id) VALUES (2, 1, ?, ?, '2099-01-02T00:00:00', "
+        "'2099-01-02T00:00:00', 1)",
+        ("d" * 64, "e" * 64),
+    )
+    conn.execute(
+        "INSERT INTO trusted_devices (customer_id, device_token_hash, expires_at) "
+        "VALUES (1, ?, '2099-01-02T00:00:00')",
+        ("f" * 64,),
+    )
+    conn.execute(
+        "INSERT INTO customer_consents (customer_id, business_id, purpose, policy_version) "
+        "VALUES (1, 1, 'marketing', 'v1')"
+    )
+    conn.execute("INSERT INTO audit_log (action, actor_type) VALUES ('x', 'system')")
+    conn.commit()
+    conn.close()
+    return db_path, temp_dir
 
 
 # =====================================================================
@@ -1217,6 +1302,52 @@ def test_rejects_non_empty_target_after_migration(pg_enabled):
 
         with pytest.raises(MigrationTargetNotEmptyError):
             migrate_sqlite_to_postgres(str(db_path), db_conninfo, dry_run=True)
+    finally:
+        temp_dir.cleanup()
+        drop_test_database(pg_enabled, dbname)
+
+
+def test_migrates_customer_identity_self_fks_and_hardening(pg_enabled):
+    """ETL real de 032/033 con self-FKs y triggers de 011 en PostgreSQL."""
+    db_path, temp_dir = _create_current_sqlite_db()
+    dbname, db_conninfo, _ = _setup_pg_current_target(pg_enabled)
+
+    try:
+        report = migrate_sqlite_to_postgres(str(db_path), db_conninfo, dry_run=False)
+        assert report.success
+
+        with connect_autocommit(db_conninfo) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] == 3
+            middle = conn.execute(
+                "SELECT status, merged_into_id FROM customers WHERE id=2"
+            ).fetchone()
+            leaf = conn.execute(
+                "SELECT status, merged_into_id FROM customers WHERE id=3"
+            ).fetchone()
+            assert middle == ("merged", 1)
+            assert leaf == ("merged", 2)
+            assert (
+                conn.execute(
+                    "SELECT customer_id FROM customer_channels WHERE normalized_value='+5491100000700'"
+                ).fetchone()[0]
+                == 3
+            )
+            assert (
+                conn.execute("SELECT rotated_from_id FROM customer_sessions WHERE id=2").fetchone()[
+                    0
+                ]
+                == 1
+            )
+            assert (
+                conn.execute("SELECT customer_id FROM appointments WHERE id=1").fetchone()[0] == 3
+            )
+            assert conn.execute("SELECT COUNT(*) FROM identity_backfill_issues").fetchone()[0] == 1
+            assert (
+                conn.execute(
+                    "SELECT COUNT(*) FROM pg_trigger WHERE tgname LIKE 'trg_%' AND NOT tgisinternal"
+                ).fetchone()[0]
+                >= 9
+            )
     finally:
         temp_dir.cleanup()
         drop_test_database(pg_enabled, dbname)

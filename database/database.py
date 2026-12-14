@@ -72,6 +72,44 @@ def get_connection():
     return connection
 
 
+def get_metrics_business_connection():
+    """Devuelve una conexión al pool de métricas comerciales de solo lectura.
+
+    PostgreSQL (preparado, no activo por defecto): delega en el pool existente
+    de `database/pg_pool.get_metrics_business_pg_pool().getconn()`. El pool se
+    inicializa únicamente cuando `DB_BACKEND == "postgresql"` y la variable
+    `TURNOBOT_METRICS_BUSINESS_PG_URL` está definida.
+
+    SQLite (default): comportamiento actual intacto — devuelve una conexión
+    sqlite3 igual que `get_connection()`. No hay concepto de pool separado en
+    SQLite, por tanto se reutiliza la conexión directa.
+    """
+    if get_backend() == "postgresql":
+        from database.pg_pool import get_metrics_business_pg_pool
+
+        pool = get_metrics_business_pg_pool()
+        if pool is None:
+            from database.pg_pool import MetricsBusinessPoolConfigError
+
+            raise MetricsBusinessPoolConfigError(
+                "TURNOBOT_METRICS_BUSINESS_PG_URL no está configurada; "
+                "el pool de métricas comerciales permanece deshabilitado"
+            )
+        # PgConnectionProxy traduce connection.close() -> pool.putconn()
+        # (ciclo de vida: checkout -> uso -> close -> devolución). Idempotente.
+        return pool.getconn()
+
+    # --- SQLite (default) ---
+    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DATABASE_PATH, timeout=10, check_same_thread=False)
+    connection.execute("PRAGMA busy_timeout = 10000")
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.row_factory = sqlite3.Row
+
+    return connection
+
+
 def appointment_day_ordinal(appointment_date):
     """Días desde la epoch gregoriana para un 'YYYY-MM-DD' o datetime.date.
 

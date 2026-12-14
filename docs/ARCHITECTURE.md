@@ -2,7 +2,7 @@
 
 ## Resumen
 
-TurnoBot es una aplicación SaaS multi-tenant para gestión de turnos y reservas, construida con **Flask 3.1** y **PostgreSQL 16**, desplegada en **AWS EC2 (us-east-2)** con **Waitress** como servidor WSGI.
+TurnoBot es una aplicación SaaS multi-tenant para gestión de turnos y reservas, construida con **Flask 3.1** y **PostgreSQL 18.7**, desplegada en **AWS EC2 (us-east-2)** con **Waitress** como servidor WSGI.
 
 ## Componentes Principales
 
@@ -58,7 +58,7 @@ TurnoBot es una aplicación SaaS multi-tenant para gestión de turnos y reservas
 - **Systemd**: `turnobot.service`, timers backup/verify/health.
 - **Health checks**: `/health` (DB + app) cada 5 min (`turnobot-healthcheck.timer`).
 - **S3**: bucket `turnobot-backups-528120377808-us-east-2-an` (instance profile, sin claves estáticas).
-- **PostgreSQL 16** local en EC2 (datos + WAL en mismo disco).
+- **PostgreSQL 18.7** local en EC2 (datos + WAL en mismo disco).
 
 ## Flujos Críticos
 

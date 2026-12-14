@@ -63,6 +63,16 @@ def manifest_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(backup_retention.MANIFEST_KEY_ENV, "fixture-key-not-a-production-secret")
 
 
+@pytest.fixture(autouse=True)
+def isolated_retention_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Aislamiento entre workers de xdist: cada test usa su propio archivo de
+    # bloqueo dentro de tmp_path, ejercitando el mecanismo real (flock/msvcrt)
+    # sin competir por el lock global del sistema.
+    lock_path = tmp_path / "turnobot-backup-retention.lock"
+    monkeypatch.setattr(backup_retention, "DEFAULT_LOCK_PATH", lock_path)
+    monkeypatch.setattr(backup_retention, "DEFAULT_WINDOWS_LOCK_PATH", lock_path)
+
+
 def ok_runner(path: Path) -> None:
     return None
 

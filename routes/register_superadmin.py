@@ -12,6 +12,7 @@ from routes.superadmin import (
     superadmin_ia_probar,
     superadmin_login,
     superadmin_logout,
+    superadmin_metrics,
     superadmin_negocios_activar,
     superadmin_negocios_aprobar,
     superadmin_negocios_crear,
@@ -53,6 +54,12 @@ def register(app):
         "/superadmin/auditoria",
         endpoint="superadmin_audit",
         view_func=superadmin_audit,
+        methods=["GET"],
+    )
+    app.add_url_rule(
+        "/superadmin/metricas",
+        endpoint="superadmin_metrics",
+        view_func=superadmin_metrics,
         methods=["GET"],
     )
     app.add_url_rule(

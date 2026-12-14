@@ -103,8 +103,8 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 177)
-        self.assertEqual(len(endpoints), 138)
+        self.assertEqual(len(rules), 178)
+        self.assertEqual(len(endpoints), 139)
 
         for endpoint in (
             "health",
