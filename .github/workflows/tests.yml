@@ -209,6 +209,9 @@ jobs:
               "tests.test_metrics_business_pg::test_invalid_inputs_are_rejected",
               "tests.test_metrics_business_pg::test_search_path_and_temp_object_spoofing_are_inert",
               "tests.test_metrics_business_pg::test_untrusted_role_cannot_create_or_assume_owners",
+              # A-11.46 live integration needs a disposable PostgreSQL via
+              # TURNOBOT_A1146_* env; module-level skip otherwise.
+              "tests.test_a1146_integration_live",
           }
           junit_file = "/tmp/tests_junit.xml"
 
