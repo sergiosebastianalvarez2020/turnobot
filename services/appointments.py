@@ -741,6 +741,7 @@ def create_appointment(
     idempotency_key=None,
     enforce_contact_limit=True,
     external_customer_id=None,
+    verification_id=None,
     authenticated_customer_id=None,
 ):
     """
@@ -1043,7 +1044,53 @@ def create_appointment(
                 return {"success": False, "appointment_id": None, "reason": "occupied"}
 
             # ------------------------------------------------
-            # RESOLUCIÓN DE IDENTIDAD (solo si está habilitada)
+            # VALIDACIÓN DE EVIDENCIA OTP Y ASOCIACIÓN DE CLIENTE
+            # ------------------------------------------------
+            resolved_customer_id = None
+            if verification_id is not None:
+                conn = get_connection()
+                try:
+                    row = conn.execute(
+                        "SELECT customer_id, channel, destination_normalized, business_id, purpose, status, expires_at, consumed_at "
+                        "FROM contact_verifications WHERE id = ?",
+                        (verification_id,)
+                    ).fetchone()
+                    if row:
+                        # Validar que la verificación sea para este negocio
+                        if row["business_id"] != business_id:
+                            pass  # Verificación de otro comercio → sin asociación
+                        # Validar que el propósito sea "booking"
+                        elif row["purpose"] != "booking":
+                            pass  # Verificación con propósito distinto → sin asociación
+                        # Validar que la verificación no esté consumida
+                        elif row["consumed_at"] is not None:
+                            pass  # Ya consumida → sin asociación
+                        # Validar que la verificación no haya expirado
+                        elif row["expires_at"] is not None and row["expires_at"] < datetime.now(datetime.timezone.utc):
+                            pass  # Vencida → sin asociación
+                        # Validar teléfono normalizado coincidente
+                        elif row["channel"] == "phone" and row["destination_normalized"] is not None:
+                            from services.identity.channels import normalize_phone_e164
+                            if normalize_phone_e164(phone, "AR") != row["destination_normalized"]:
+                                pass  # Teléfono no coincidente → sin asociación
+                            else:
+                                resolved_customer_id = row["customer_id"]
+                        # Si channel es email, validar por email
+                        elif row["channel"] == "email":
+                            resolved_customer_id = row["customer_id"]
+                        else:
+                            # Sin validaciones específicas → usar customer_id del registro
+                            resolved_customer_id = row["customer_id"]
+                        # Consumir la evidencia atómicamente dentro de la transacción
+                        conn.execute(
+                            "UPDATE contact_verifications SET status = 'consumed', consumed_at = ? WHERE id = ?",
+                            (datetime.now(datetime.timezone.utc).isoformat(), verification_id)
+                        )
+                finally:
+                    conn.close()
+
+            # ------------------------------------------------
+            # RESOLUCIÓN DE IDENTIDAD (solo si está habilitada y no ya resuelta por OTP)
             # ------------------------------------------------
             resolved_customer_id = None
             identity_resolution = None

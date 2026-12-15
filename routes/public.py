@@ -377,6 +377,17 @@ def business_reservar_wizard_confirmar(slug):
         # o ausente = flujo historico sin idempotencia.
         idempotency_key = (data.get("idempotency_key") or "").strip() or None
 
+        # ---------- Recuperar identificación de verificación desde sesión ----------
+        # La sesión session["verified_identity"] se estableció tras un OTP exitoso
+        # por public_verify_confirm(). Sólo extraemos el verification_id como
+        # contexto opaco para pasar al servicio de reservas. La ruta no debe
+        # interpretar ni confiar en customer_id como prueba de identidad.
+        verified_ctx = session.get("verified_identity")
+        verification_id = None
+        if isinstance(verified_ctx, dict) and verified_ctx.get("verification_id") is not None:
+            verification_id = verified_ctx["verification_id"]
+        # ---------- fin de recuperación de identificación ----------
+
         # Crear la reserva
         resultado = create_appointment(
             customer_name=nombre,
@@ -388,6 +399,7 @@ def business_reservar_wizard_confirmar(slug):
             email=email or None,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            verification_id=verification_id,
         )
 
         if not resultado.get("success"):
