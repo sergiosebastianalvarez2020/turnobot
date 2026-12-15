@@ -116,7 +116,18 @@ files = [
     "services/identity/consent.py",
     "services/identity/business_customers.py",
     "services/identity/resolution.py",
+    "routes/public.py",
+    "routes/register_public_api.py",
+    "services/appointments.py",
+    "services/whatsapp/flows.py",
+    "tests/test_application_factory.py",
+    "tests/test_standalone_create_app.py",
+    "tests/test_identity_delivery_and_public.py",
+    "tests/test_identity_multichannel_integration.py",
+    "tests/test_identity_verification_flow.py",
+    "tests/test_public_otp_endpoints.py",
     "tests/test_identity_services.py",
+    "tests_pg/test_helpers_security.py",
     "tests_pg/test_identity_services_pg.py",
 ]
 # Incremental: solo los módulos listados exigen anotaciones. El resto del

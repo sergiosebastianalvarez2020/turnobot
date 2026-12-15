@@ -103,8 +103,8 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 178)
-        self.assertEqual(len(endpoints), 139)
+        self.assertEqual(len(rules), 182)
+        self.assertEqual(len(endpoints), 143)
 
         for endpoint in (
             "health",
@@ -114,6 +114,10 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
             "business_reservar_wizard_fecha",
             "business_reservar_wizard_datos",
             "business_reservar_wizard_confirmar",
+            "public_verify_request",
+            "business_public_verify_request",
+            "public_verify_confirm",
+            "business_public_verify_confirm",
             "login",
             "registro",
             "admin",
