@@ -377,13 +377,6 @@ def business_reservar_wizard_confirmar(slug):
         # o ausente = flujo historico sin idempotencia.
         idempotency_key = (data.get("idempotency_key") or "").strip() or None
 
-        verified_ctx = session.get("verified_identity")
-        authenticated_customer_id = (
-            verified_ctx.get("customer_id")
-            if isinstance(verified_ctx, dict) and verified_ctx.get("business_id") == business_id
-            else None
-        )
-
         # Crear la reserva
         resultado = create_appointment(
             customer_name=nombre,
@@ -395,7 +388,6 @@ def business_reservar_wizard_confirmar(slug):
             email=email or None,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
-            authenticated_customer_id=authenticated_customer_id,
         )
 
         if not resultado.get("success"):
