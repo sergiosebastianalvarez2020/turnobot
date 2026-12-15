@@ -11,7 +11,18 @@
         email: ''
     };
 
-    const slug = typeof BUSINESS_SLUG !== 'undefined' ? BUSINESS_SLUG : null;
+    const otpState = {
+        verificationId: null,
+        verified: false,
+        requestPending: false,
+        confirmPending: false
+    };
+
+    const getSlug = () => {
+        if (typeof BUSINESS_SLUG !== 'undefined' && BUSINESS_SLUG) return BUSINESS_SLUG;
+        const m = window.location.pathname.match(/^\/b\/([^/]+)/);
+        return m ? m[1] : null;
+    };
     const isRoot = window.location.pathname === '/' || window.location.pathname.match(/^\/b\/[^\/]*$/) === null;
 
     function showError(message) {
@@ -58,6 +69,11 @@
                 backButton.style.display = 'flex';
             }
         }
+        if (step === 4) {
+            initFormFromPage();
+            updateConfirmation();
+            validateForm();
+        }
     }
 
     function nextStep(step) {
@@ -69,6 +85,7 @@
         }
         clearError();
         if (step === 2) {
+            initCalendar();
             loadAvailability();
         }
         if (step === 4) {
@@ -179,6 +196,7 @@
         if (loading) loading.style.display = 'block';
         if (timeGrid) timeGrid.style.display = 'none';
 
+        const slug = getSlug();
         const apiBase = slug ? '/b/' + slug : '';
         const url = apiBase + '/api/disponibilidad/' + form.fecha;
 
@@ -260,9 +278,24 @@
         }
     }
 
+    function initFormFromPage() {
+        const params = new URLSearchParams(window.location.search);
+        form.servicio = form.servicio || document.getElementById('formServicio')?.value || params.get('servicio') || null;
+        form.fecha = form.fecha || document.getElementById('formFecha')?.value || params.get('fecha') || null;
+        form.hora = form.hora || document.getElementById('formHora')?.value || params.get('hora') || null;
+        form.resourceId = form.resourceId || document.getElementById('formResourceId')?.value || null;
+        const nombre = document.getElementById('nombre');
+        const telefono = document.getElementById('telefono');
+        const email = document.getElementById('email');
+        if (nombre && nombre.value) form.nombre = nombre.value.trim();
+        if (telefono && telefono.value) form.telefono = telefono.value.replace(/\D/g, '');
+        if (email && email.value) form.email = email.value.trim();
+    }
+
     function setupFormValidation() {
         const nombre = document.getElementById('nombre');
         const telefono = document.getElementById('telefono');
+        const email = document.getElementById('email');
         const nextBtn = document.getElementById('nextToStep4');
 
         if (nombre) {
@@ -280,10 +313,39 @@
                 validateForm();
             });
         }
-
-        if (nextBtn) {
-            nextBtn.disabled = true;
+        if (email) {
+            email.addEventListener('input', function() {
+                form.email = email.value.trim();
+            });
         }
+
+        initFormFromPage();
+        if (nextBtn) {
+            validateForm();
+        }
+    }
+
+    function otpRequired() {
+        return !!document.getElementById('otpBox');
+    }
+
+    function setOtpStatus(id, message, isError) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = message || '';
+        el.style.color = isError ? '#b91c1c' : 'var(--text-secondary)';
+    }
+
+    function resetOtpVerification() {
+        otpState.verificationId = null;
+        otpState.verified = false;
+        const confirmStatus = document.getElementById('otpConfirmStatus');
+        if (confirmStatus) {
+            confirmStatus.textContent = '';
+            confirmStatus.style.color = 'var(--text-secondary)';
+        }
+        const codeInput = document.getElementById('otpCode');
+        if (codeInput) codeInput.value = '';
     }
 
     function validateForm() {
@@ -295,18 +357,152 @@
 
         const nombreValid = nombre.value.trim().length >= 2;
         const telefonoValid = telefono.value.trim().length >= 7 && /^\d+$/.test(telefono.value.trim());
+        const otpOk = !otpRequired() || otpState.verified;
+        const step3Valid = nombreValid && telefonoValid && otpOk;
 
-        nextBtn.disabled = !(nombreValid && telefonoValid);
+        nextBtn.disabled = !step3Valid;
+
+        const confirmBtn = document.getElementById('confirmButton');
+        if (confirmBtn) {
+            const step4Valid = step3Valid && !!form.servicio && !!form.fecha && !!form.hora;
+            confirmBtn.disabled = !step4Valid;
+        }
+    }
+
+    async function requestOtp() {
+        if (!otpRequired() || otpState.requestPending) return;
+        clearError();
+        const telefono = document.getElementById('telefono');
+        const csrfToken = document.querySelector('input[name="csrf_token"]')?.value || '';
+        const destination = telefono ? telefono.value.trim() : '';
+        if (!destination || destination.length < 7) {
+            setOtpStatus('otpRequestStatus', 'Ingresá un teléfono válido antes de solicitar el código.', true);
+            return;
+        }
+        otpState.requestPending = true;
+        const btn = document.getElementById('otpRequestBtn');
+        if (btn) { btn.disabled = true; btn.textContent = 'Enviando...'; }
+        setOtpStatus('otpRequestStatus', 'Solicitando código...', false);
+        try {
+            const slug = getSlug();
+        const apiBase = slug ? '/b/' + slug : '';
+            const resp = await fetch(apiBase + '/api/verify/request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    csrf_token: csrfToken,
+                    channel: 'phone',
+                    destination: destination,
+                    purpose: 'booking'
+                })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data && data.ok && data.verification_id) {
+                otpState.verificationId = data.verification_id;
+                otpState.verified = false;
+                setOtpStatus('otpRequestStatus', 'Código enviado. Revisalo e ingresalo para confirmar.', false);
+                setOtpStatus('otpConfirmStatus', '', false);
+            } else {
+                setOtpStatus('otpRequestStatus', (data && data.error) ? data.error : 'No se pudo enviar el código.', true);
+            }
+        } catch (e) {
+            setOtpStatus('otpRequestStatus', 'Error al solicitar el código.', true);
+        } finally {
+            otpState.requestPending = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Enviar código'; }
+            validateForm();
+        }
+    }
+
+    async function confirmOtp() {
+        if (!otpRequired() || otpState.confirmPending) return;
+        clearError();
+        const csrfToken = document.querySelector('input[name="csrf_token"]')?.value || '';
+        const code = (document.getElementById('otpCode')?.value || '').trim();
+        if (!otpState.verificationId) {
+            setOtpStatus('otpConfirmStatus', 'Primero solicitá un código.', true);
+            return;
+        }
+        if (!code) {
+            setOtpStatus('otpConfirmStatus', 'Ingresá el código recibido.', true);
+            return;
+        }
+        otpState.confirmPending = true;
+        const btn = document.getElementById('otpConfirmBtn');
+        if (btn) { btn.disabled = true; btn.textContent = 'Confirmando...'; }
+        setOtpStatus('otpConfirmStatus', 'Verificando código...', false);
+        try {
+            const slug = getSlug();
+        const apiBase = slug ? '/b/' + slug : '';
+            const resp = await fetch(apiBase + '/api/verify/confirm', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    csrf_token: csrfToken,
+                    verification_id: otpState.verificationId,
+                    code: code,
+                    purpose: 'booking',
+                    consent_granted: true
+                })
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && data && data.ok) {
+                otpState.verified = true;
+                setOtpStatus('otpConfirmStatus', 'Contacto verificado correctamente.', false);
+            } else {
+                otpState.verified = false;
+                setOtpStatus('otpConfirmStatus', (data && data.error) ? data.error : 'No se pudo confirmar el código.', true);
+            }
+        } catch (e) {
+            otpState.verified = false;
+            setOtpStatus('otpConfirmStatus', 'Error al confirmar el código.', true);
+        } finally {
+            otpState.confirmPending = false;
+            if (btn) { btn.disabled = false; btn.textContent = 'Confirmar código'; }
+            validateForm();
+        }
+    }
+
+    function setupOtp() {
+        if (!otpRequired()) return;
+        const reqBtn = document.getElementById('otpRequestBtn');
+        const confBtn = document.getElementById('otpConfirmBtn');
+        const tel = document.getElementById('telefono');
+        const code = document.getElementById('otpCode');
+        if (reqBtn) reqBtn.addEventListener('click', function() { requestOtp(); });
+        if (confBtn) confBtn.addEventListener('click', function() { confirmOtp(); });
+        if (tel) tel.addEventListener('input', function() {
+            // Si cambia el teléfono luego de verificar, se invalida la verificación local.
+            if (otpState.verified || otpState.verificationId) {
+                resetOtpVerification();
+                setOtpStatus('otpRequestStatus', 'El teléfono cambió. Solicitá un nuevo código.', false);
+                validateForm();
+            }
+        });
+        if (code) code.addEventListener('input', function() {
+            if (otpState.verified) {
+                otpState.verified = false;
+                setOtpStatus('otpConfirmStatus', '', false);
+                validateForm();
+            }
+        });
     }
 
     function submitReservation() {
         clearError();
+        if (otpRequired() && !otpState.verified) {
+            showError('Confirmá tu código de verificación antes de reservar.');
+            return;
+        }
         const confirmBtn = document.getElementById('confirmButton');
         if (confirmBtn) {
             confirmBtn.disabled = true;
             confirmBtn.textContent = 'Reservando...';
         }
 
+        const slug = getSlug();
         const apiBase = slug ? '/b/' + slug : '';
         const csrfToken = document.querySelector('input[name="csrf_token"]')?.value || '';
 
@@ -354,7 +550,7 @@
                 }
 
                 if (data.success) {
-                    window.location.href = apiBase + '/?reserva=ok';
+                    window.location.href = apiBase + '?reserva=ok';
                 } else {
                     if (data.code === 'email_required') {
                         showError(data.error || 'El email es obligatorio para poder enviarte la confirmación del turno.');
@@ -376,7 +572,11 @@
             });
     }
 
+    let calendarInitialized = false;
+
     function initCalendar() {
+        if (calendarInitialized) return;
+        calendarInitialized = true;
         let currentDate = new Date();
         let selectedDate = null;
 
@@ -482,6 +682,7 @@
 
     document.addEventListener('DOMContentLoaded', function() {
         setupFormValidation();
+        setupOtp();
 
         const currentStep = parseInt(typeof CURRENT_STEP !== 'undefined' ? CURRENT_STEP : '1');
         if (currentStep && currentStep > 1) {
