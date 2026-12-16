@@ -107,7 +107,8 @@ def test_request_and_confirm_otp_sets_session(otp_app, monkeypatch: pytest.Monke
     )
     assert r_bad.status_code == 400
 
-    # 4. Código válido -> 200 y establece session["verified_identity"] ignorando customer_id arbitrario
+    # 4. Código válido -> 200 y establece session["verified_identity"] usando
+    #    solo el identificador opaco del servidor (ignora customer_id arbitrario).
     r_ok = client.post(
         "/verify/confirm",
         json={
@@ -123,8 +124,8 @@ def test_request_and_confirm_otp_sets_session(otp_app, monkeypatch: pytest.Monke
         vi = sess.get("verified_identity")
         assert vi is not None
         assert vi["business_id"] == 101
-        assert vi["customer_id"] != 999999
         assert vi["verification_id"] == vid
+        assert "customer_id" not in vi
 
 
 def test_request_disabled_business_rejected(otp_app):
@@ -198,7 +199,7 @@ def test_request_delivery_error_handled(otp_app, monkeypatch: pytest.MonkeyPatch
 def test_confirm_verification_error_handled(otp_app):
     app, _ = otp_app
     client = app.test_client()
-    # Non-existent verification_id -> VerificationError from verify_challenge_code
+    # Non-existent verification_id -> VerificationError from validate_challenge_code
     r = client.post(
         "/verify/confirm",
         json={"csrf_token": "valid-csrf", "verification_id": 99999, "code": "123456"},

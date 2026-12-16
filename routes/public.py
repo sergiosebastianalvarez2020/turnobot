@@ -384,7 +384,11 @@ def business_reservar_wizard_confirmar(slug):
         # interpretar ni confiar en customer_id como prueba de identidad.
         verified_ctx = session.get("verified_identity")
         verification_id = None
-        if isinstance(verified_ctx, dict) and verified_ctx.get("verification_id") is not None:
+        if (
+            isinstance(verified_ctx, dict)
+            and verified_ctx.get("verification_id") is not None
+            and verified_ctx.get("business_id") == business_id
+        ):
             verification_id = verified_ctx["verification_id"]
         # ---------- fin de recuperación de identificación ----------
 
@@ -430,9 +434,17 @@ def business_reservar_wizard_confirmar(slug):
                     "El nombre y apellido deben tener al menos 2 caracteres.",
                 ),
                 "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
+                "invalid_verification": (
+                    "invalid_verification",
+                    "La verificación del contacto no es válida o ya fue utilizada.",
+                ),
             }
             code, msg = code_map.get(reason, ("INTERNAL_ERROR", "No se pudo realizar la reserva."))
             return jsonify({"success": False, "code": code, "reason": reason, "error": msg}), 400
+
+        # La evidencia OTP se consumió dentro de la transacción de la reserva.
+        # Se retira de la sesión para que no pueda reutilizarse en otro turno.
+        session.pop("verified_identity", None)
 
         # Replay idempotente: el turno ya existe (misma clave). No se reenvian
         # los emails de confirmacion, que el cliente ya recibio.
@@ -579,7 +591,11 @@ def public_verify_confirm(application):
     from services.identity.channels import add_channel, verify_channel
     from services.identity.consent import grant_consent, has_consent
     from services.identity.registry import create_customer, find_customer_by_verified_channel
-    from services.identity.verification import VerificationError, verify_challenge_code
+    from services.identity.verification import (
+        VerificationError,
+        mark_challenge_confirmed,
+        validate_challenge_code,
+    )
 
     data = request.get_json(silent=True) or {}
     if not valid_csrf_token(data.get("csrf_token")):
@@ -600,12 +616,14 @@ def public_verify_confirm(application):
     conn = get_connection()
     try:
         try:
-            row = verify_challenge_code(
+            row = validate_challenge_code(
                 conn, verification_id, code, business_id=business_id, purpose=purpose
             )
             channel = row["channel"]
             dest = row["destination_normalized"]
-            cid = find_customer_by_verified_channel(conn, channel, dest)
+            cid = row.get("customer_id")
+            if cid is None:
+                cid = find_customer_by_verified_channel(conn, channel, dest)
             if cid is None:
                 cid = create_customer(conn)
                 ch_id = add_channel(conn, cid, channel, dest)
@@ -618,6 +636,9 @@ def public_verify_confirm(application):
                 grant_consent(
                     conn, cid, "identity_link", "v1", business_id=business_id, source="web_otp"
                 )
+            mark_challenge_confirmed(
+                conn, verification_id, business_id=business_id, customer_id=cid, purpose=purpose
+            )
             conn.commit()
         except (IdentityNotEnabledError, VerificationError) as exc:
             conn.rollback()
@@ -625,9 +646,5 @@ def public_verify_confirm(application):
     finally:
         conn.close()
 
-    session["verified_identity"] = {
-        "customer_id": cid,
-        "business_id": business_id,
-        "verification_id": verification_id,
-    }
+    session["verified_identity"] = {"business_id": business_id, "verification_id": verification_id}
     return jsonify({"ok": True, "verified": True}), 200

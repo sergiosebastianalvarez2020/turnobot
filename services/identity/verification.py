@@ -11,11 +11,18 @@ from typing import Any
 
 from database.customer_identity import is_identity_enabled
 from services.identity.business_customers import IdentityNotEnabledError
-from services.identity.channels import normalize_phone_e164
+from services.identity.channels import ChannelError, normalize_phone_e164
 
 
 class VerificationError(Exception):
     """Error al crear o validar un desafío de verificación."""
+
+
+# Marca en ``evidence_ref`` que un código OTP fue validado. El esquema real solo
+# admite los estados pending/consumed/expired/locked/revoked, así que la
+# confirmación se conserva como evidencia pendiente marcada y el consumo real
+# ocurre recién en la transacción que crea la reserva.
+CONFIRMED_EVIDENCE_PREFIX = "otp-confirmed:"
 
 
 def _get_otp_secret() -> bytes:
@@ -104,18 +111,25 @@ def create_verification_challenge(
     return int(cur.lastrowid), code
 
 
-def verify_challenge_code(
-    conn: Any, verification_id: int, code: str, *, business_id: int, purpose: str = "booking"
-) -> dict[str, Any]:
-    """Valida y consume atómicamente un desafío de ``contact_verifications``."""
+def _parse_expiry(value: Any) -> datetime:
+    expires_dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if expires_dt.tzinfo is None:
+        expires_dt = expires_dt.replace(tzinfo=UTC)
+    return expires_dt
+
+
+def _load_and_validate_challenge(
+    conn: Any, verification_id: int, code: str, *, business_id: int, purpose: str
+) -> Any:
+    """Carga y valida el código sin consumir la evidencia."""
     if not is_identity_enabled(conn, business_id):
         raise IdentityNotEnabledError(f"Identidad deshabilitada para comercio {business_id}")
 
     row = conn.execute(
         "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
-        "code_hash, attempts, max_attempts, status, expires_at, consumed_at "
+        "code_hash, attempts, max_attempts, status, expires_at, consumed_at, evidence_ref "
         "FROM contact_verifications WHERE id = ?",
-        (verification_id,),
+        (int(verification_id),),
     ).fetchone()
     if row is None:
         raise VerificationError("Desafío de verificación no encontrado")
@@ -127,21 +141,17 @@ def verify_challenge_code(
         raise VerificationError(f"Desafío en estado '{row['status']}'")
 
     now = datetime.now(UTC)
-    expires_raw = row["expires_at"]
-    expires_dt = (
-        datetime.fromisoformat(expires_raw) if isinstance(expires_raw, str) else expires_raw
-    )
-    if expires_dt.tzinfo is None:
-        expires_dt = expires_dt.replace(tzinfo=UTC)
-    if expires_dt <= now:
+    if _parse_expiry(row["expires_at"]) <= now:
         conn.execute(
-            "UPDATE contact_verifications SET status = 'expired' WHERE id = ?", (verification_id,)
+            "UPDATE contact_verifications SET status = 'expired' WHERE id = ?",
+            (int(verification_id),),
         )
         raise VerificationError("Desafío vencido")
 
     if row["attempts"] >= row["max_attempts"]:
         conn.execute(
-            "UPDATE contact_verifications SET status = 'locked' WHERE id = ?", (verification_id,)
+            "UPDATE contact_verifications SET status = 'locked' WHERE id = ?",
+            (int(verification_id),),
         )
         raise VerificationError("Máximo de intentos alcanzado")
 
@@ -157,16 +167,134 @@ def verify_challenge_code(
         new_status = "locked" if new_attempts >= int(row["max_attempts"]) else "pending"
         conn.execute(
             "UPDATE contact_verifications SET attempts = ?, status = ? WHERE id = ?",
-            (new_attempts, new_status, verification_id),
+            (new_attempts, new_status, int(verification_id)),
         )
         raise VerificationError("Código de verificación incorrecto")
 
+    return row
+
+
+def validate_challenge_code(
+    conn: Any, verification_id: int, code: str, *, business_id: int, purpose: str = "booking"
+) -> dict[str, Any]:
+    """Valida un código OTP sin consumir la evidencia.
+
+    La evidencia queda pendiente y marcada como confirmada para que la creación
+    de la reserva la consuma exactamente una vez dentro de su transacción.
+    """
+    row = _load_and_validate_challenge(
+        conn, verification_id, code, business_id=business_id, purpose=purpose
+    )
+    return dict(row)
+
+
+def verify_challenge_code(
+    conn: Any, verification_id: int, code: str, *, business_id: int, purpose: str = "booking"
+) -> dict[str, Any]:
+    """Valida y consume atómicamente un desafío de ``contact_verifications``."""
+    row = _load_and_validate_challenge(
+        conn, verification_id, code, business_id=business_id, purpose=purpose
+    )
+
+    now = datetime.now(UTC)
     cur = conn.execute(
         "UPDATE contact_verifications SET status = 'consumed', consumed_at = ? "
-        "WHERE id = ? AND status = 'pending'",
-        (now.isoformat(), verification_id),
+        "WHERE id = ? AND status = 'pending' AND consumed_at IS NULL",
+        (now.isoformat(), int(verification_id)),
     )
     if cur.rowcount == 0:
         raise VerificationError("El desafío ya fue consumido")
 
     return dict(row)
+
+
+def mark_challenge_confirmed(
+    conn: Any, verification_id: int, *, business_id: int, customer_id: int, purpose: str = "booking"
+) -> None:
+    """Persiste la identidad resuelta y marca la evidencia como confirmada.
+
+    No consume la evidencia: eso ocurre en ``consume_verification_for_booking``
+    dentro de la transacción que crea la reserva.
+    """
+    marker = f"{CONFIRMED_EVIDENCE_PREFIX}{datetime.now(UTC).isoformat()}"
+    cur = conn.execute(
+        "UPDATE contact_verifications SET customer_id = ?, evidence_ref = ? "
+        "WHERE id = ? AND business_id = ? AND purpose = ? "
+        "AND status = 'pending' AND consumed_at IS NULL",
+        (int(customer_id), marker, int(verification_id), int(business_id), purpose),
+    )
+    if cur.rowcount == 0:
+        raise VerificationError("No se pudo conservar la evidencia verificada")
+
+
+def consume_verification_for_booking(
+    conn: Any,
+    verification_id: int,
+    *,
+    business_id: int,
+    phone: str | None = None,
+    email: str | None = None,
+    purpose: str = "booking",
+    region: str = "AR",
+) -> int:
+    """Valida y consume la evidencia OTP dentro de la transacción de la reserva.
+
+    Devuelve el ``customer_id`` verificado por OTP. La evidencia debe haber sido
+    confirmada previamente, pertenecer al comercio/finalidad indicados, no estar
+    vencida ni consumida y coincidir con el canal/destino de la reserva.
+    """
+    row = conn.execute(
+        "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
+        "status, expires_at, consumed_at, evidence_ref "
+        "FROM contact_verifications WHERE id = ?",
+        (int(verification_id),),
+    ).fetchone()
+    if row is None:
+        raise VerificationError("Desafío de verificación no encontrado")
+
+    if row["business_id"] != business_id:
+        raise VerificationError("La verificación pertenece a otro comercio")
+    if row["purpose"] != purpose:
+        raise VerificationError("Finalidad de verificación inválida")
+    if row["status"] != "pending" or row["consumed_at"] is not None:
+        raise VerificationError("La verificación ya fue utilizada")
+
+    if _parse_expiry(row["expires_at"]) <= datetime.now(UTC):
+        raise VerificationError("Desafío vencido")
+
+    if not str(row["evidence_ref"] or "").startswith(CONFIRMED_EVIDENCE_PREFIX):
+        raise VerificationError("La verificación no fue confirmada")
+
+    customer_id = row["customer_id"]
+    if customer_id is None:
+        raise VerificationError("La verificación no tiene identidad asociada")
+
+    channel = row["channel"]
+    destination = row["destination_normalized"]
+    if channel == "phone":
+        if not phone:
+            raise VerificationError("La reserva no incluye el teléfono verificado")
+        try:
+            normalized_phone = normalize_phone_e164(phone, region)
+        except ChannelError as exc:
+            raise VerificationError("El teléfono no coincide con la verificación") from exc
+        if normalized_phone != destination:
+            raise VerificationError("El teléfono no coincide con la verificación")
+    elif channel == "email":
+        if not email:
+            raise VerificationError("La reserva no incluye el email verificado")
+        if email.strip().lower() != destination:
+            raise VerificationError("El email no coincide con la verificación")
+    else:
+        raise VerificationError("Canal de verificación no soportado")
+
+    now = datetime.now(UTC)
+    cur = conn.execute(
+        "UPDATE contact_verifications SET status = 'consumed', consumed_at = ? "
+        "WHERE id = ? AND status = 'pending' AND consumed_at IS NULL",
+        (now.isoformat(), int(verification_id)),
+    )
+    if cur.rowcount == 0:
+        raise VerificationError("La verificación ya fue utilizada")
+
+    return int(customer_id)
