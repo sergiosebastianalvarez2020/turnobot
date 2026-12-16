@@ -480,6 +480,25 @@
                         <label class="form-label">Email (para confirmación)</label>
                         <input type="email" name="email" id="email" class="form-input" placeholder="Ej: tu@email.com">
                     </div>
+
+                    {% if identity_verification_enabled %}
+                    <div class="otp-box" id="otpBox" style="margin-top:18px;padding:16px;border:1px solid var(--blue-border);border-radius:12px;background:var(--blue-50);">
+                        <div class="step-title" style="font-size:14px;margin-bottom:6px;">Verificación de contacto</div>
+                        <p class="step-subtitle" style="margin-bottom:12px;">Te enviaremos un código al teléfono indicado para confirmar tu identidad antes de reservar.</p>
+                        <div class="form-row" style="margin-bottom:10px;">
+                            <button type="button" class="btn btn-secondary" id="otpRequestBtn">Enviar código</button>
+                        </div>
+                        <div id="otpRequestStatus" class="step-subtitle" style="margin-bottom:10px;min-height:18px;"></div>
+                        <div class="form-row" style="margin-bottom:10px;">
+                            <label class="form-label" for="otpCode">Código recibido</label>
+                            <input type="text" name="otp_code" id="otpCode" class="form-input" inputmode="numeric" autocomplete="one-time-code" placeholder="Código de 6 dígitos" maxlength="6">
+                        </div>
+                        <div class="form-row" style="margin-bottom:0;display:flex;gap:10px;align-items:center;">
+                            <button type="button" class="btn btn-secondary" id="otpConfirmBtn">Confirmar código</button>
+                            <span id="otpConfirmStatus" class="step-subtitle" style="margin:0;min-height:18px;"></span>
+                        </div>
+                    </div>
+                    {% endif %}
                 </form>
             </div>
             <div class="wizard-actions">

@@ -88,14 +88,18 @@ def create_customer(conn: Any, *, display_name: str = "", status: str = "unverif
     now = _now_ts()
 
     if _is_postgres(conn):
-        row = conn.execute(
+        cur = conn.execute(
             f"INSERT INTO customers (public_id, display_name, status, created_at, updated_at) "
             f"VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, {placeholder}) "
             f"RETURNING id",
             (public_id, display_name, status, now, now),
-        ).fetchone()
+        )
+        row = cur.fetchone()
         if row is None:
-            raise IdentityError("No se pudo crear la identidad global")
+            last_id = getattr(cur, "lastrowid", None)
+            if last_id is None:
+                raise IdentityError("No se pudo crear la identidad global")
+            return int(last_id)
         return int(row[0])
 
     cursor = conn.execute(

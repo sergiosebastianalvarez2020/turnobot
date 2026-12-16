@@ -112,7 +112,7 @@ def create_provisional_link(
         )
 
     if _is_postgres(conn):
-        row = conn.execute(
+        cur = conn.execute(
             f"INSERT INTO business_customers "
             f"(business_id, provisional_phone_e164, display_name, link_status, "
             f"first_seen_at, last_seen_at) "
@@ -120,9 +120,13 @@ def create_provisional_link(
             f"{placeholder}, {placeholder}) "
             f"RETURNING id",
             (int(business_id), provisional_phone_e164, display_name, now, now),
-        ).fetchone()
+        )
+        row = cur.fetchone()
         if row is None:
-            raise BusinessCustomerError("No se pudo crear el vínculo provisional")
+            last_id = getattr(cur, "lastrowid", None)
+            if last_id is None:
+                raise BusinessCustomerError("No se pudo crear el vínculo provisional")
+            return int(last_id)
         return int(row[0])
 
     cursor = conn.execute(
@@ -241,7 +245,7 @@ def _insert_verified_link(
 ) -> int:
     """Crea un nuevo vínculo verificado sin provisional previo."""
     if _is_postgres(conn):
-        row = conn.execute(
+        cur = conn.execute(
             f"INSERT INTO business_customers "
             f"(business_id, customer_id, display_name, link_status, verified_at, "
             f"first_seen_at, last_seen_at) "
@@ -249,9 +253,13 @@ def _insert_verified_link(
             f"{placeholder}, {placeholder}, {placeholder}) "
             f"RETURNING id",
             (int(business_id), int(customer_id), display_name, verified_ts, now, now),
-        ).fetchone()
+        )
+        row = cur.fetchone()
         if row is None:
-            raise BusinessCustomerError("No se pudo crear el vínculo verificado")
+            last_id = getattr(cur, "lastrowid", None)
+            if last_id is None:
+                raise BusinessCustomerError("No se pudo crear el vínculo verificado")
+            return int(last_id)
         return int(row[0])
 
     cursor = conn.execute(

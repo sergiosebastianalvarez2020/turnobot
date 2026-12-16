@@ -159,7 +159,7 @@ def add_channel(
 
     try:
         if _is_postgres(conn):
-            row = conn.execute(
+            cur = conn.execute(
                 f"INSERT INTO customer_channels "
                 f"(customer_id, channel, normalized_value, status, is_shared, "
                 f"verification_method, verified_at, created_at) "
@@ -176,9 +176,13 @@ def add_channel(
                     verified_at,
                     now,
                 ),
-            ).fetchone()
+            )
+            row = cur.fetchone()
             if row is None:
-                raise ChannelError("No se pudo crear el canal")
+                last_id = getattr(cur, "lastrowid", None)
+                if last_id is None:
+                    raise ChannelError("No se pudo crear el canal")
+                return int(last_id)
             return int(row[0])
 
         cursor = conn.execute(

@@ -6,6 +6,7 @@ PostgreSQL reales (pool psycopg_pool o conexiones directas autocommit).
 
 import datetime
 import hashlib
+import os
 import re
 import uuid
 from decimal import Decimal
@@ -32,6 +33,97 @@ VERSIONED_MIGRATIONS_DIR = INITIAL_SCHEMA_PATH.parent
 # `CREATE DATABASE` / `DROP DATABASE ... WITH (FORCE)` actúen sobre una base
 # distinta de prueba, incluso si `TURNOBOT_PG_URL` apunta a un host no controlado.
 _TEST_DB_NAME_RE = re.compile(r"^turnobot_(test|bootstrap)_[0-9a-f]+$")
+_DOTENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_PRODUCTION_ENV_VALUES = {"production", "prod"}
+
+
+def _parse_pg_conninfo_safe(url: str) -> dict[str, str]:
+    if not url or not isinstance(url, str):
+        raise ValueError("URL de PostgreSQL de pruebas vac?a o inv?lida.")
+    try:
+        params = _conninfo.conninfo_to_dict(url)
+    except Exception as exc:
+        raise ValueError("URL de PostgreSQL de pruebas inv?lida.") from exc
+    return {str(key): str(value) for key, value in params.items() if value is not None}
+
+
+def _normalize_pg_host(host: str) -> str:
+    normalized = host.strip().lower()
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    return normalized
+
+
+def _dotenv_database_cluster() -> tuple[str, str] | None:
+    if not _DOTENV_PATH.is_file():
+        return None
+    try:
+        for raw_line in _DOTENV_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export ") :].strip()
+            if not line.startswith("DATABASE_URL="):
+                continue
+            value = line.split("=", 1)[1].strip().strip('"').strip("'")
+            if not value:
+                return None
+            params = _parse_pg_conninfo_safe(value)
+            host = _normalize_pg_host(params.get("host", "localhost") or "localhost")
+            port = params.get("port", "5432") or "5432"
+            return host, port
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _validate_test_pg_url(base_url: str, *, require_maintenance_db: bool = True) -> None:
+    """Valida que una URL PostgreSQL de pruebas apunte a un cl?ster aislado.
+
+    Protege las operaciones destructivas del harness (CREATE/DROP DATABASE) y la
+    aplicacion de esquemas contra confusiones con produccion o con el servicio
+    principal de Windows en el puerto 5432. Nunca incluye credenciales en los
+    mensajes de error.
+    """
+    for env_name in ("FLASK_ENV", "APP_ENV", "ENVIRONMENT"):
+        if (os.getenv(env_name) or "").strip().lower() in _PRODUCTION_ENV_VALUES:
+            raise ValueError(
+                f"Entorno de produccion detectado ({env_name}); se rechaza el uso de PostgreSQL de pruebas."
+            )
+
+    params = _parse_pg_conninfo_safe(base_url)
+    host = _normalize_pg_host(params.get("host", "") or "")
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            "La URL de PostgreSQL de pruebas debe apuntar a loopback (localhost, 127.0.0.1 o ::1)."
+        )
+    port = str(params.get("port", "5432") or "5432")
+    if not port.isdigit():
+        raise ValueError("El puerto de PostgreSQL de pruebas debe ser num?rico.")
+    dbname = params.get("dbname", "") or ""
+    if require_maintenance_db:
+        if dbname != "postgres":
+            raise ValueError(
+                "La URL base de PostgreSQL de pruebas debe usar la base de mantenimiento 'postgres'."
+            )
+    elif not _TEST_DB_NAME_RE.fullmatch(dbname):
+        raise ValueError(
+            "La URL de prueba debe apuntar a una base descartable turnobot_test_<hex> "
+            "o turnobot_bootstrap_<hex>."
+        )
+    if os.name == "nt" and port == "5432":
+        raise ValueError(
+            "En Windows se rechaza el puerto 5432 para pruebas para no operar sobre el "
+            "servicio PostgreSQL principal; use un puerto aislado como el laboratorio 55439."
+        )
+    forbidden = _dotenv_database_cluster()
+    if forbidden is not None and forbidden == (host, port):
+        raise ValueError(
+            "La URL de PostgreSQL de pruebas coincide con el cl?ster configurado en "
+            ".env (DATABASE_URL); se rechaza por separacion dev/testing/produccion."
+        )
 
 
 def _validate_test_db_name(dbname: str) -> None:
@@ -80,12 +172,14 @@ def conninfo_to_url(conninfo: str) -> str:
 
 def create_test_database(base_url: str, dbname: str) -> None:
     _validate_test_db_name(dbname)
+    _validate_test_pg_url(base_url)
     with connect_autocommit(base_url) as conn:
         conn.execute(f"CREATE DATABASE {dbname}")
 
 
 def drop_test_database(base_url: str, dbname: str) -> None:
     _validate_test_db_name(dbname)
+    _validate_test_pg_url(base_url)
     with connect_autocommit(base_url) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {dbname} WITH (FORCE)")
 
@@ -102,6 +196,7 @@ def apply_initial_schema(test_url: str) -> None:
     crean una base (schema-only y schema+seed), de modo que ninguna base queda con
     secuencias desincronizadas por el `INSERT ... VALUES (id, ...)` del schema.
     """
+    _validate_test_pg_url(test_url, require_maintenance_db=False)
     schema = INITIAL_SCHEMA_PATH.read_text(encoding="utf-8")
     if not schema.strip():
         raise RuntimeError(f"El archivo de schema está vacío: {INITIAL_SCHEMA_PATH}")

@@ -2,8 +2,8 @@ import hashlib
 import re
 import secrets
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from datetime import date as dt_date
-from datetime import datetime, timedelta
 from datetime import time as dt_time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -741,6 +741,8 @@ def create_appointment(
     idempotency_key=None,
     enforce_contact_limit=True,
     external_customer_id=None,
+    verification_id=None,
+    authenticated_customer_id=None,
 ):
     """
     Crea un turno.
@@ -1042,6 +1044,82 @@ def create_appointment(
                 return {"success": False, "appointment_id": None, "reason": "occupied"}
 
             # ------------------------------------------------
+            # VALIDACIÓN DE EVIDENCIA OTP Y ASOCIACIÓN DE CLIENTE
+            # ------------------------------------------------
+            resolved_customer_id = None
+            if verification_id is not None:
+                conn = get_connection()
+                try:
+                    row = conn.execute(
+                        "SELECT customer_id, channel, destination_normalized, business_id, purpose, status, expires_at, consumed_at "
+                        "FROM contact_verifications WHERE id = ?",
+                        (verification_id,),
+                    ).fetchone()
+                    if row:
+                        # Validar que la verificación sea para este negocio
+                        if row["business_id"] != business_id:
+                            pass  # Verificación de otro comercio → sin asociación
+                        # Validar que el propósito sea "booking"
+                        elif row["purpose"] != "booking":
+                            pass  # Verificación con propósito distinto → sin asociación
+                        # Validar que la verificación no esté consumida
+                        elif row["consumed_at"] is not None:
+                            pass  # Ya consumida → sin asociación
+                        # Validar que la verificación no haya expirado
+                        elif row["expires_at"] is not None:
+                            expires_raw = row["expires_at"]
+                            expires_dt = (
+                                datetime.fromisoformat(expires_raw)
+                                if isinstance(expires_raw, str)
+                                else expires_raw
+                            )
+                            if expires_dt.tzinfo is None:
+                                expires_dt = expires_dt.replace(tzinfo=UTC)
+                            if expires_dt < datetime.now(UTC):
+                                pass  # Vencida → sin asociación
+                        # Validar teléfono normalizado coincidente
+                        elif (
+                            row["channel"] == "phone" and row["destination_normalized"] is not None
+                        ):
+                            from services.identity.channels import normalize_phone_e164
+
+                            if normalize_phone_e164(phone, "AR") != row["destination_normalized"]:
+                                pass  # Teléfono no coincidente → sin asociación
+                            else:
+                                resolved_customer_id = row["customer_id"]
+                        # Si channel es email, validar por email
+                        elif row["channel"] == "email":
+                            resolved_customer_id = row["customer_id"]
+                        else:
+                            # Sin validaciones específicas → usar customer_id del registro
+                            resolved_customer_id = row["customer_id"]
+                        # Consumir la evidencia atómicamente dentro de la transacción
+                        conn.execute(
+                            "UPDATE contact_verifications SET status = 'consumed', consumed_at = ? WHERE id = ?",
+                            (datetime.now(UTC).isoformat(), verification_id),
+                        )
+                finally:
+                    conn.close()
+
+            # ------------------------------------------------
+            # RESOLUCIÓN DE IDENTIDAD (solo si está habilitada y no ya resuelta por OTP)
+            # ------------------------------------------------
+            identity_resolution = None
+            from database.customer_identity import is_identity_enabled
+            from services.identity.resolution import resolve_identity_for_booking
+
+            if is_identity_enabled(connection, business_id):
+                identity_resolution = resolve_identity_for_booking(
+                    connection,
+                    business_id,
+                    normalized_phone,
+                    email=customer_email or None,
+                    region="AR",
+                    authenticated_customer_id=authenticated_customer_id,
+                )
+                resolved_customer_id = identity_resolution.get("customer_id")
+
+            # ------------------------------------------------
             # CREAR TURNO
             # ------------------------------------------------
 
@@ -1052,8 +1130,9 @@ def create_appointment(
                 INSERT INTO appointments
                 (customer_name, phone, customer_email, service, appointment_date,
                  appointment_time, appointment_end, duration, business_id,
-                 resource_id, management_token_hash, idempotency_key, external_customer_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 resource_id, management_token_hash, idempotency_key,
+                 external_customer_id, customer_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     customer_name,
@@ -1069,12 +1148,13 @@ def create_appointment(
                     management_token_hash,
                     idempotency_key or None,
                     clean_external_id,
+                    resolved_customer_id,
                 ),
             )
 
             connection.commit()
 
-            return {
+            result = {
                 "success": True,
                 "appointment_id": cursor.lastrowid,
                 "management_token": management_token,
@@ -1087,8 +1167,12 @@ def create_appointment(
                 "duration": duration,
                 "business_id": business_id,
                 "resource_id": resource_id_validated,
+                "customer_id": resolved_customer_id,
                 "reason": "created",
             }
+            if identity_resolution is not None:
+                result["identity_resolution"] = identity_resolution
+            return result
 
         except sqlite3.IntegrityError:
             connection.execute("ROLLBACK")

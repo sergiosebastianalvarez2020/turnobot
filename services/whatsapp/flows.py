@@ -324,6 +324,7 @@ def handle_flow_action(business_id: int, payload: dict[str, Any]) -> dict[str, A
                 resource_id=resource_id,
                 idempotency_key=session["idempotency_key"],
                 external_customer_id=session.get("sender_bsuid"),
+                authenticated_customer_id=session.get("authenticated_customer_id"),
             )
             if not result.get("success"):
                 alternatives = get_available_times(
