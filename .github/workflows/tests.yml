@@ -138,7 +138,7 @@ jobs:
         env:
           TURNOBOT_PG_URL: postgresql://postgres:${{ env.POSTGRES_PASSWORD }}@localhost:5432/postgres
         run: |
-          python -m pytest tests/test_otp_booking_flow.py -v --tb=short -p no:cacheprovider --no-cov
+          python -m pytest tests/test_otp_booking_flow.py -v --tb=short -p no:cacheprovider --cov=. --cov-append --cov-report=term-missing --cov-report=xml:coverage.xml
       - name: Run general tests (secuencial)
         if: ${{ github.event_name == 'workflow_dispatch' && (inputs.parallel == '' || inputs.parallel == 'false') }}
         id: tests
@@ -146,7 +146,7 @@ jobs:
            TURNOBOT_PG_URL: postgresql://postgres:${{ env.POSTGRES_PASSWORD }}@localhost:5432/postgres
         run: |
            set -o pipefail
-           python -m pytest tests --ignore=tests/visual --ignore=tests/test_otp_booking_flow.py --cov=. --cov-report=term-missing --cov-report=xml:coverage.xml -p no:cacheprovider --junitxml=/tmp/tests_junit.xml 2>&1 | tee /tmp/tests_output.txt
+           python -m pytest tests --ignore=tests/visual --ignore=tests/test_otp_booking_flow.py --cov=. --cov-append --cov-report=term-missing --cov-report=xml:coverage.xml -p no:cacheprovider --junitxml=/tmp/tests_junit.xml 2>&1 | tee /tmp/tests_output.txt
       - name: Upload JUnit artifact (secuencial)
         if: ${{ github.event_name == 'workflow_dispatch' && (inputs.parallel == '' || inputs.parallel == 'false') }}
         uses: actions/upload-artifact@v6
