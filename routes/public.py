@@ -19,14 +19,14 @@ como before_request hook.
 
 import secrets
 
-from flask import abort, g, jsonify, render_template, request
+from flask import abort, g, jsonify, render_template, request, session
 
 from application.requests import contact_limit_response, register_form_render
 from routes.booking_abuse import enforce_public_booking_abuse_checks
 
 
 def _public_frontend_config_for(business_id):
-    """Config pública del negocio combinando settings legacy + identidad visual."""
+    """Config pǧblica del negocio combinando settings legacy + identidad visual."""
     import app as application
     from services import visual_identity
 
@@ -38,6 +38,20 @@ def _public_frontend_config_for(business_id):
     return application.build_public_frontend_config(
         visual_identity.effective_public_settings(business_id, settings)
     )
+
+
+def _identity_verification_enabled(business_id):
+    """Indica si la verificación de identidad está habilitada para el comercio."""
+    if business_id is None:
+        return False
+    from database.customer_identity import is_identity_enabled
+    from database.database import get_connection
+
+    conn = get_connection()
+    try:
+        return bool(is_identity_enabled(conn, business_id))
+    finally:
+        conn.close()
 
 
 def index():
@@ -80,12 +94,13 @@ def business_index(slug):
     if business is None or business.get("slug") != slug:
         abort(404)
 
-    business_id = application.get_current_business_id()
+    business_id = _current_business_id(application)
     return render_template(
         "landing.html",
         business=business,
         public_frontend_config=_public_frontend_config_for(business_id),
         api_prefix=f"/b/{slug}",
+        reservation_success=request.args.get("reserva") == "ok",
     )
 
 
@@ -104,7 +119,7 @@ def business_reservar_wizard(slug):
     if business is None or business.get("slug") != slug:
         abort(404)
 
-    business_id = application.get_current_business_id()
+    business_id = _current_business_id(application)
     services = application.get_active_services_scoped(business_id) if business_id else []
 
     return render_template(
@@ -113,6 +128,7 @@ def business_reservar_wizard(slug):
         services=services,
         step=1,
         public_frontend_config=_public_frontend_config_for(business_id),
+        identity_verification_enabled=_identity_verification_enabled(business_id),
     )
 
 
@@ -131,7 +147,7 @@ def business_reservar_wizard_fecha(slug):
     if business is None or business.get("slug") != slug:
         abort(404)
 
-    business_id = application.get_current_business_id()
+    business_id = _current_business_id(application)
     # Servicio seleccionado viene como query param
     servicio = request.args.get("servicio", "").strip()
     services = application.get_active_services_scoped(business_id) if business_id else []
@@ -146,6 +162,7 @@ def business_reservar_wizard_fecha(slug):
             step=1,
             error="Seleccioná un servicio para continuar.",
             public_frontend_config=_public_frontend_config_for(business_id),
+            identity_verification_enabled=_identity_verification_enabled(business_id),
         )
 
     return render_template(
@@ -155,6 +172,7 @@ def business_reservar_wizard_fecha(slug):
         selected_service=selected_service,
         step=2,
         public_frontend_config=_public_frontend_config_for(business_id),
+        identity_verification_enabled=_identity_verification_enabled(business_id),
     )
 
 
@@ -173,7 +191,7 @@ def business_reservar_wizard_datos(slug):
     if business is None or business.get("slug") != slug:
         abort(404)
 
-    business_id = application.get_current_business_id()
+    business_id = _current_business_id(application)
     # Parámetros del paso anterior
     servicio = request.args.get("servicio", "").strip()
     fecha = request.args.get("fecha", "").strip()
@@ -192,6 +210,7 @@ def business_reservar_wizard_datos(slug):
             step=2,
             error="Seleccioná fecha y horario para continuar.",
             public_frontend_config=_public_frontend_config_for(business_id),
+            identity_verification_enabled=_identity_verification_enabled(business_id),
         )
 
     # Honeypot: nombre de campo aleatorio por render para evitar detección fácil.
@@ -220,6 +239,7 @@ def business_reservar_wizard_datos(slug):
         honeypot_field=honeypot_field,
         form_rendered_at=form_rendered_at,
         public_frontend_config=_public_frontend_config_for(business_id),
+        identity_verification_enabled=_identity_verification_enabled(business_id),
     )
 
 
@@ -243,7 +263,7 @@ def business_reservar_wizard_confirmar(slug):
     if business is None or business.get("slug") != slug:
         abort(404)
 
-    business_id = application.get_current_business_id()
+    business_id = _current_business_id(application)
     if request.method == "POST":
         data = json_object()
         if data is None:
@@ -279,12 +299,12 @@ def business_reservar_wizard_confirmar(slug):
             send_confirmation_email,
         )
 
-        nombre = data.get("nombre", "").strip()
-        telefono = data.get("telefono", "").strip()
-        email = data.get("email", "").strip()
-        servicio = data.get("servicio", "").strip()
-        fecha = data.get("fecha", "").strip()
-        hora = data.get("hora", "").strip()
+        nombre = (data.get("nombre") or "").strip()
+        telefono = (data.get("telefono") or "").strip()
+        email = (data.get("email") or "").strip()
+        servicio = (data.get("servicio") or "").strip()
+        fecha = (data.get("fecha") or "").strip()
+        hora = (data.get("hora") or "").strip()
         resource_id_raw = data.get("resource_id")
 
         # Validaciones básicas
@@ -303,6 +323,13 @@ def business_reservar_wizard_confirmar(slug):
             ), 400
         if email and not validate_email(email):
             return jsonify({"success": False, "error": "El email no es válido."}), 400
+
+        if not servicio:
+            return jsonify({"success": False, "error": "El servicio es obligatorio."}), 400
+        if not fecha:
+            return jsonify({"success": False, "error": "La fecha es obligatoria."}), 400
+        if not hora:
+            return jsonify({"success": False, "error": "La hora es obligatoria."}), 400
 
         # ----------------------------------------------------
         # PROTECCIÓN ANTI-ABUSO (Fase 1)
@@ -350,6 +377,21 @@ def business_reservar_wizard_confirmar(slug):
         # o ausente = flujo historico sin idempotencia.
         idempotency_key = (data.get("idempotency_key") or "").strip() or None
 
+        # ---------- Recuperar identificación de verificación desde sesión ----------
+        # La sesión session["verified_identity"] se estableció tras un OTP exitoso
+        # por public_verify_confirm(). Sólo extraemos el verification_id como
+        # contexto opaco para pasar al servicio de reservas. La ruta no debe
+        # interpretar ni confiar en customer_id como prueba de identidad.
+        verified_ctx = session.get("verified_identity")
+        verification_id = None
+        if (
+            isinstance(verified_ctx, dict)
+            and verified_ctx.get("verification_id") is not None
+            and verified_ctx.get("business_id") == business_id
+        ):
+            verification_id = verified_ctx["verification_id"]
+        # ---------- fin de recuperación de identificación ----------
+
         # Crear la reserva
         resultado = create_appointment(
             customer_name=nombre,
@@ -361,6 +403,7 @@ def business_reservar_wizard_confirmar(slug):
             email=email or None,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            verification_id=verification_id,
         )
 
         if not resultado.get("success"):
@@ -391,9 +434,17 @@ def business_reservar_wizard_confirmar(slug):
                     "El nombre y apellido deben tener al menos 2 caracteres.",
                 ),
                 "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
+                "invalid_verification": (
+                    "invalid_verification",
+                    "La verificación del contacto no es válida o ya fue utilizada.",
+                ),
             }
             code, msg = code_map.get(reason, ("INTERNAL_ERROR", "No se pudo realizar la reserva."))
             return jsonify({"success": False, "code": code, "reason": reason, "error": msg}), 400
+
+        # La evidencia OTP se consumió dentro de la transacción de la reserva.
+        # Se retira de la sesión para que no pueda reutilizarse en otro turno.
+        session.pop("verified_identity", None)
 
         # Replay idempotente: el turno ya existe (misma clave). No se reenvian
         # los emails de confirmacion, que el cliente ya recibio.
@@ -477,4 +528,134 @@ def business_reservar_wizard_confirmar(slug):
         honeypot_field=f"hp_{secrets.token_urlsafe(8)}",
         form_rendered_at=register_form_render(),
         public_frontend_config=_public_frontend_config_for(business_id),
+        identity_verification_enabled=_identity_verification_enabled(business_id),
     )
+
+
+def _current_business_id(application):
+    getter = getattr(application, "get_current_business_id", None)
+    if callable(getter):
+        return getter()
+    from application.tenant import get_current_business_id
+
+    return get_current_business_id()
+
+
+def public_verify_request(application):
+    """Solicita un código OTP para verificar un canal en el comercio actual."""
+    from database.customer_identity import is_identity_enabled
+    from database.database import get_connection
+    from extensions import valid_csrf_token
+    from services.identity.business_customers import IdentityNotEnabledError
+    from services.identity.delivery import DeliveryError, deliver_otp
+    from services.identity.verification import VerificationError, create_verification_challenge
+
+    data = request.get_json(silent=True) or {}
+    if not valid_csrf_token(data.get("csrf_token")):
+        return jsonify({"ok": False, "error": "Token CSRF inválido"}), 403
+
+    business_id = _current_business_id(application)
+    if not business_id:
+        return jsonify({"ok": False, "error": "Comercio no identificado"}), 404
+
+    channel = (data.get("channel") or "phone").strip()
+    destination = (data.get("destination") or "").strip()
+    purpose = (data.get("purpose") or "booking").strip()
+    if purpose not in ("booking", "manage"):
+        return jsonify({"ok": False, "error": "Finalidad inválida"}), 400
+
+    conn = get_connection()
+    try:
+        if not is_identity_enabled(conn, business_id):
+            return jsonify({"ok": False, "error": "Verificación no habilitada"}), 400
+        try:
+            vid, code = create_verification_challenge(
+                conn, business_id, channel, destination, purpose=purpose
+            )
+            deliver_otp(business_id, channel, destination, code)
+            conn.commit()
+        except (IdentityNotEnabledError, VerificationError, DeliveryError) as exc:
+            conn.rollback()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    finally:
+        conn.close()
+
+    return jsonify({"ok": True, "verification_id": vid}), 200
+
+
+def public_verify_confirm(application):
+    """Valida un código OTP y establece ``session['verified_identity']``."""
+    from database.database import get_connection
+    from extensions import valid_csrf_token
+    from services.identity.business_customers import IdentityNotEnabledError
+    from services.identity.channels import add_channel, verify_channel
+    from services.identity.consent import grant_consent, has_consent
+    from services.identity.registry import create_customer, find_customer_by_verified_channel
+    from services.identity.verification import (
+        VerificationError,
+        mark_challenge_confirmed,
+        validate_challenge_code,
+    )
+
+    data = request.get_json(silent=True) or {}
+    if not valid_csrf_token(data.get("csrf_token")):
+        return jsonify({"ok": False, "error": "Token CSRF inválido"}), 403
+
+    business_id = _current_business_id(application)
+    if not business_id:
+        return jsonify({"ok": False, "error": "Comercio no identificado"}), 404
+
+    try:
+        verification_id = int(data.get("verification_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Desafío inválido"}), 400
+
+    code = (data.get("code") or "").strip()
+    purpose = (data.get("purpose") or "booking").strip()
+
+    conn = get_connection()
+    try:
+        try:
+            row = validate_challenge_code(
+                conn, verification_id, code, business_id=business_id, purpose=purpose
+            )
+        except IdentityNotEnabledError as exc:
+            conn.rollback()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except VerificationError as exc:
+            # El intento fallido (y el eventual bloqueo) debe persistir aunque
+            # la validación termine en error. Sólo hay escrituras de intentos
+            # en esta fase, por lo que el commit no confirma identidad parcial.
+            conn.commit()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        try:
+            channel = row["channel"]
+            dest = row["destination_normalized"]
+            cid = row.get("customer_id")
+            if cid is None:
+                cid = find_customer_by_verified_channel(conn, channel, dest)
+            if cid is None:
+                cid = create_customer(conn)
+                ch_id = add_channel(conn, cid, channel, dest)
+                verify_channel(
+                    conn, ch_id, verification_method="whatsapp" if channel == "phone" else "email"
+                )
+            if data.get("consent_granted") and not has_consent(
+                conn, cid, "identity_link", business_id
+            ):
+                grant_consent(
+                    conn, cid, "identity_link", "v1", business_id=business_id, source="web_otp"
+                )
+            mark_challenge_confirmed(
+                conn, verification_id, business_id=business_id, customer_id=cid, purpose=purpose
+            )
+            conn.commit()
+        except (IdentityNotEnabledError, VerificationError) as exc:
+            conn.rollback()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+    finally:
+        conn.close()
+
+    session["verified_identity"] = {"business_id": business_id, "verification_id": verification_id}
+    return jsonify({"ok": True, "verified": True}), 200

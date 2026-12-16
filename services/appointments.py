@@ -741,6 +741,8 @@ def create_appointment(
     idempotency_key=None,
     enforce_contact_limit=True,
     external_customer_id=None,
+    verification_id=None,
+    authenticated_customer_id=None,
 ):
     """
     Crea un turno.
@@ -1042,6 +1044,60 @@ def create_appointment(
                 return {"success": False, "appointment_id": None, "reason": "occupied"}
 
             # ------------------------------------------------
+            # VALIDACIÓN Y CONSUMO ATÓMICO DE LA EVIDENCIA OTP
+            #
+            # Se ejecuta sobre la MISMA conexión/transacción que inserta el
+            # turno: si la reserva falla después, el ROLLBACK devuelve la
+            # evidencia a 'pending'. El customer_id sale siempre del servidor,
+            # nunca de un valor enviado por el navegador.
+            # ------------------------------------------------
+            resolved_customer_id = None
+            if verification_id is not None:
+                from services.identity.verification import (
+                    VerificationError,
+                    consume_verification_for_booking,
+                )
+
+                try:
+                    resolved_customer_id = consume_verification_for_booking(
+                        connection,
+                        verification_id,
+                        business_id=business_id,
+                        phone=phone,
+                        email=customer_email or None,
+                        purpose="booking",
+                        region="AR",
+                    )
+                except VerificationError:
+                    connection.execute("ROLLBACK")
+                    return {
+                        "success": False,
+                        "appointment_id": None,
+                        "reason": "invalid_verification",
+                    }
+
+            # ------------------------------------------------
+            # RESOLUCIÓN DE IDENTIDAD SECUNDARIA
+            #
+            # Solo corre si el OTP no resolvió una identidad. Una resolución
+            # posterior nunca debe pisar el customer_id ya verificado por OTP.
+            # ------------------------------------------------
+            identity_resolution = None
+            from database.customer_identity import is_identity_enabled
+            from services.identity.resolution import resolve_identity_for_booking
+
+            if resolved_customer_id is None and is_identity_enabled(connection, business_id):
+                identity_resolution = resolve_identity_for_booking(
+                    connection,
+                    business_id,
+                    normalized_phone,
+                    email=customer_email or None,
+                    region="AR",
+                    authenticated_customer_id=authenticated_customer_id,
+                )
+                resolved_customer_id = identity_resolution.get("customer_id")
+
+            # ------------------------------------------------
             # CREAR TURNO
             # ------------------------------------------------
 
@@ -1052,8 +1108,9 @@ def create_appointment(
                 INSERT INTO appointments
                 (customer_name, phone, customer_email, service, appointment_date,
                  appointment_time, appointment_end, duration, business_id,
-                 resource_id, management_token_hash, idempotency_key, external_customer_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 resource_id, management_token_hash, idempotency_key,
+                 external_customer_id, customer_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     customer_name,
@@ -1069,12 +1126,13 @@ def create_appointment(
                     management_token_hash,
                     idempotency_key or None,
                     clean_external_id,
+                    resolved_customer_id,
                 ),
             )
 
             connection.commit()
 
-            return {
+            result = {
                 "success": True,
                 "appointment_id": cursor.lastrowid,
                 "management_token": management_token,
@@ -1087,8 +1145,12 @@ def create_appointment(
                 "duration": duration,
                 "business_id": business_id,
                 "resource_id": resource_id_validated,
+                "customer_id": resolved_customer_id,
                 "reason": "created",
             }
+            if identity_resolution is not None:
+                result["identity_resolution"] = identity_resolution
+            return result
 
         except sqlite3.IntegrityError:
             connection.execute("ROLLBACK")

@@ -2,6 +2,7 @@
 Registro de rutas de la API pública - customer-facing API y gestión pública de turnos.
 """
 
+from routes.public import public_verify_confirm, public_verify_request
 from routes.public_api import (
     api_cancelar,
     api_disponibilidad,
@@ -136,5 +137,29 @@ def register(app):
         "/b/<slug>/api/reprogramar",
         endpoint="business_api_reprogramar",
         view_func=business_api_reprogramar,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/api/verify/request",
+        endpoint="public_verify_request",
+        view_func=lambda: public_verify_request(app),
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/api/verify/request",
+        endpoint="business_public_verify_request",
+        view_func=lambda slug: public_verify_request(app),
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/api/verify/confirm",
+        endpoint="public_verify_confirm",
+        view_func=lambda: public_verify_confirm(app),
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/api/verify/confirm",
+        endpoint="business_public_verify_confirm",
+        view_func=lambda slug: public_verify_confirm(app),
         methods=["POST"],
     )
