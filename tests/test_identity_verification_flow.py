@@ -124,9 +124,7 @@ def test_g_invalid_email_rejected(verif_db):
 
 def test_h_non_booking_purpose_requires_customer_id(verif_db):
     with pytest.raises(VerificationError, match="requiere customer_id"):
-        create_verification_challenge(
-            verif_db, 101, "phone", "+5491122228888", purpose="manage"
-        )
+        create_verification_challenge(verif_db, 101, "phone", "+5491122228888", purpose="manage")
 
 
 def test_i_verification_not_found_rejected(verif_db):

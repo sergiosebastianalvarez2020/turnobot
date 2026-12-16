@@ -144,7 +144,12 @@ def test_request_invalid_purpose_rejected(otp_app, monkeypatch: pytest.MonkeyPat
     client = app.test_client()
     r = client.post(
         "/verify/request",
-        json={"csrf_token": "valid-csrf", "channel": "phone", "destination": "+5491122223333", "purpose": "invalid"},
+        json={
+            "csrf_token": "valid-csrf",
+            "channel": "phone",
+            "destination": "+5491122223333",
+            "purpose": "invalid",
+        },
     )
     assert r.status_code == 400
 
