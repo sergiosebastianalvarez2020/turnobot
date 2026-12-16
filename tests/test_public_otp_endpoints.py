@@ -161,6 +161,7 @@ def test_confirm_invalid_verification_id_format(otp_app):
 
 def test_register_public_api_includes_verify_routes():
     from flask import Flask
+
     from routes.register_public_api import register
 
     app = Flask(__name__)
