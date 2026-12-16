@@ -136,3 +136,65 @@ def test_request_disabled_business_rejected(otp_app):
         json={"csrf_token": "valid-csrf", "channel": "phone", "destination": "+5491122223333"},
     )
     assert r.status_code == 400
+
+
+def test_request_invalid_purpose_rejected(otp_app, monkeypatch: pytest.MonkeyPatch):
+    app, _ = otp_app
+    monkeypatch.setattr("services.identity.delivery.deliver_otp", lambda *a, **k: {"ok": True})
+    client = app.test_client()
+    r = client.post(
+        "/verify/request",
+        json={"csrf_token": "valid-csrf", "channel": "phone", "destination": "+5491122223333", "purpose": "invalid"},
+    )
+    assert r.status_code == 400
+
+
+def test_confirm_invalid_verification_id_format(otp_app):
+    app, _ = otp_app
+    client = app.test_client()
+    r = client.post(
+        "/verify/confirm",
+        json={"csrf_token": "valid-csrf", "verification_id": "abc", "code": "123456"},
+    )
+    assert r.status_code == 400
+
+
+def test_register_public_api_includes_verify_routes():
+    from flask import Flask
+    from routes.register_public_api import register
+
+    app = Flask(__name__)
+    app.secret_key = "test-secret"
+    register(app)
+    rules = {r.rule for r in app.url_map.iter_rules()}
+    assert "/api/verify/request" in rules
+    assert "/b/<slug>/api/verify/request" in rules
+    assert "/api/verify/confirm" in rules
+    assert "/b/<slug>/api/verify/confirm" in rules
+
+
+def test_request_delivery_error_handled(otp_app, monkeypatch: pytest.MonkeyPatch):
+    app, _ = otp_app
+    from services.identity.delivery import DeliveryError
+
+    def _failing_deliver(*a, **k):
+        raise DeliveryError("Provider down")
+
+    monkeypatch.setattr("services.identity.delivery.deliver_otp", _failing_deliver)
+    client = app.test_client()
+    r = client.post(
+        "/verify/request",
+        json={"csrf_token": "valid-csrf", "channel": "phone", "destination": "+5491122223333"},
+    )
+    assert r.status_code == 400
+
+
+def test_confirm_verification_error_handled(otp_app):
+    app, _ = otp_app
+    client = app.test_client()
+    # Non-existent verification_id -> VerificationError from verify_challenge_code
+    r = client.post(
+        "/verify/confirm",
+        json={"csrf_token": "valid-csrf", "verification_id": 99999, "code": "123456"},
+    )
+    assert r.status_code == 400

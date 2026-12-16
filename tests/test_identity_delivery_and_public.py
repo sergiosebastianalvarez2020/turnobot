@@ -32,3 +32,20 @@ def test_deliver_otp_missing_template_raises(monkeypatch: pytest.MonkeyPatch):
 def test_deliver_otp_unsupported_email_provider():
     with pytest.raises(DeliveryNotConfiguredError):
         deliver_otp(101, "email", "ana@example.com", "123456")
+
+
+def test_deliver_otp_unsupported_channel_raises():
+    with pytest.raises(DeliveryNotConfiguredError, match="Proveedor de entrega no configurado"):
+        deliver_otp(101, "sms", "+5491122223333", "123456")
+
+
+def test_deliver_otp_phone_no_template_raises(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("TURNOBOT_WA_OTP_TEMPLATE", raising=False)
+    with pytest.raises(DeliveryNotConfiguredError, match="Plantilla WhatsApp OTP no configurada"):
+        deliver_otp(101, "phone", "+5491122223333", "123456")
+
+
+def test_deliver_otp_phone_with_template_requires_production(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TURNOBOT_WA_OTP_TEMPLATE", "mi-plantilla")
+    with pytest.raises(DeliveryNotConfiguredError, match="cuenta activa en producción"):
+        deliver_otp(101, "phone", "+5491122223333", "123456")
