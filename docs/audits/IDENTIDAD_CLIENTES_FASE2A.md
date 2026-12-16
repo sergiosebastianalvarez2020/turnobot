@@ -1,5 +1,9 @@
 # Identidad de clientes — Fase 2A (esquema)
 
+> **⚠️ Advertencia de contexto histórico**
+>
+> Este informe refleja el estado del repositorio a fecha **10 de diciembre de 2026**. Los estados, ramas y SHA descritos corresponden a ese momento y pueden no reflejar el estado actual del repositorio. Posteriormente, los cambios de **PR #61** y **PR #62** se integraron en `main`. El SHA actual de `main` es **`a5e1fca34304930311322a25eb0bf399d224b959`**. Este documento se conserva como evidencia histórica; no debe usarse para validar el estado actual del código.
+
 > **Nota de vigencia (2026-12-10):** las secciones 1–14 conservan el contenido y los hallazgos históricos de la auditoría de Fase 2A (2026-12-09). El estado actualizado de Fase 2B/2B.1 está en la **sección 15**, que prevalece sobre las afirmaciones de "Fase 2B no iniciada" de este registro histórico.
 
 **Estado actual (2026-12-10):** Fase 2A aprobada y conservada. Fase 2B y Fase 2B.1 ya cuentan con implementación de servicios, correcciones A-12 a A-19, endurecimiento de seguridad y regresiones R01–R10/R07b, con pruebas locales reportadas en SQLite y PostgreSQL 16. **La validación integral en CI ya fue ejecutada y aprobada** sobre el SHA `028e5009d830cb3321c1b6a5eaba398021438e09` (Run #48469840073). No se declara el sistema listo para producción. **Fase 3 no iniciada.**
@@ -286,7 +290,7 @@ Si un administrador desactiva Identidad TurnoBot:
 
 ### GitHub Actions — Evidencia integral (Run #48368942878)
 
-**Run URL:** https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48368942878
+**Run URL:** https://github.com/[USUARIO]/[REPO]/actions/runs/48368942878
 **Rama:** `feature/customer-identity-schema`
 **SHA:** `3654dd4d0ac7457ea68e26d8586c56ce5460c460` (commit `feat: customer identity configurable per business (Fase 2A)`)
 **Estado global:** **SUCCESS**
@@ -567,7 +571,7 @@ Resultados **locales en Windows** (no equivalen a la suite integral):
 
 ### 15.5 CI integral: ejecutada y aprobada
 
-- **Run:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **Run:** [#48469840073](https://github.com/[USUARIO]/[REPO]/actions/runs/48469840073)
 - **SHA evaluado:** `028e5009d830cb3321c1b6a5eaba398021438e09`
 - **Evento:** `workflow_dispatch`
 - **Resultado global:** **SUCCESS**
@@ -610,7 +614,7 @@ No se reporta un conteo separado de SQLite en CI: la suite general incluye `test
 | Implementación Fase 2B/2B.1 | `a15228359c94414aac0afee1ad6b9c640d70c120` | Servicios endurecidos, regresiones R01–R10/R07b y auditoría Fase 2B |
 | Actualización documental anterior | `028e5009d830cb3321c1b6a5eaba398021438e09` | Actualización de estado Fase 2B/2B.1 en este informe |
 
-- **Run CI:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **Run CI:** [#48469840073](https://github.com/[USUARIO]/[REPO]/actions/runs/48469840073)
 - **SHA evaluado por CI:** `028e5009d830cb3321c1b6a5eaba398021438e09`
 - **Evento:** `workflow_dispatch` — resultado global **SUCCESS**.
 - Al ejecutar CI, `origin/feature/customer-identity-schema` coincidía exactamente con el SHA evaluado (`028e500`).
