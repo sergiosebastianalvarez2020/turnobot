@@ -215,7 +215,8 @@ def _verification_row(connect, verification_id: int):
     try:
         return conn.execute(
             "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
-            "status, consumed_at, evidence_ref FROM contact_verifications WHERE id = ?",
+            "status, attempts, max_attempts, consumed_at, evidence_ref "
+            "FROM contact_verifications WHERE id = ?",
             (verification_id,),
         ).fetchone()
     finally:
@@ -256,6 +257,30 @@ def _force_expired(connect, verification_id: int) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _set_max_attempts(connect, verification_id: int, max_attempts: int) -> None:
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE contact_verifications SET max_attempts = ? WHERE id = ?",
+            (max_attempts, verification_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _confirm_wrong_code(client, verification_id: int, code: str = "000000"):
+    return client.post(
+        "/verify/confirm",
+        json={
+            "csrf_token": "valid-csrf",
+            "verification_id": verification_id,
+            "code": code,
+            "purpose": "booking",
+        },
+    )
 
 
 def test_request_confirm_then_book_persists_customer_and_consumes(otp_booking_env):
@@ -463,3 +488,39 @@ def test_secondary_identity_resolution_does_not_override_otp_customer(
 
     assert result["success"] is True, result
     assert result["customer_id"] is not None
+
+
+def test_wrong_code_increments_attempts_and_persists(otp_booking_env):
+    client = otp_booking_env["client"]
+    connect = otp_booking_env["connect"]
+    verification_id = _request_otp(client, LOCAL_PHONE)
+    wrong_code = "000000" if otp_booking_env["captured"]["code"] != "000000" else "111111"
+
+    response = _confirm_wrong_code(client, verification_id, wrong_code)
+    assert response.status_code == 400
+
+    row = _verification_row(connect, verification_id)
+    assert row["attempts"] == 1
+    assert row["status"] == "pending"
+    assert row["consumed_at"] is None
+
+
+def test_max_attempts_locks_and_persists(otp_booking_env):
+    client = otp_booking_env["client"]
+    connect = otp_booking_env["connect"]
+    verification_id = _request_otp(client, LOCAL_PHONE)
+    wrong_code = "000000" if otp_booking_env["captured"]["code"] != "000000" else "111111"
+    _set_max_attempts(connect, verification_id, 2)
+
+    for _ in range(2):
+        assert _confirm_wrong_code(client, verification_id, wrong_code).status_code == 400
+
+    row = _verification_row(connect, verification_id)
+    assert row["attempts"] == 2
+    assert row["status"] == "locked"
+
+    assert _confirm_wrong_code(client, verification_id, wrong_code).status_code == 400
+    still_locked = _verification_row(connect, verification_id)
+    assert still_locked["attempts"] == 2
+    assert still_locked["status"] == "locked"
+    assert still_locked["consumed_at"] is None

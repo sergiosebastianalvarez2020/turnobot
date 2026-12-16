@@ -619,6 +619,17 @@ def public_verify_confirm(application):
             row = validate_challenge_code(
                 conn, verification_id, code, business_id=business_id, purpose=purpose
             )
+        except IdentityNotEnabledError as exc:
+            conn.rollback()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except VerificationError as exc:
+            # El intento fallido (y el eventual bloqueo) debe persistir aunque
+            # la validación termine en error. Sólo hay escrituras de intentos
+            # en esta fase, por lo que el commit no confirma identidad parcial.
+            conn.commit()
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+        try:
             channel = row["channel"]
             dest = row["destination_normalized"]
             cid = row.get("customer_id")
