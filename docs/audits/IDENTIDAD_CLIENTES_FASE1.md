@@ -1,5 +1,9 @@
 ﻿# Identidad de clientes — Fase 1: auditoría y arquitectura (revisada)
 
+> **⚠️ Advertencia de contexto histórico**
+>
+> Este informe refleja el estado del repositorio a fecha **9 de diciembre de 2026**. Los estados, ramas y SHA descritos corresponden a ese momento y pueden no reflejar el estado actual del repositorio. Posteriormente, los cambios de **PR #61** y **PR #62** se integraron en `main`. El SHA actual de `main` es **`a5e1fca34304930311322a25eb0bf399d224b959`**. Este documento se conserva como evidencia histórica; no debe usarse para validar el estado actual del código.
+
 - **Fecha:** 2026-12-09
 - **Revisión:** 2026-12-09 — decisiones D1–D5 y correcciones arquitectónicas incorporadas.
 - **Rama:** `main` @ `9aa667a`

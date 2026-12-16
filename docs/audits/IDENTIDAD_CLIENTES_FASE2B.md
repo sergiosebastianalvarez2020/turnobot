@@ -1,5 +1,9 @@
 # Auditoría Identidad de Clientes — Fase 2B (Servicios)
 
+> **⚠️ Advertencia de contexto histórico**
+>
+> Este informe refleja el estado del repositorio a fecha **10 de diciembre de 2026**. Los estados, ramas y SHA descritos corresponden a ese momento y pueden no reflejar el estado actual del repositorio. Posteriormente, los cambios de **PR #61** y **PR #62** se integraron en `main`. El SHA actual de `main` es **`a5e1fca34304930311322a25eb0bf399d224b959`**. Este documento se conserva como evidencia histórica; no debe usarse para validar el estado actual del código.
+
 **Fecha:** 2026-12-10
 **Rama:** `feature/customer-identity-schema`
 **Commit base de la revisión:** `85af87b4a43e0e0a459ea0ea04dc437aa4c78c52`
@@ -144,7 +148,7 @@ server-side; ninguna ruta debe poblarlo desde datos de request.
 
 ### 7.2 Integral en CI (GitHub Actions) — APROBADA
 
-- **Run:** [#48469840073](https://github.com/sergiosebastianalvarez2020/turnobot/actions/runs/48469840073)
+- **Run:** [#48469840073](https://github.com/[USUARIO]/[REPO]/actions/runs/48469840073)
 - **SHA evaluado:** `028e5009d830cb3321c1b6a5eaba398021438e09`
 - **Evento:** `workflow_dispatch`
 - **Resultado global:** **SUCCESS**
