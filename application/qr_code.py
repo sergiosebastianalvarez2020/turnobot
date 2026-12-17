@@ -36,7 +36,7 @@ def generate_qr_code(data: str, *, box_size: int = 10, border: int = 4) -> str:
     )
 
     buffered = BytesIO()
-    img.save(buffered, format="PNG")
+    img.save(buffered, "PNG")
     img_base64 = base64.b64encode(buffered.getvalue()).decode("ascii")
     return f"data:image/png;base64,{img_base64}"
 

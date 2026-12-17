@@ -64,7 +64,7 @@ class TestPostgresConfig(unittest.TestCase):
         """Verifica que las contraseñas en URLs de DB se oculten en logs y configs."""
         self.assertIsNone(sanitize_database_url(None))
         self.assertEqual(
-            sanitize_database_url("postgresql://user:secret123@localhost:5432/turnobot"),
+            sanitize_database_url("postgresql://user:<password>@localhost:5432/turnobot"),
             "postgresql://user:***@localhost:5432/turnobot",
         )
         self.assertEqual(sanitize_database_url("sqlite:///app.db"), "sqlite:///app.db")

@@ -125,7 +125,7 @@ _DSN_PASSWORD_RE = re.compile(
 def sanitize_database_url(url: str | None) -> str | None:
     """Enmascara la contraseña en una URL/DSN de conexión para logging o reporting.
 
-    Cubre la forma URL (``postgresql://user:secret123@localhost:5432/turnobot``,
+    Cubre la forma URL (``postgresql://user:<password>@localhost:5432/turnobot``,
     incluidas contraseñas de caracteres especiales codificados ``%XX``), la
     forma DSN clave/valor aceptada por libpq/psycopg
     (``host=db user=u password=secreto dbname=x``, con ``password=``/``pwd=``,
