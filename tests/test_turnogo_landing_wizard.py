@@ -12,6 +12,8 @@ import re
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import app as application
 
 
@@ -105,6 +107,13 @@ class TestWizardServiceSelection(unittest.TestCase):
         with application.app.test_client() as client:
             response = client.get("/b/" + self.BUSINESS_SLUG + "/reservar")
             self.assertIn("service-option", response.text)
+
+    @pytest.mark.no_pg
+    def test_wizard_step1_renders_service_prices_without_template_literal(self):
+        with application.app.test_client() as client:
+            response = client.get("/b/" + self.BUSINESS_SLUG + "/reservar")
+        self.assertNotIn("$${ service.price }}", response.text)
+        self.assertRegex(response.text, r"\$\d")
 
     def test_wizard_step1_csrf_token_present(self):
         with application.app.test_client() as client:
