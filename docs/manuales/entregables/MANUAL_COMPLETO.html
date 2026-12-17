@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Manual Completo de Comercios - TurnoBot</title>
+<style>
+  :root{--azul:#1463FF;--texto:#1F2937;--fondo:#F9FAFB;--borde:#E5E7EB;--suave:#6B7280;}
+  *{box-sizing:border-box;}
+  body{font-family:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--fondo);color:var(--texto);margin:0;padding:0;line-height:1.55;}
+  h1,h2,h3,h4{color:var(--texto);line-height:1.25;}
+  a{color:var(--azul);text-decoration:none;}
+  a:hover{color:#0f2d6e;text-decoration:underline;}
+  header{position:sticky;top:0;background:#FFFFFF;padding:.9rem 1.5rem;border-bottom:1px solid var(--borde);z-index:10;}
+  header strong{color:var(--azul);}
+  .container{max-width:880px;margin:0 auto;padding:2rem 1.25rem 4rem;}
+  .intro{color:var(--suave);}
+  .indice{border:1px solid var(--borde);background:#fff;border-radius:12px;padding:1rem 1.25rem;}
+  .indice h2{margin-top:0;}
+  section{margin:0 0 3rem;}
+  section h2{border-left:5px solid var(--azul);padding-left:.65rem;margin-top:2rem;}
+  figure{margin:1.25rem 0;padding:1rem;background:#fff;border:1px solid var(--borde);border-radius:12px;}
+  figure img{max-width:100%;height:auto;display:block;margin:0 auto;}
+  figcaption{margin-top:.65rem;color:var(--suave);font-size:.92rem;text-align:center;}
+  .captura-movil{max-width:320px;}
+  .captura-qr{max-width:260px;}
+  code{background:#EEF2FF;border-radius:4px;padding:.1rem .3rem;}
+  .nota{border-left:4px solid var(--azul);background:#EEF4FF;padding:.75rem 1rem;border-radius:0 8px 8px 0;}
+  @page{size:A4;margin:18mm;}
+  @media print{
+    body{background:#fff;color:#000;font-size:11pt;}
+    header{position:static;padding:0 0 1rem;border-bottom:2px solid var(--azul);}
+    .container{max-width:none;padding:0;margin:0;}
+    a{color:#000;text-decoration:none;}
+    section{page-break-inside:auto;}
+    section h2{page-break-after:avoid;}
+    figure{page-break-inside:avoid;border:1px solid #ccc;background:#fff;}
+    figcaption{color:#333;}
+    .captura-movil{max-width:55mm;}
+    .captura-qr{max-width:45mm;}
+    .indice{page-break-after:always;}
+  }
+
+  @page wide { size: A4 landscape; margin: 14mm; }
+  .wide { page: wide; }
+  .wide figure { max-width: 100%; }
+  .wide img { max-width: 100%; max-height: 150mm; width: auto; height: auto; }
+  .wide .captura-movil, .wide .captura-qr { max-width: none; }
+  @media print {
+    .manual-page-break { break-before: page; }
+    section { margin-bottom: 1.4rem; }
+    figure { margin: .6rem 0; padding: .5rem; }
+    section[id="10"] h2 { break-after: avoid; }
+    section[id="10"] p { break-inside: avoid; margin: .35rem 0; }
+  }
+
+</style>
+</head>
+<body>
+<header><strong>TurnoBot</strong> · Manual Completo de Comercios</header>
+<main class="container">
+  <h1>Manual Completo de Comercios</h1>
+  <p class="intro">Guía visual para configurar un comercio, publicar la página de reservas y gestionar turnos desde el administrador. Las capturas fueron realizadas con datos ficticios de demostración.</p>
+
+  <nav class="indice">
+    <h2>Índice</h2>
+    <ol>
+      <li><a href="#1">Acceso al administrador</a></li>
+      <li><a href="#2">Configuración del comercio</a></li>
+      <li><a href="#3">Gestión de servicios</a></li>
+      <li><a href="#4">Configuración de horarios</a></li>
+      <li><a href="#5">Enlace público y código QR</a></li>
+      <li><a href="#6">Cómo recibir y administrar turnos</a></li>
+      <li><a href="#7">Identidad visual</a></li>
+      <li><a href="#8">Fidelización</a></li>
+      <li><a href="#9">Métricas</a></li>
+      <li><a href="#10">Preguntas frecuentes esenciales</a></li>
+    </ol>
+  </nav>
+
+  <section id="1">
+    <h2>1. Acceso al administrador</h2>
+    <p>Dirígete a la URL <code>/admin</code> o <code>/b/&lt;tu-slug&gt;/admin</code>. Ingresa tu usuario y contraseña. Si es tu primera vez, tu cuenta fue creada por el super administrador. El panel muestra próximos turnos, servicios disponibles y horarios de atención.</p>
+    <figure>
+      <img src="capturas/1-login-admin.png" alt="Pantalla de inicio de sesión del administrador de TurnoBot">
+      <figcaption>Figura 1. Inicio de sesión del administrador.</figcaption>
+    </figure>
+  </section>
+
+  <section id="2">
+    <h2>2. Configuración del comercio</h2>
+    <p>Antes de comenzar a recibir turnos, verifica lo siguiente:</p>
+    <ul>
+      <li><strong>Nombre del negocio:</strong> configurado en “Configuración del negocio”.</li>
+      <li><strong>Tipo de negocio:</strong> por ejemplo, barbería, consulta o salón.</li>
+      <li><strong>Descripción:</strong> breve descripción de tus servicios.</li>
+      <li><strong>Zona horaria:</strong> debe corresponder con tu ubicación física (ej. <code>America/Argentina/Buenos_Aires</code>).</li>
+      <li><strong>Duración de slot:</strong> tiempo mínimo entre turnos (ej. 60 minutos).</li>
+      <li><strong>Intervalo entre turnos:</strong> descanso entre turnos consecutivos (ej. 0 minutos).</li>
+    </ul>
+    <figure>
+      <img src="derived/2-dashboard-public-url.png" alt="Panel principal del administrador con el resumen del comercio">
+      <figcaption>Figura 2. Panel principal después del acceso.</figcaption>
+    </figure>
+  </section>
+
+  <section id="3">
+    <h2>3. Gestión de servicios</h2>
+    <p>En el panel admin ve a <strong>Servicios → Gestionar servicios</strong>. Haz clic en <strong>Añadir nuevo servicio</strong> y completa nombre, precio, duración y estado activo. Guarda el servicio. Puedes editar o desactivar servicios en cualquier momento.</p>
+    <p class="nota">Consejo: los precios y las duraciones se usan en la página pública y para calcular los horarios disponibles.</p>
+    <figure>
+      <img src="capturas/3-servicios.png" alt="Sección de gestión de servicios con listado y formulario de alta">
+      <figcaption>Figura 3. Gestión de servicios, precios, duración y estado.</figcaption>
+    </figure>
+  </section>
+
+  <section id="4">
+    <h2>4. Configuración de horarios</h2>
+    <p>En el panel admin ve a <strong>Horarios → Configurar horarios semanales</strong>. Verás una grilla de siete días (lunes a domingo). Para cada día marca si está abierto e indica la hora de inicio y fin de la mañana (ej. 09:00 a 13:00) y de la tarde (ej. 14:00 a 18:00). Los horarios se calculan automáticamente según la duración de slot, el intervalo entre turnos y la duración de cada servicio. Guarda los horarios. Los domingos pueden estar cerrados por defecto.</p>
+    <figure>
+      <img src="capturas/4-horarios.png" alt="Grilla semanal de horarios de atención del comercio">
+      <figcaption>Figura 4. Vista parcial de la configuración de horarios.</figcaption>
+    </figure>
+  </section>
+
+  <section id="5">
+    <h2>5. Enlace público y código QR</h2>
+    <p>Tu negocio tiene una página pública en <code>/b/&lt;tu-slug&gt;</code>. Muestra los servicios activos, la disponibilidad por fecha, el formulario de reserva y la información de contacto si la configuraste. Comparte el enlace por WhatsApp, redes sociales o email: los clientes pueden reservar sin iniciar sesión.</p>
+    <p>El panel también genera un código QR con la URL pública para folletos, carteles, correos o redes sociales. El QR se actualiza si cambian tus configuraciones públicas.</p>
+    <figure>
+      <img src="capturas/5-pagina-publica-desktop.png" alt="Página pública del comercio en escritorio, con acceso a servicios y reservas">
+      <figcaption>Figura 5. Página pública en escritorio.</figcaption>
+    </figure>
+    <figure>
+      <img class="captura-movil" src="capturas/5b-pagina-publica-movil.png" alt="Página pública del comercio en un teléfono móvil">
+      <figcaption>Figura 6. Página pública en móvil.</figcaption>
+    </figure>
+    <figure>
+      <img class="captura-qr" src="derived/qr-explicativo.png" alt="Explicación para descargar el QR del comercio desde el administrador">
+      <figcaption>Figura 7. Cómo obtener el QR de tu comercio desde el administrador.</figcaption>
+    </figure>
+  </section>
+
+  <section id="6">
+    <h2>6. Cómo recibir y administrar turnos</h2>
+    <p><strong>Reservas de clientes:</strong> el cliente entra a <code>/b/&lt;tu-slug&gt;</code>, selecciona un servicio, elige fecha y horario, completa sus datos (nombre, teléfono y email opcional) y confirma. Recibe la confirmación por email si las notificaciones están configuradas.</p>
+    <p><strong>Reservas manuales:</strong> como administrador ve a <strong>Turnos → Crear turno manual</strong>, completa nombre del cliente, teléfono, servicio, fecha y hora. El turno aparecerá en el panel.</p>
+    <p><strong>Cancelar o reprogramar:</strong> el administrador puede hacerlo desde el panel. El cliente también recibe enlaces de gestión si se proporcionó su email.</p>
+    <p><strong>Protección anti-abuso:</strong> el sistema limita a cinco turnos confirmados por contacto (teléfono/email) en el futuro.</p>
+    <figure>
+      <img src="capturas/6-wizard-paso4-confirmacion.png" alt="Resumen de confirmación del wizard de reserva con datos ficticios">
+      <figcaption>Figura 8. Confirmación de reserva en el wizard. Datos ficticios de demostración.</figcaption>
+    </figure>
+  </section>
+
+  <section id="7">
+    <h2>7. Identidad visual</h2>
+    <p>Desde <strong>Identidad visual</strong> puedes elegir un preset de tema, ajustar colores, tipografía y opacidad, y cargar logo, favicon, portada y fondo de cabecera. La vista previa muestra cómo se verá la página pública antes de guardar.</p>
+    <figure>
+      <img src="capturas/8-identidad-visual.png" alt="Configuración de identidad visual con presets, colores y vista previa">
+      <figcaption>Figura 9. Configuración de identidad visual.</figcaption>
+    </figure>
+  </section>
+
+  <section id="8">
+    <h2>8. Fidelización</h2>
+    <p>La sección de <strong>Fidelización</strong> permite administrar puntos y recompensas de los clientes del comercio. Los puntos se acreditan al completar turnos, según la configuración del comercio, y pueden canjearse por recompensas disponibles.</p>
+    <figure>
+      <img src="capturas/9-fidelizacion.png" alt="Panel de fidelización con puntos y recompensas del comercio">
+      <figcaption>Figura 10. Panel de fidelización.</figcaption>
+    </figure>
+  </section>
+
+  <section id="9">
+    <h2>9. Métricas</h2>
+    <p>El panel de <strong>Métricas</strong> permite consultar la actividad del comercio por período: turnos por estado, servicios más reservados, demanda por día y horario, clientes únicos/nuevos/recurrentes/inactivos, actividad de chat e indicadores de fidelización. También permite comparar con el período anterior y aplicar filtros de fecha.</p>
+    <p class="nota">El panel no muestra ingresos, facturación ni porcentaje de ocupación: el modelo actual no permite calcularlos con rigor.</p>
+    <figure>
+      <img src="capturas_v8/10-metricas-indicadores.png" alt="Panel de métricas del comercio con filtros de período y resumen operativo">
+      <figcaption>Figura 11. Indicadores del panel de métricas.</figcaption>
+    </figure>
+  </section>
+
+  <div class="manual-page-break" aria-hidden="true"></div>
+<section id="10">
+    <h2>10. Preguntas frecuentes esenciales</h2>
+    <p><strong>¿Mis clientes necesitan crear una cuenta?</strong> No. Cualquier persona puede reservar usando nombre y teléfono. El email es opcional y solo se usa para la confirmación.</p>
+    <p><strong>¿Qué pasa si necesito cancelar o reprogramar un turno?</strong> Como administrador puedes hacerlo desde el panel. El cliente también recibe enlaces si se proporcionó su email.</p>
+    <p><strong>¿Puedo limitar la cantidad de turnos de un mismo cliente?</strong> Sí. El sistema limita a cinco turnos confirmados por contacto (teléfono/email) en el futuro.</p>
+    <p><strong>¿Qué días puedo recibir turnos?</strong> Define tus horarios semanales en el panel admin. Puedes cerrar ciertos días o usar horarios distintos por día.</p>
+    <p><strong>¿Cómo cambio el aspecto de mi página pública?</strong> Desde Identidad visual: preset de tema (ocho opciones), colores, tipografía e imágenes.</p>
+    <p><strong>¿El sistema envía recordatorios?</strong> Puede enviar confirmaciones por email. Revisa en “Configuración del negocio” si las notificaciones están activas y cuál es la dirección configurada.</p>
+    <p><strong>¿Qué es el código QR y cómo lo uso?</strong> Contiene la dirección de tu página pública. Úsalo en materiales impresos para que los clientes reserven escaneando con el teléfono.</p>
+    <p><strong>¿Puedo ver estadísticas de mis reservas?</strong> Sí. La sección Métricas muestra conteos por estado, demanda, clientes, chat y fidelización por período.</p>
+    <p><strong>¿Qué hago si la página pública no carga bien?</strong> Verifica que los horarios estén configurados, que exista al menos un servicio activo y que la zona horaria sea correcta.</p>
+  </section>
+<section class="wide" id="ampliaciones">
+<h2>Ampliaciones de capturas</h2>
+<p>Recortes directos de la zona principal de las capturas prioritarias, sin retoques ni reconstrucción.</p>
+<figure><img src="crops/2-dashboard-v4.png" alt="Ampliación 2. Dashboard: contenido principal y estados de configuración."><figcaption>Ampliación 2. Dashboard: contenido principal y estados de configuración.</figcaption></figure>
+<figure><img src="crops/4-horarios-v4.png" alt="Ampliación 4. Horarios: vista parcial de la configuración."><figcaption>Ampliación 4. Horarios: vista parcial de la configuración.</figcaption></figure>
+<figure><img src="crops/8-identidad-visual-v4.png" alt="Ampliación 8. Identidad visual: presets, paleta y controles."><figcaption>Ampliación 8. Identidad visual: presets, paleta y controles.</figcaption></figure>
+</section>
+</main>
+</body>
+</html>
