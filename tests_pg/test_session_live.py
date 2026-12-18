@@ -324,7 +324,8 @@ def test_teardown_no_afecta_a_otra_app_con_pool(pg_test_database):
 
     pool_a = init_pg_pool(app_a)
     pool_b = init_pg_pool(app_b)
-    assert pool_a is not None and pool_b is not None
+    assert pool_a is not None
+    assert pool_b is not None
     assert pool_a is not pool_b
     pool_a.wait(timeout=15.0)
     pool_b.wait(timeout=15.0)

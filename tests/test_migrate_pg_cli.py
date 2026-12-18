@@ -24,7 +24,6 @@ PG_URL = "postgresql://turnobot:secret@localhost:5432/turnobot"
 @pytest.fixture(autouse=True)
 def pg_test_env():
     """Tests puros con mocks: sin PostgreSQL real, sin skip funcional del conftest."""
-    yield
 
 
 def _fake_result(**overrides) -> MigrationResult:

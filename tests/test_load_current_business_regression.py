@@ -10,6 +10,7 @@ La corrección retorna 404 de forma segura en ese caso, sin fallback cross-tenan
 """
 
 import unittest
+from unittest import mock
 
 import app as application
 
@@ -90,18 +91,20 @@ class TestLoadCurrentBusinessRegression(unittest.TestCase):
         """
         with application.app.test_request_context("/b/el-corte/admin/login"):
             # Simular Flask sin match de ruta: view_args = None
-            application.request.view_args = None
-            try:
-                # Debe retornar un Response (abort 404), no lanzar excepción
-                application.load_current_business()
-                # Si llegamos acá sin excepción, el fix funciona correctamente.
-                # El resultado puede ser None (si el path no empieza con /b/)
-                # o un Response 404.
-            except AttributeError as exc:
-                self.fail(f"load_current_business propagó AttributeError con view_args=None: {exc}")
-            except Exception:
-                # Abort lanza werkzeug.exceptions.NotFound, que es el comportamiento correcto.
-                pass
+            with mock.patch.object(application.request, "view_args", None):
+                try:
+                    # Debe retornar un Response (abort 404), no lanzar excepción
+                    application.load_current_business()
+                    # Si llegamos acá sin excepción, el fix funciona correctamente.
+                    # El resultado puede ser None (si el path no empieza con /b/)
+                    # o un Response 404.
+                except AttributeError as exc:
+                    self.fail(
+                        f"load_current_business propagó AttributeError con view_args=None: {exc}"
+                    )
+                except Exception:
+                    # Abort lanza werkzeug.exceptions.NotFound, que es el comportamiento correcto.
+                    pass
 
     def test_rutas_sin_b_prefix_no_son_afectadas(self):
         """

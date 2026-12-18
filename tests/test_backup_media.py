@@ -335,8 +335,9 @@ def test_lock_rejects_configuration_mismatch_and_repository_paths(
 
     monkeypatch.delenv("TURNOBOT_MEDIA_LOCK_PATH")
     monkeypatch.delenv("TURNOBOT_MEDIA_DIR")
+    repo_media = Path(__file__).resolve().parents[1] / "media"
     with pytest.raises(MediaLockError, match="dentro del repositorio"):
-        media_lock_path(Path(__file__).resolve().parents[1] / "media")
+        media_lock_path(repo_media)
 
     monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_PATH", "")
     with pytest.raises(MediaLockError, match="definida pero vacía"):
@@ -356,7 +357,7 @@ def test_lock_open_failure_is_explicit(tmp_path: Path, monkeypatch: pytest.Monke
 
     with pytest.raises(MediaLockError) as error:
         with exclusive_media_lock():
-            pytest.fail("un lock no disponible no debe ejecutarse")
+            pass
     assert "lock" in str(error.value).lower() or "directorio" in str(error.value).lower()
 
 
@@ -373,7 +374,7 @@ def test_lock_rejects_a_symlinked_lock_file(tmp_path: Path) -> None:
 
     with pytest.raises(MediaLockError, match="symlink"):
         with exclusive_media_lock(media_root):
-            pytest.fail("el lock no debe seguir un symlink")
+            pass
     assert target.read_text(encoding="utf-8") == "unchanged"
 
 
@@ -383,12 +384,12 @@ def test_lock_timeout_configuration_rejects_nonpositive_and_nonfinite_values(
     monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS", "0")
     with pytest.raises(MediaLockError, match="mayor que cero"):
         with shared_media_write_lock(tmp_path / "media"):
-            pytest.fail("un timeout inválido no debe adquirir el lock")
+            pass
 
     monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_LONG_TIMEOUT_SECONDS", "inf")
     with pytest.raises(MediaLockError, match="finito"):
         with exclusive_media_lock(tmp_path / "media"):
-            pytest.fail("un timeout inválido no debe adquirir el lock")
+            pass
 
 
 def test_lock_timeout_configuration_rejects_non_numeric_values(
@@ -397,7 +398,7 @@ def test_lock_timeout_configuration_rejects_non_numeric_values(
     monkeypatch.setenv("TURNOBOT_MEDIA_LOCK_INTERACTIVE_TIMEOUT_SECONDS", "not-a-number")
     with pytest.raises(MediaLockError, match="Timeout de lock inválido"):
         with shared_media_write_lock(tmp_path / "media"):
-            pytest.fail("un timeout no numérico no debe adquirir el lock")
+            pass
 
 
 def test_lock_file_is_persistent_and_not_replaced(tmp_path: Path) -> None:
@@ -420,11 +421,11 @@ def test_media_locks_reject_pending_restore_journal(tmp_path: Path) -> None:
 
     with pytest.raises(MediaLockError, match="restauración de media pendiente"):
         with shared_media_write_lock(media_root):
-            pytest.fail("no se deben permitir escrituras durante una restauración pendiente")
+            pass
 
     with pytest.raises(MediaLockError, match="restauración de media pendiente"):
         with exclusive_media_lock(media_root):
-            pytest.fail("no se debe iniciar un backup con una restauración pendiente")
+            pass
 
     with exclusive_media_lock(media_root, allow_pending_restore=True):
         assert journal.is_file()
@@ -1019,13 +1020,15 @@ def test_nested_shared_lock_does_not_deadlock_behind_waiting_backup(tmp_path: Pa
 
 def test_exception_releases_shared_and_exclusive_locks(tmp_path: Path) -> None:
     media_dir = tmp_path / "media"
+    writer_failure = RuntimeError("simulated writer failure")
     with pytest.raises(RuntimeError, match="simulated"):
         with shared_media_write_lock(media_dir):
-            raise RuntimeError("simulated writer failure")
+            raise writer_failure
 
+    backup_failure = RuntimeError("simulated backup failure")
     with pytest.raises(RuntimeError, match="simulated"):
         with exclusive_media_lock(media_dir):
-            raise RuntimeError("simulated backup failure")
+            raise backup_failure
 
     with shared_media_write_lock(media_dir):
         pass
@@ -1257,7 +1260,7 @@ def test_application_writers_cannot_upgrade_to_exclusive_lock(tmp_path: Path) ->
     with shared_media_write_lock(tmp_path / "media"):
         with pytest.raises(MediaLockError, match="convertir"):
             with exclusive_media_lock(tmp_path / "media"):
-                pytest.fail("un upgrade de lock no debe ejecutarse")
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -1808,7 +1811,8 @@ def test_backup_recovery_set_pairs_verified_artifacts_after_releasing_lock(
     )
 
     assert result["status"] == "OK"
-    assert acquire_after_capture and all(acquire_after_capture)
+    assert acquire_after_capture
+    assert all(acquire_after_capture)
     manifest_path = Path(result["manifest_path"])
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["remote_status"] == "verified"

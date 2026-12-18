@@ -71,7 +71,7 @@ def _seed_business(conn: sqlite3.Connection, business_id: int, slug: str) -> Non
         )
 
 
-@pytest.fixture()
+@pytest.fixture
 def otp_booking_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request):
     monkeypatch.setenv("TURNOBOT_OTP_SECRET", "test-otp-booking-secret")
     pool = None

@@ -103,7 +103,7 @@ class TestThemesLibrary(unittest.TestCase):
         self.assertEqual(cfg2["font_family"], "Poppins")
 
     def test_lockable_options_subset_of_config(self):
-        self.assertTrue(set(LOCKABLE_OPTIONS) <= set(CONFIG_KEYS))
+        self.assertLessEqual(set(LOCKABLE_OPTIONS), set(CONFIG_KEYS))
 
 
 @pytest.mark.usefixtures("sqlite_temp_db")

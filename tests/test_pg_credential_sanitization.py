@@ -38,7 +38,6 @@ SECRET_DSN = f"host=db.example.com user=deploy password={DSN_SECRET} dbname=turn
 @pytest.fixture(autouse=True)
 def pg_test_env():
     """Tests puros con mocks: sin PostgreSQL real, sin skip funcional del conftest."""
-    yield
 
 
 def _run_cli(argv):
@@ -79,7 +78,9 @@ def test_key_value_dsn_password_masked():
     masked = sanitize_database_url(SECRET_DSN)
     assert masked == "host=db.example.com user=deploy password=*** dbname=turnobot"
     assert DSN_SECRET not in masked
-    assert "db.example.com" in masked and "turnobot" in masked and "deploy" in masked
+    assert "db.example.com" in masked
+    assert "turnobot" in masked
+    assert "deploy" in masked
 
 
 @pytest.mark.parametrize(

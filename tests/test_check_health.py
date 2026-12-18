@@ -22,6 +22,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -145,16 +146,13 @@ class TestCheckHealthScript(unittest.TestCase):
         self.assertIn("--attempts", err)
 
     def test_no_secrets_in_output(self):
-        os.environ["SMTP_PASSWORD"] = "contraseña-top-secret-987"
-        try:
+        with mock.patch.dict(os.environ, {"SMTP_PASSWORD": "contraseña-top-secret-987"}):
             url = self._start([(503, b"x")])
             _, out, err = run_main(["--url", url, "--attempts", "2", "--delay", "0"])
             combined = out + err
             self.assertNotIn("contraseña-top-secret-987", combined)
             self.assertNotIn("SMTP", combined)
             self.assertNotIn("PASSWORD", combined)
-        finally:
-            del os.environ["SMTP_PASSWORD"]
 
 
 class TestCheckHealthFunctions(unittest.TestCase):

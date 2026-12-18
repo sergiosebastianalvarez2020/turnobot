@@ -160,9 +160,11 @@ def test_metrics_a_to_g_are_correct_and_json_safe():
         "count(status) FROM public.appointments"
     )[0]
     observed = _metric_rows(payload, "C", "windows")[0]
-    assert (observed["ultimos_30d"], observed["ultimos_90d"], observed["ultimos_365d"]) == windows[
-        :3
-    ]
+    assert windows[:3] == (
+        observed["ultimos_30d"],
+        observed["ultimos_90d"],
+        observed["ultimos_365d"],
+    )
     assert observed["total"] == windows[3]
 
     duplicates = _admin_scalar(

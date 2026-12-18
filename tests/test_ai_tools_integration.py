@@ -195,7 +195,7 @@ class TestBuscarTurnosClienteTool(BaseAIToolsTest):
 class TestToolDispatchContract(BaseAIToolsTest):
     def test_sin_negocio_devuelve_error_de_contexto(self):
         result = execute_tool("consultar_recursos", {}, None)
-        self.assertEqual(result["success"], False)
+        self.assertFalse(result["success"])
         self.assertEqual(result["error"], "Contexto de negocio inválido.")
 
     def test_herramienta_desconocida_devuelve_none(self):

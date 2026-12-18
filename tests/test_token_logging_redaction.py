@@ -138,7 +138,7 @@ class TestTokenLoggingEndToEnd(unittest.TestCase):
 
     def test_reset_token_absent_from_all_logs(self):
         records = self._capture_logs_for_request(f"/reset/{_REAL_TOKEN}")
-        self.assertTrue(len(records) > 0)
+        self.assertGreater(len(records), 0)
         for rec in records:
             self.assertNotIn(_REAL_TOKEN, rec.getMessage())
             self.assertNotIn(_REAL_TOKEN, rec.path)
@@ -148,7 +148,7 @@ class TestTokenLoggingEndToEnd(unittest.TestCase):
         http_records = [
             r for r in records if r.getMessage().startswith("HTTP") and "/reset/" in r.getMessage()
         ]
-        self.assertTrue(len(http_records) > 0)
+        self.assertGreater(len(http_records), 0)
         for rec in http_records:
             self.assertIn("/reset/[REDACTED]", rec.getMessage())
             self.assertNotIn(_REAL_TOKEN, rec.getMessage())
@@ -174,7 +174,7 @@ class TestTokenLoggingEndToEnd(unittest.TestCase):
     def test_normal_route_path_preserved_in_http_log(self):
         records = self._capture_logs_for_request("/health")
         http_records = [r for r in records if r.getMessage().startswith("HTTP")]
-        self.assertTrue(len(http_records) > 0)
+        self.assertGreater(len(http_records), 0)
         for rec in http_records:
             if "/health" in rec.getMessage():
                 self.assertIn("/health", rec.getMessage())

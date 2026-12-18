@@ -98,9 +98,6 @@ class ProvisionBase(unittest.TestCase):
         self._provision(**kwargs)
         result = platform_service.approve_business(self._business_id())
         self.assertTrue(result["success"])
-        match = True
-        location = ""
-        self.assertIsNotNone(match, f"enlace de invitación no hallado en: {location}")
         return result["invitation_url"].rsplit("/", 1)[-1]
 
     def _accept(self, slug, token, password, password2=None):

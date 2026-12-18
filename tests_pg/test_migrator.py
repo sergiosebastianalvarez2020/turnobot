@@ -642,7 +642,10 @@ def test_fts_works_after_migration(pg_enabled):
 
             assert report.success
 
-            with patch("services.knowledge.get_connection", lambda: make_pg_proxy(pool)):
+            def connection_factory():
+                return make_pg_proxy(pool)
+
+            with patch("services.knowledge.get_connection", connection_factory):
                 results = search_knowledge_scoped(1, "corte", limit=5)
                 assert len(results) >= 1
                 assert any("corte" in r["question"].lower() for r in results)
@@ -1172,7 +1175,9 @@ def test_integration_end_to_end(pg_enabled):
                 bu = conn.execute(
                     "SELECT user_id, business_id, role_id FROM business_users WHERE id = 1"
                 ).fetchone()
-                assert bu[0] == 1 and bu[1] == 1 and bu[2] == 1
+                assert bu[0] == 1
+                assert bu[1] == 1
+                assert bu[2] == 1
 
                 appt_with_resource = conn.execute(
                     "SELECT resource_id FROM appointments WHERE id = 2"
@@ -1186,7 +1191,8 @@ def test_integration_end_to_end(pg_enabled):
                 biz_active = conn.execute(
                     "SELECT active, pending FROM businesses WHERE id = 1"
                 ).fetchone()
-                assert biz_active[0] is True and biz_active[1] is False
+                assert biz_active[0] is True
+                assert biz_active[1] is False
 
                 kb4 = conn.execute("SELECT active FROM business_knowledge WHERE id = 4").fetchone()[
                     0
@@ -1237,10 +1243,14 @@ def test_integration_end_to_end(pg_enabled):
                     "SELECT is_generated FROM information_schema.columns "
                     "WHERE table_name='business_knowledge' AND column_name='document_tsearch'"
                 ).fetchone()
-                assert gen_col is not None and gen_col[0] == "ALWAYS"
+                assert gen_col is not None
+                assert gen_col[0] == "ALWAYS"
 
                 # --- I. FTS funciona sobre datos migrados ---
-                with patch("services.knowledge.get_connection", lambda: make_pg_proxy(pool)):
+                def connection_factory():
+                    return make_pg_proxy(pool)
+
+                with patch("services.knowledge.get_connection", connection_factory):
                     results = search_knowledge_scoped(1, "corte", limit=5)
                     assert len(results) >= 1, (
                         f"FTS debe encontrar al menos 1 resultado en tenant 1, obtengo {len(results)}"
