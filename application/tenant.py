@@ -91,12 +91,7 @@ def get_active_services():
         return {}
 
 
-def load_current_business():
-    """Carga el contexto request-scoped en función del slug de la URL o del fallback por defecto."""
-    view_args = request.view_args or {}
-    slug = view_args.get("slug")
-
-    # request_id
+def _init_request_context():
     request_id = request.headers.get("X-Request-ID", "").strip()
     if request_id:
         request_id = request_id[:64]
@@ -108,22 +103,78 @@ def load_current_business():
     g.path = request.path
     g.start_time = monotonic()
 
+
+def _business_id_from(business):
+    if isinstance(business, dict):
+        return business.get("id")
+    if business:
+        return business["id"]
+    return None
+
+
+def _load_slug_business(slug):
+    g.current_business = _load_seam("resolve_business")(slug)
+    if g.current_business is None:
+        if hasattr(g, "current_business"):
+            delattr(g, "current_business")
+        g.business_id = None
+        abort(404)
+        return
+    g.business_id = _business_id_from(g.current_business)
+
+
+def _platform_hosts():
+    hosts = {"localhost", "127.0.0.1"}
+    public_base_url = current_app.config.get("PUBLIC_BASE_URL", "http://localhost")
+    try:
+        public_hostname = urlsplit(public_base_url).hostname
+    except ValueError:
+        public_hostname = None
+    if public_hostname:
+        hosts.add(public_hostname.lower())
+    return hosts
+
+
+def _load_platform_business():
+    g.current_business = _load_seam("resolve_business")()
+    g.business_id = _business_id_from(g.current_business)
+
+
+def _load_custom_domain_business(hostname):
+    pool = get_pg_pool(None)
+    if pool is not None:
+        conn_proxy = PgConnectionProxy(pool.getconn(), pool)
+        try:
+            domain_business = resolve_business_domain(hostname, connection=conn_proxy)
+        finally:
+            conn_proxy.close()
+    else:
+        connection = get_connection()
+        try:
+            domain_business = resolve_business_domain(hostname, connection=connection)
+        finally:
+            connection.close()
+    if not domain_business:
+        return False
+    g.current_business = domain_business
+    g.business_id = domain_business["id"]
+    g.custom_domain_resolved = True
+    return True
+
+
+def load_current_business():
+    """Carga el contexto request-scoped en función del slug de la URL o del fallback por defecto."""
+    view_args = request.view_args or {}
+    slug = view_args.get("slug")
+
+    _init_request_context()
+
     if request.path.startswith("/b/"):
         if slug is None:
             g.current_business = None
             g.business_id = None
             return abort(404)
-        g.current_business = _load_seam("resolve_business")(slug)
-        if g.current_business is None:
-            if hasattr(g, "current_business"):
-                delattr(g, "current_business")
-            g.business_id = None
-            return abort(404)
-        g.business_id = (
-            g.current_business.get("id")
-            if isinstance(g.current_business, dict)
-            else (g.current_business["id"] if g.current_business else None)
-        )
+        _load_slug_business(slug)
         return None
 
     # Rutas públicas de autenticación y rutas de plataforma no tienen tenant
@@ -136,8 +187,6 @@ def load_current_business():
         g.business_id = None
         return None
 
-    # Dominios personalizados: resolver por Host header solo sobre HTTPS.
-    # Sobre HTTP nunca se resuelve un dominio custom (previene accesos inseguros).
     # Primero verificamos si es un host de plataforma para evitar consultas
     # innecesarias a la base de datos y errores cuando el servicio de base de
     # datos no está disponible.
@@ -146,48 +195,14 @@ def load_current_business():
     # Hosts de plataforma: localhost, 127.0.0.1 y el dominio canónico de la
     # plataforma (extraído de PUBLIC_BASE_URL). Cualquier otro host sobre HTTPS
     # sin dominio custom verificado devuelve 404.
-    platform_hosts = {"localhost", "127.0.0.1"}
-    _public_base_url = current_app.config.get("PUBLIC_BASE_URL", "http://localhost")
-    try:
-        _public_hostname = urlsplit(_public_base_url).hostname
-    except ValueError:
-        _public_hostname = None
-    if _public_hostname:
-        platform_hosts.add(_public_hostname.lower())
-
-    if hostname.lower() in platform_hosts:
-        g.current_business = _load_seam("resolve_business")()
-        if g.current_business:
-            g.business_id = (
-                g.current_business.get("id")
-                if isinstance(g.current_business, dict)
-                else (g.current_business["id"] if g.current_business else None)
-            )
-        else:
-            g.business_id = None
+    if hostname.lower() in _platform_hosts():
+        _load_platform_business()
         return None
 
     # Dominios personalizados: resolver por Host header solo sobre HTTPS.
     # Sobre HTTP nunca se resuelve un dominio custom (previene accesos inseguros).
-    if request.scheme == "https":
-        pool = get_pg_pool(None)
-        if pool is not None:
-            conn_proxy = PgConnectionProxy(pool.getconn(), pool)
-            try:
-                domain_business = resolve_business_domain(hostname, connection=conn_proxy)
-            finally:
-                conn_proxy.close()
-        else:
-            connection = get_connection()
-            try:
-                domain_business = resolve_business_domain(hostname, connection=connection)
-            finally:
-                connection.close()
-        if domain_business:
-            g.current_business = domain_business
-            g.business_id = domain_business["id"]
-            g.custom_domain_resolved = True
-            return None
+    if request.scheme == "https" and _load_custom_domain_business(hostname):
+        return None
 
     # Host desconocido sin dominio custom verificado: 404.
     abort(404)

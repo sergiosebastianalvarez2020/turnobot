@@ -22,6 +22,29 @@ class DomainVerificationError(RuntimeError):
     """A controlled DNS/TLS verification failure safe to show to an operator."""
 
 
+def _normalize_idna(hostname: str) -> str:
+    try:
+        return hostname.encode("idna").decode("ascii").lower()
+    except UnicodeError as error:
+        raise InvalidHostname("El nombre de dominio no tiene un formato IDNA válido.") from error
+
+
+def _ip_literal(hostname: str, *, allow_ip: bool) -> str | None:
+    """Return the compressed IP when allowed, None for non-IP, reject otherwise."""
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return None
+    if allow_ip:
+        return address.compressed
+    raise InvalidHostname("No se permiten direcciones IP como dominio.")
+
+
+def _reject_reserved_domain(hostname: str) -> None:
+    if hostname.endswith((".localhost", ".local", ".internal", ".test")):
+        raise InvalidHostname("No se permiten dominios locales o reservados.")
+
+
 def normalize_hostname(
     value: str, *, allow_local: bool = False, allow_reserved: bool = False, allow_ip: bool = False
 ) -> str:
@@ -36,10 +59,7 @@ def normalize_hostname(
     if any(char in hostname for char in "/:@?#[]%*\\"):
         raise InvalidHostname("Ingresá solo un nombre de dominio, sin protocolo ni puerto.")
 
-    try:
-        ascii_hostname = hostname.encode("idna").decode("ascii").lower()
-    except UnicodeError as error:
-        raise InvalidHostname("El nombre de dominio no tiene un formato IDNA válido.") from error
+    ascii_hostname = _normalize_idna(hostname)
 
     if len(ascii_hostname) > 253:
         raise InvalidHostname("El nombre de dominio supera la longitud permitida.")
@@ -47,18 +67,11 @@ def normalize_hostname(
         return ascii_hostname
     if "." not in ascii_hostname:
         raise InvalidHostname("Usá un dominio público completo, por ejemplo www.ejemplo.com.")
-    try:
-        ip_address = ipaddress.ip_address(ascii_hostname)
-    except ValueError:
-        pass
-    else:
-        if allow_ip:
-            return ip_address.compressed
-        raise InvalidHostname("No se permiten direcciones IP como dominio.")
-    if not allow_reserved and ascii_hostname.endswith(
-        (".localhost", ".local", ".internal", ".test")
-    ):
-        raise InvalidHostname("No se permiten dominios locales o reservados.")
+    ip_literal = _ip_literal(ascii_hostname, allow_ip=allow_ip)
+    if ip_literal is not None:
+        return ip_literal
+    if not allow_reserved:
+        _reject_reserved_domain(ascii_hostname)
     labels = ascii_hostname.split(".")
     if any(not _DNS_LABEL_RE.fullmatch(label) for label in labels):
         raise InvalidHostname("El dominio contiene una etiqueta DNS inválida.")
@@ -170,10 +183,12 @@ def check_public_tls(hostname: str) -> None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise DomainVerificationError("La verificación HTTPS excedió el tiempo permitido.")
-            with socket.create_connection((address, 443), timeout=remaining) as connection:
-                with context.wrap_socket(connection, server_hostname=hostname):
-                    pass
-        except (OSError, ssl.SSLError) as error:
+            with (
+                socket.create_connection((address, 443), timeout=remaining) as connection,
+                context.wrap_socket(connection, server_hostname=hostname) as tls_connection,
+            ):
+                tls_connection.getpeercert()
+        except OSError as error:
             raise DomainVerificationError(
                 "No se pudo validar un certificado HTTPS vigente para todas las direcciones DNS."
             ) from error

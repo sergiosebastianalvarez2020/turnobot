@@ -73,21 +73,21 @@ def handle_404(error):
     return _html_error(404, message)
 
 
-def handle_405(error):
+def handle_405(_error):
     message = "Método no permitido."
     if _is_json_request():
         return _json_error("METHOD_NOT_ALLOWED", message), 405
     return _html_error(405, message)
 
 
-def handle_413(error):
+def handle_413(_error):
     message = _ERROR_MESSAGES[413]
     if _is_json_request():
         return _json_error("PAYLOAD_TOO_LARGE", message), 413
     return _html_error(413, message)
 
 
-def handle_429(error):
+def handle_429(_error):
     message = _ERROR_MESSAGES[429]
     if _is_json_request():
         return _json_error("RATE_LIMITED", message), 429
