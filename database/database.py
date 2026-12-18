@@ -9,6 +9,8 @@ from pathlib import Path
 
 from werkzeug.security import generate_password_hash
 
+from email_validation import is_valid_email
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 DATABASE_PATH = BASE_DIR / "database" / "appointments.db"
@@ -481,7 +483,7 @@ def create_business_with_owner(name, email, password=None, slug=None):
     password = password if isinstance(password, str) else None
     if not 2 <= len(name) <= 120:
         raise ValueError("nombre de negocio inválido")
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+    if not is_valid_email(email):
         raise ValueError("email inválido")
     pending = password is None
     if not pending and len(password) < 12:

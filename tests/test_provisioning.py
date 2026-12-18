@@ -57,6 +57,18 @@ class ProvisioningTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_rechaza_emails_invalidos_antes_de_conectar(self):
+        for email in (
+            "sin-arroba",
+            "a@@b.com",
+            "a@b..com",
+            "a@b",
+            "a b@c.com",
+            "a" * 250 + "@x.com",
+        ):
+            with self.subTest(email=email), self.assertRaises(ValueError):
+                database.create_business_with_owner("Negocio", email, "una-clave-segura")
+
 
 if __name__ == "__main__":
     unittest.main()

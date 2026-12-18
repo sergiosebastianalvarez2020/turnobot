@@ -9,14 +9,13 @@ Contiene las view functions para:
 Estas rutas son públicas (no requieren autenticación ni tenant context).
 """
 
-import re
-
 from flask import g, redirect, render_template, request, url_for
 
 from application.public_urls import public_url
 from application.rate_limit import FORGOT_REQUEST_LIMIT, REGISTRO_REQUEST_LIMIT
 from application.requests import _rate_limit_key, get_client_ip
 from database.database import get_business_settings, get_business_settings_scoped
+from email_validation import is_valid_email
 from extensions import _is_request_allowed, valid_csrf_token
 from services import notifications
 from services import platform as platform_service
@@ -81,7 +80,7 @@ def registro():
         if not business_name:
             return redirect(url_for("registro", error=" El nombre del negocio es obligatorio."))
 
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", owner_email):
+        if not is_valid_email(owner_email):
             return redirect(url_for("registro", error=" Ingresá un email válido."))
 
         try:

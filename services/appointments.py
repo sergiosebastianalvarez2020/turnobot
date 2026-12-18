@@ -7,11 +7,6 @@ from datetime import datetime, timedelta
 from datetime import time as dt_time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-if hasattr(re, "Pattern"):
-    _EMAIL_RE: re.Pattern[str] = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-else:  # pragma: no cover
-    _EMAIL_RE: re.Pattern[str] | None = None  # type: ignore[no-redef]
-
 from database.database import (
     acquire_business_write_lock,
     appointment_day_ordinal,
@@ -22,6 +17,7 @@ from database.database import (
     get_resource_scoped,
     get_weekly_schedule_scoped,
 )
+from email_validation import is_valid_email
 
 DEFAULT_TIMEZONE = "America/Argentina/Buenos_Aires"
 
@@ -183,7 +179,7 @@ def validate_email(email):
     cleaned = email.strip()
     if not cleaned:
         return True
-    return bool(_EMAIL_RE.match(cleaned))
+    return is_valid_email(cleaned)
 
 
 # ============================================================

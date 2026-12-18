@@ -158,10 +158,20 @@ class TestRegistroPublico(RegistroPublicoBase):
         self.assertIn("obligatorio", response.headers["Location"])
 
     def test_validacion_email_invalido(self):
-        response = self._post_registro(business_name="Test", owner_email="no-es-email")
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("error", response.headers["Location"])
-        self.assertIn("email", response.headers["Location"])
+        for email in (
+            "no-es-email",
+            "a@@b.com",
+            "a@b..com",
+            "a@b",
+            "a b@c.com",
+            "a" * 250 + "@x.com",
+        ):
+            with self.subTest(email=email):
+                application.rate_limit_state.clear()
+                response = self._post_registro(business_name="Test", owner_email=email)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("error", response.headers["Location"])
+                self.assertIn("email", response.headers["Location"])
 
     def test_registro_no_requiere_superadmin(self):
         page = self._get_registro_form()
