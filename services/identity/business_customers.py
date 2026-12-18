@@ -438,7 +438,7 @@ def increment_no_show_count(conn: Any, business_id: int, customer_id: int) -> bo
     return getattr(cursor, "rowcount", 0) == 1
 
 
-def block_link(conn: Any, business_id: int, customer_id: int, *, reason: str = "") -> bool:
+def block_link(conn: Any, business_id: int, customer_id: int) -> bool:
     """Bloquea un vínculo verificado en el comercio."""
     placeholder = _placeholder(conn)
     now = _now_ts()

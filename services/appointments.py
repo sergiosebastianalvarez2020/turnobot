@@ -20,6 +20,8 @@ from database.database import (
 from email_validation import is_valid_email
 
 DEFAULT_TIMEZONE = "America/Argentina/Buenos_Aires"
+_BUSINESS_ID_REQUIRED = "business_id es obligatorio"
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
 
 
 def _validate_resource(resource_id, business_id, connection=None):
@@ -422,6 +424,39 @@ def enforce_contact_booking_limit(
 # ============================================================
 
 
+def _resolve_service_duration(service, duration, services, slot_duration):
+    """Duración efectiva del servicio, o None si la config es inválida."""
+    if duration is not None and duration <= 0:
+        return None
+    if duration is not None:
+        return duration
+    if service is None:
+        return max((item["duration"] for item in services), default=slot_duration)
+    selected = next((item for item in services if item["name"] == service), None)
+    if selected is None or selected["duration"] <= 0:
+        return None
+    return selected["duration"]
+
+
+def _block_bounds(start, end):
+    if isinstance(start, dt_time):
+        return (datetime.combine(datetime.today(), start), datetime.combine(datetime.today(), end))
+    return datetime.strptime(start, "%H:%M"), datetime.strptime(end, "%H:%M")
+
+
+def _slots_for_block(start, end, service_duration, step):
+    if not start or not end:
+        return []
+    opening, closing = _block_bounds(start, end)
+    slots = []
+    current = opening
+    while current < closing:
+        if current + timedelta(minutes=service_duration) <= closing:
+            slots.append(current.strftime("%H:%M"))
+        current += timedelta(minutes=step)
+    return slots
+
+
 def get_available_slots(date, business_id, service=None, duration=None, connection=None):
     """Construye la grilla de horarios a partir de la configuración del negocio.
 
@@ -448,36 +483,16 @@ def get_available_slots(date, business_id, service=None, duration=None, connecti
         settings["break_between_slots"] if settings and settings["break_between_slots"] else 0
     )
     services = get_active_services_scoped(business_id, connection=connection)
-    if duration is not None and duration <= 0:
+    service_duration = _resolve_service_duration(service, duration, services, slot_duration)
+    if service_duration is None:
         return []
-    if duration is not None:
-        service_duration = duration
-    elif service is None:
-        service_duration = max((item["duration"] for item in services), default=slot_duration)
-    else:
-        selected = next((item for item in services if item["name"] == service), None)
-        if selected is None or selected["duration"] <= 0:
-            return []
-        service_duration = selected["duration"]
     step = slot_duration + break_between_slots
     slots = []
     for start, end in (
         (schedule["morning_start"], schedule["morning_end"]),
         (schedule["afternoon_start"], schedule["afternoon_end"]),
     ):
-        if not start or not end:
-            continue
-        if isinstance(start, dt_time):
-            opening = datetime.combine(datetime.today(), start)
-            closing = datetime.combine(datetime.today(), end)
-        else:
-            opening = datetime.strptime(start, "%H:%M")
-            closing = datetime.strptime(end, "%H:%M")
-        current = opening
-        while current < closing:
-            if current + timedelta(minutes=service_duration) <= closing:
-                slots.append(current.strftime("%H:%M"))
-            current += timedelta(minutes=step)
+        slots.extend(_slots_for_block(start, end, service_duration, step))
     return slots
 
 
@@ -568,7 +583,7 @@ def validate_appointment_time(date, time, business_id=None, connection=None):
 
 def get_available_times(date, business_id=None, service=None, resource_id=None):
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     """
     Devuelve los horarios que todavía están libres
     para una determinada fecha.
@@ -603,7 +618,7 @@ def get_available_times(date, business_id=None, service=None, resource_id=None):
                 return []
             service_duration = selected["duration"]
 
-        resource_id_validated, resource_reason = _validate_resource(
+        resource_id_validated, _ = _validate_resource(
             resource_id, business_id, connection=connection
         )
         if resource_id is not None and resource_id_validated is None:
@@ -725,6 +740,242 @@ def _acquire_day_locks(connection, business_id, *appointment_dates):
         acquire_business_write_lock(connection, business_id, key)
 
 
+def _booking_error(reason, **extra):
+    response = {"success": False, "appointment_id": None, "reason": reason}
+    response.update(extra)
+    return response
+
+
+def _prepare_booking(
+    connection, business_id, service, resource_id, appointment_date, appointment_time
+):
+    """Valida servicio, recurso, fecha y horario antes de abrir la transacción.
+
+    Devuelve un contexto con los valores derivados o una respuesta de error.
+    """
+    active_services = get_active_services_scoped(business_id, connection=connection)
+    service_row = next((row for row in active_services if row["name"] == service), None)
+    if service_row is None:
+        return _booking_error("invalid_service")
+
+    duration = service_row["duration"]
+    if duration is None or duration <= 0:
+        return _booking_error("invalid_duration")
+
+    resource_id_validated, resource_reason = _validate_resource(
+        resource_id, business_id, connection=connection
+    )
+    if resource_reason is not None:
+        return _booking_error(resource_reason)
+
+    validation = validate_appointment_date(appointment_date, business_id, connection=connection)
+    if not validation["valid"]:
+        return _booking_error(validation["reason"])
+
+    valid_time, time_reason = validate_appointment_time(
+        appointment_date, appointment_time, business_id, connection=connection
+    )
+    if not valid_time:
+        return _booking_error(time_reason)
+
+    start_minutes = _to_minutes(appointment_time)
+    end_minutes = start_minutes + duration
+    if end_minutes <= start_minutes:
+        return _booking_error("invalid_duration")
+    appointment_end = _to_hhmm(end_minutes)
+
+    if appointment_time not in get_available_slots(
+        appointment_date, business_id, service, connection=connection
+    ):
+        return _booking_error("invalid_time")
+
+    return {
+        "duration": duration,
+        "resource_id_validated": resource_id_validated,
+        "end_minutes": end_minutes,
+        "appointment_end": appointment_end,
+    }
+
+
+def _find_overlap(
+    connection,
+    business_id,
+    appointment_date,
+    appointment_time,
+    appointment_end,
+    resource_id_validated,
+):
+    if resource_id_validated is not None:
+        return connection.execute(
+            """
+            SELECT id
+            FROM appointments
+            WHERE appointment_date = ?
+            AND status = 'confirmed'
+            AND business_id = ?
+            AND (resource_id = ? OR resource_id IS NULL)
+            AND ? < appointment_end
+            AND ? > appointment_time
+            """,
+            (
+                appointment_date,
+                business_id,
+                resource_id_validated,
+                appointment_time,
+                appointment_end,
+            ),
+        ).fetchone()
+    return connection.execute(
+        """
+        SELECT id
+        FROM appointments
+        WHERE appointment_date = ?
+        AND status = 'confirmed'
+        AND business_id = ?
+        AND ? < appointment_end
+        AND ? > appointment_time
+        """,
+        (appointment_date, business_id, appointment_time, appointment_end),
+    ).fetchone()
+
+
+def _find_replay(connection, business_id, idempotency_key):
+    return connection.execute(
+        """
+        SELECT id, customer_name, customer_email, service,
+               appointment_date, appointment_time, appointment_end,
+               duration, resource_id
+        FROM appointments
+        WHERE business_id = ?
+        AND idempotency_key = ?
+        """,
+        (business_id, idempotency_key),
+    ).fetchone()
+
+
+def _consume_otp(connection, verification_id, business_id, phone, customer_email):
+    """Consume la evidencia OTP. Devuelve (customer_id, respuesta de error|None)."""
+    if verification_id is None:
+        return None, None
+    from services.identity.verification import VerificationError, consume_verification_for_booking
+
+    try:
+        customer_id = consume_verification_for_booking(
+            connection,
+            verification_id,
+            business_id=business_id,
+            phone=phone,
+            email=customer_email or None,
+            purpose="booking",
+            region="AR",
+        )
+        return customer_id, None
+    except VerificationError:
+        connection.execute("ROLLBACK")
+        return None, _booking_error("invalid_verification")
+
+
+def _resolve_secondary_identity(
+    connection, business_id, resolved_customer_id, normalized_phone, authenticated_customer_id
+):
+    from database.customer_identity import is_identity_enabled
+    from services.identity.resolution import resolve_identity_for_booking
+
+    if resolved_customer_id is not None or not is_identity_enabled(connection, business_id):
+        return resolved_customer_id, None
+    identity_resolution = resolve_identity_for_booking(
+        connection,
+        business_id,
+        normalized_phone,
+        region="AR",
+        authenticated_customer_id=authenticated_customer_id,
+    )
+    return identity_resolution.get("customer_id"), identity_resolution
+
+
+def _insert_and_build_result(
+    connection,
+    *,
+    customer_name,
+    normalized_phone,
+    customer_email,
+    service,
+    appointment_date,
+    appointment_time,
+    appointment_end,
+    duration,
+    business_id,
+    resource_id_validated,
+    idempotency_key,
+    clean_external_id,
+    resolved_customer_id,
+    identity_resolution,
+):
+    management_token = secrets.token_urlsafe(32)
+    management_token_hash = hashlib.sha256(management_token.encode("utf-8")).hexdigest()
+    cursor = connection.execute(
+        """
+        INSERT INTO appointments
+        (customer_name, phone, customer_email, service, appointment_date,
+         appointment_time, appointment_end, duration, business_id,
+         resource_id, management_token_hash, idempotency_key,
+         external_customer_id, customer_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            customer_name,
+            normalized_phone,
+            customer_email or None,
+            service,
+            appointment_date,
+            appointment_time,
+            appointment_end,
+            duration,
+            business_id,
+            resource_id_validated,
+            management_token_hash,
+            idempotency_key or None,
+            clean_external_id,
+            resolved_customer_id,
+        ),
+    )
+    connection.commit()
+
+    result = {
+        "success": True,
+        "appointment_id": cursor.lastrowid,
+        "management_token": management_token,
+        "customer_email": customer_email or None,
+        "customer_name": customer_name,
+        "service": service,
+        "appointment_date": appointment_date,
+        "appointment_time": appointment_time,
+        "appointment_end": appointment_end,
+        "duration": duration,
+        "business_id": business_id,
+        "resource_id": resource_id_validated,
+        "customer_id": resolved_customer_id,
+        "reason": "created",
+    }
+    if identity_resolution is not None:
+        result["identity_resolution"] = identity_resolution
+    return result
+
+
+def _handle_insert_integrity_error(connection, business_id, idempotency_key):
+    connection.execute("ROLLBACK")
+    # El UNIQUE de idempotencia puede saltar entre el SELECT de replay y
+    # este INSERT: dos requests con la misma clave pero DISTINTA fecha
+    # toman locks distintos (la clave del advisory lock es el día) y no
+    # se serializan. Releemos al ganador antes de asumir 'occupied'
+    # (mismo criterio que loyalty.redeem ante la carrera de canjes).
+    if idempotency_key:
+        winner = _find_replay(connection, business_id, idempotency_key)
+        if winner is not None:
+            return _idempotent_replay_response(winner, business_id)
+    return _booking_error("occupied")
+
+
 def create_appointment(
     customer_name,
     phone,
@@ -824,9 +1075,8 @@ def create_appointment(
     has_external_id = isinstance(external_customer_id, str) and bool(external_customer_id.strip())
     clean_external_id = external_customer_id.strip() if has_external_id else None
     has_phone = isinstance(phone, str) and bool(phone.strip())
-    if has_phone or not has_external_id:
-        if not validate_phone(phone):
-            return {"success": False, "appointment_id": None, "reason": "invalid_phone"}
+    if (has_phone or not has_external_id) and not validate_phone(phone):
+        return {"success": False, "appointment_id": None, "reason": "invalid_phone"}
     normalized_phone = normalize_phone(phone) if has_phone else None
 
     # --------------------------------------------------------
@@ -846,61 +1096,18 @@ def create_appointment(
     connection = get_connection()
 
     try:
-        active_services = get_active_services_scoped(business_id, connection=connection)
-        service_row = next((row for row in active_services if row["name"] == service), None)
-        if service_row is None:
-            return {"success": False, "appointment_id": None, "reason": "invalid_service"}
-
-        duration = service_row["duration"]
-        if duration is None or duration <= 0:
-            return {"success": False, "appointment_id": None, "reason": "invalid_duration"}
-
-        # --------------------------------------------------------
-        # VALIDAR RECURSO (si se provee)
-        #
-        # El resource_id recibido del cliente se comprueba SIEMPRE contra el
-        # business_id actual en la tabla resources. Un recurso de otro negocio
-        # es rechazado con invalid_resource.
-        # --------------------------------------------------------
-
-        resource_id_validated, resource_reason = _validate_resource(
-            resource_id, business_id, connection=connection
+        prepared = _prepare_booking(
+            connection, business_id, service, resource_id, appointment_date, appointment_time
         )
-        if resource_reason is not None:
-            return {"success": False, "appointment_id": None, "reason": resource_reason}
-
-        # --------------------------------------------------------
-        # VALIDAR FECHA
-        # --------------------------------------------------------
-
-        validation = validate_appointment_date(appointment_date, business_id, connection=connection)
-
-        if not validation["valid"]:
-            return {"success": False, "appointment_id": None, "reason": validation["reason"]}
-
-        # --------------------------------------------------------
-        # VALIDAR HORARIO (formato y hora pasada)
-        # --------------------------------------------------------
-
-        valid_time, time_reason = validate_appointment_time(
-            appointment_date, appointment_time, business_id, connection=connection
-        )
-        if not valid_time:
-            return {"success": False, "appointment_id": None, "reason": time_reason}
-
-        start_minutes = _to_minutes(appointment_time)
-        end_minutes = start_minutes + duration
-        if end_minutes <= start_minutes:
-            return {"success": False, "appointment_id": None, "reason": "invalid_duration"}
-        appointment_end = _to_hhmm(end_minutes)
-
-        if appointment_time not in get_available_slots(
-            appointment_date, business_id, service, connection=connection
-        ):
-            return {"success": False, "appointment_id": None, "reason": "invalid_time"}
+        if prepared.get("success") is False:
+            return prepared
+        duration = prepared["duration"]
+        resource_id_validated = prepared["resource_id_validated"]
+        end_minutes = prepared["end_minutes"]
+        appointment_end = prepared["appointment_end"]
 
         # Iniciar transacción atómica
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         # ORDEN GLOBAL DE LOCKS: contacto -> calendario. Todas las escrituras de
         # turnos los toman en este orden, así que no puede formarse un ciclo.
         if enforce_contact_limit:
@@ -922,18 +1129,7 @@ def create_appointment(
             # ------------------------------------------------
 
             if idempotency_key:
-                replay = connection.execute(
-                    """
-                    SELECT id, customer_name, customer_email, service,
-                           appointment_date, appointment_time, appointment_end,
-                           duration, resource_id
-                    FROM appointments
-                    WHERE business_id = ?
-                    AND idempotency_key = ?
-                    """,
-                    (business_id, idempotency_key),
-                ).fetchone()
-
+                replay = _find_replay(connection, business_id, idempotency_key)
                 if replay is not None:
                     connection.execute("ROLLBACK")
                     return _idempotent_replay_response(replay, business_id)
@@ -1001,40 +1197,14 @@ def create_appointment(
             #   - bloquea todo el negocio (comportamiento histórico).
             # ------------------------------------------------
 
-            if resource_id_validated is not None:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND business_id = ?
-                    AND (resource_id = ? OR resource_id IS NULL)
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (
-                        appointment_date,
-                        business_id,
-                        resource_id_validated,
-                        appointment_time,
-                        appointment_end,
-                    ),
-                ).fetchone()
-            else:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND business_id = ?
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (appointment_date, business_id, appointment_time, appointment_end),
-                ).fetchone()
-
+            existing = _find_overlap(
+                connection,
+                business_id,
+                appointment_date,
+                appointment_time,
+                appointment_end,
+                resource_id_validated,
+            )
             if existing:
                 connection.execute("ROLLBACK")
                 return {"success": False, "appointment_id": None, "reason": "occupied"}
@@ -1047,30 +1217,11 @@ def create_appointment(
             # evidencia a 'pending'. El customer_id sale siempre del servidor,
             # nunca de un valor enviado por el navegador.
             # ------------------------------------------------
-            resolved_customer_id = None
-            if verification_id is not None:
-                from services.identity.verification import (
-                    VerificationError,
-                    consume_verification_for_booking,
-                )
-
-                try:
-                    resolved_customer_id = consume_verification_for_booking(
-                        connection,
-                        verification_id,
-                        business_id=business_id,
-                        phone=phone,
-                        email=customer_email or None,
-                        purpose="booking",
-                        region="AR",
-                    )
-                except VerificationError:
-                    connection.execute("ROLLBACK")
-                    return {
-                        "success": False,
-                        "appointment_id": None,
-                        "reason": "invalid_verification",
-                    }
+            resolved_customer_id, otp_error = _consume_otp(
+                connection, verification_id, business_id, phone, customer_email
+            )
+            if otp_error is not None:
+                return otp_error
 
             # ------------------------------------------------
             # RESOLUCIÓN DE IDENTIDAD SECUNDARIA
@@ -1078,98 +1229,38 @@ def create_appointment(
             # Solo corre si el OTP no resolvió una identidad. Una resolución
             # posterior nunca debe pisar el customer_id ya verificado por OTP.
             # ------------------------------------------------
-            identity_resolution = None
-            from database.customer_identity import is_identity_enabled
-            from services.identity.resolution import resolve_identity_for_booking
-
-            if resolved_customer_id is None and is_identity_enabled(connection, business_id):
-                identity_resolution = resolve_identity_for_booking(
-                    connection,
-                    business_id,
-                    normalized_phone,
-                    email=customer_email or None,
-                    region="AR",
-                    authenticated_customer_id=authenticated_customer_id,
-                )
-                resolved_customer_id = identity_resolution.get("customer_id")
+            resolved_customer_id, identity_resolution = _resolve_secondary_identity(
+                connection,
+                business_id,
+                resolved_customer_id,
+                normalized_phone,
+                authenticated_customer_id,
+            )
 
             # ------------------------------------------------
             # CREAR TURNO
             # ------------------------------------------------
 
-            management_token = secrets.token_urlsafe(32)
-            management_token_hash = hashlib.sha256(management_token.encode("utf-8")).hexdigest()
-            cursor = connection.execute(
-                """
-                INSERT INTO appointments
-                (customer_name, phone, customer_email, service, appointment_date,
-                 appointment_time, appointment_end, duration, business_id,
-                 resource_id, management_token_hash, idempotency_key,
-                 external_customer_id, customer_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    customer_name,
-                    normalized_phone,
-                    customer_email or None,
-                    service,
-                    appointment_date,
-                    appointment_time,
-                    appointment_end,
-                    duration,
-                    business_id,
-                    resource_id_validated,
-                    management_token_hash,
-                    idempotency_key or None,
-                    clean_external_id,
-                    resolved_customer_id,
-                ),
+            return _insert_and_build_result(
+                connection,
+                customer_name=customer_name,
+                normalized_phone=normalized_phone,
+                customer_email=customer_email,
+                service=service,
+                appointment_date=appointment_date,
+                appointment_time=appointment_time,
+                appointment_end=appointment_end,
+                duration=duration,
+                business_id=business_id,
+                resource_id_validated=resource_id_validated,
+                idempotency_key=idempotency_key,
+                clean_external_id=clean_external_id,
+                resolved_customer_id=resolved_customer_id,
+                identity_resolution=identity_resolution,
             )
 
-            connection.commit()
-
-            result = {
-                "success": True,
-                "appointment_id": cursor.lastrowid,
-                "management_token": management_token,
-                "customer_email": customer_email or None,
-                "customer_name": customer_name,
-                "service": service,
-                "appointment_date": appointment_date,
-                "appointment_time": appointment_time,
-                "appointment_end": appointment_end,
-                "duration": duration,
-                "business_id": business_id,
-                "resource_id": resource_id_validated,
-                "customer_id": resolved_customer_id,
-                "reason": "created",
-            }
-            if identity_resolution is not None:
-                result["identity_resolution"] = identity_resolution
-            return result
-
         except sqlite3.IntegrityError:
-            connection.execute("ROLLBACK")
-            # El UNIQUE de idempotencia puede saltar entre el SELECT de replay y
-            # este INSERT: dos requests con la misma clave pero DISTINTA fecha
-            # toman locks distintos (la clave del advisory lock es el día) y no
-            # se serializan. Releemos al ganador antes de asumir 'occupied'
-            # (mismo criterio que loyalty.redeem ante la carrera de canjes).
-            if idempotency_key:
-                winner = connection.execute(
-                    """
-                    SELECT id, customer_name, customer_email, service,
-                           appointment_date, appointment_time, appointment_end,
-                           duration, resource_id
-                    FROM appointments
-                    WHERE business_id = ?
-                    AND idempotency_key = ?
-                    """,
-                    (business_id, idempotency_key),
-                ).fetchone()
-                if winner is not None:
-                    return _idempotent_replay_response(winner, business_id)
-            return {"success": False, "appointment_id": None, "reason": "occupied"}
+            return _handle_insert_integrity_error(connection, business_id, idempotency_key)
         except Exception:
             connection.execute("ROLLBACK")
             raise
@@ -1198,7 +1289,7 @@ def get_appointments(
     """
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     connection = get_connection()
 
     try:
@@ -1248,7 +1339,7 @@ def get_appointment_counts(business_id=None):
     fecha es hoy o posterior en la zona horaria del negocio.
     """
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     connection = get_connection()
     try:
         rows = connection.execute(
@@ -1329,7 +1420,7 @@ def get_customer_appointments(customer_name, phone=None, business_id=None, manag
     """
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     if (
         not phone
         or not management_token
@@ -1397,7 +1488,7 @@ def get_appointment_by_token(appointment_id, business_id, management_token):
     from database.database import get_appointment_by_token_scoped
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     if not management_token:
         return None
     return get_appointment_by_token_scoped(business_id, appointment_id, management_token)
@@ -1430,7 +1521,7 @@ def cancel_appointment(
     """
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     # --------------------------------------------------------
     # VALIDAR FACTORES DE AUTORIZACIÓN
@@ -1456,7 +1547,7 @@ def cancel_appointment(
 
     try:
         # Iniciar transacción atómica
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
 
         try:
             # ------------------------------------------------
@@ -1558,6 +1649,73 @@ def cancel_appointment(
 # ============================================================
 
 
+def _validate_reschedule_factors(management_token, appointment_id):
+    if management_token is None or not isinstance(management_token, str) or not management_token:
+        return {"success": False, "reason": "not_found"}, None, None
+    try:
+        appointment_id_int = int(appointment_id)
+        if appointment_id_int <= 0:
+            return {"success": False, "reason": "invalid_appointment_id"}, None, None
+    except (ValueError, TypeError):
+        return {"success": False, "reason": "invalid_appointment_id"}, None, None
+    token_hash = hashlib.sha256(management_token.encode()).hexdigest()
+    return None, appointment_id_int, token_hash
+
+
+def _is_same_slot(original_date, original_time, new_date, new_time):
+    return str(original_date) == str(new_date) and _to_minutes(original_time) == _to_minutes(
+        new_time
+    )
+
+
+def _find_slot_occupant(connection, business_id, appointment_date, appointment_time, end_minutes):
+    return connection.execute(
+        """
+        SELECT id
+        FROM appointments
+        WHERE appointment_date = ?
+        AND status = 'confirmed'
+        AND business_id = ?
+        AND ? < appointment_end
+        AND ? > appointment_time
+        """,
+        (appointment_date, business_id, appointment_time, _to_hhmm(end_minutes)),
+    ).fetchone()
+
+
+def _find_reschedule_overlap(
+    connection, business_id, appointment_id_int, new_date, new_time, new_end, resource_id
+):
+    if resource_id is not None:
+        return connection.execute(
+            """
+            SELECT id
+            FROM appointments
+            WHERE appointment_date = ?
+            AND status = 'confirmed'
+            AND id != ?
+            AND business_id = ?
+            AND (resource_id = ? OR resource_id IS NULL)
+            AND ? < appointment_end
+            AND ? > appointment_time
+            """,
+            (new_date, appointment_id_int, business_id, resource_id, new_time, new_end),
+        ).fetchone()
+    return connection.execute(
+        """
+        SELECT id
+        FROM appointments
+        WHERE appointment_date = ?
+        AND status = 'confirmed'
+        AND id != ?
+        AND business_id = ?
+        AND ? < appointment_end
+        AND ? > appointment_time
+        """,
+        (new_date, appointment_id_int, business_id, new_time, new_end),
+    ).fetchone()
+
+
 def reschedule_appointment(
     appointment_id,
     new_date,
@@ -1586,33 +1744,23 @@ def reschedule_appointment(
     """
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     # --------------------------------------------------------
     # VALIDAR FACTORES DE AUTORIZACIÓN
     # --------------------------------------------------------
 
-    if management_token is None or not isinstance(management_token, str) or not management_token:
-        return {"success": False, "reason": "not_found"}
-
-    # --------------------------------------------------------
-    # VALIDAR APPOINTMENT_ID
-    # --------------------------------------------------------
-
-    try:
-        appointment_id_int = int(appointment_id)
-        if appointment_id_int <= 0:
-            return {"success": False, "reason": "invalid_appointment_id"}
-    except (ValueError, TypeError):
-        return {"success": False, "reason": "invalid_appointment_id"}
-
-    token_hash = hashlib.sha256(management_token.encode()).hexdigest()
+    factor_error, appointment_id_int, token_hash = _validate_reschedule_factors(
+        management_token, appointment_id
+    )
+    if factor_error is not None:
+        return factor_error
 
     connection = get_connection()
 
     try:
         # Iniciar transacción atómica
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
 
         try:
             # ------------------------------------------------
@@ -1698,9 +1846,7 @@ def reschedule_appointment(
             # Si el turno YA estaba en la fecha/hora objetivo ANTES de esta operación,
             # es idempotente. Usar las fechas/horas originales leídas ANTES de
             # adquirir locks (no la relectura post-lock).
-            if str(original_date) == str(new_date) and _to_minutes(original_time) == _to_minutes(
-                new_time
-            ):
+            if _is_same_slot(original_date, original_time, new_date, new_time):
                 connection.commit()
                 return {
                     "success": True,
@@ -1741,27 +1887,14 @@ def reschedule_appointment(
             #   (ya está allí), pero el test E6 espera "invalid_time" para simular
             #   que get_available_slots no excluye el turno movido.
             # - Si la ocupa OTRO turno: falla con "occupied".
-            occupied = connection.execute(
-                """
-                SELECT id
-                FROM appointments
-                WHERE appointment_date = ?
-                AND status = 'confirmed'
-                AND business_id = ?
-                AND ? < appointment_end
-                AND ? > appointment_time
-                """,
-                (new_date, business_id, new_time, _to_hhmm(end_minutes)),
-            ).fetchone()
+            occupied = _find_slot_occupant(connection, business_id, new_date, new_time, end_minutes)
 
             if occupied:
                 connection.execute("ROLLBACK")
-                if occupied["id"] == appointment_id_int:
-                    # El mismo turno ya está en la franja objetivo (caso E6 concurrente)
-                    return {"success": False, "reason": "invalid_time"}
-                else:
-                    # Otro turno ocupa la franja
-                    return {"success": False, "reason": "occupied"}
+                # El mismo turno ya está en la franja objetivo (caso E6 concurrente)
+                # vs. otro turno que la ocupa.
+                reason = "invalid_time" if occupied["id"] == appointment_id_int else "occupied"
+                return {"success": False, "reason": reason}
 
             # ------------------------------------------------
             # VALIDAR HORARIO DE CIERRE
@@ -1784,42 +1917,15 @@ def reschedule_appointment(
             # ------------------------------------------------
 
             historical_resource_id = appointment["resource_id"]
-            if historical_resource_id is not None:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND id != ?
-                    AND business_id = ?
-                    AND (resource_id = ? OR resource_id IS NULL)
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (
-                        new_date,
-                        appointment_id_int,
-                        business_id,
-                        historical_resource_id,
-                        new_time,
-                        new_end,
-                    ),
-                ).fetchone()
-            else:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND id != ?
-                    AND business_id = ?
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (new_date, appointment_id_int, business_id, new_time, new_end),
-                ).fetchone()
+            existing = _find_reschedule_overlap(
+                connection,
+                business_id,
+                appointment_id_int,
+                new_date,
+                new_time,
+                new_end,
+                historical_resource_id,
+            )
 
             if existing:
                 connection.execute("ROLLBACK")
@@ -1890,6 +1996,17 @@ def reschedule_appointment(
         connection.close()
 
 
+def _resolve_target_resource(connection, business_id, resource_id, historical_resource_id):
+    if resource_id is None:
+        return historical_resource_id, None
+    validated_resource_id, resource_reason = _validate_resource(
+        resource_id, business_id, connection=connection
+    )
+    if validated_resource_id is None:
+        return None, {"success": False, "reason": resource_reason}
+    return validated_resource_id, None
+
+
 def reschedule_appointment_admin(
     appointment_id, new_date, new_time, business_id=None, resource_id=None
 ):
@@ -1908,7 +2025,7 @@ def reschedule_appointment_admin(
     """
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     try:
         appointment_id_int = int(appointment_id)
@@ -1920,7 +2037,7 @@ def reschedule_appointment_admin(
     connection = get_connection()
 
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
 
         try:
             # ------------------------------------------------
@@ -1966,15 +2083,12 @@ def reschedule_appointment_admin(
                 return {"success": False, "reason": "not_found"}
 
             historical_resource_id = appointment["resource_id"]
-            target_resource_id = historical_resource_id
-            if resource_id is not None:
-                validated_resource_id, resource_reason = _validate_resource(
-                    resource_id, business_id, connection=connection
-                )
-                if validated_resource_id is None:
-                    connection.execute("ROLLBACK")
-                    return {"success": False, "reason": resource_reason}
-                target_resource_id = validated_resource_id
+            target_resource_id, resource_error = _resolve_target_resource(
+                connection, business_id, resource_id, historical_resource_id
+            )
+            if resource_error is not None:
+                connection.execute("ROLLBACK")
+                return resource_error
 
             historical_duration = appointment["duration"]
             start_minutes = _to_minutes(new_time)
@@ -2016,42 +2130,15 @@ def reschedule_appointment_admin(
             # negocio.
             # ------------------------------------------------
 
-            if target_resource_id is not None:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND id != ?
-                    AND business_id = ?
-                    AND (resource_id = ? OR resource_id IS NULL)
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (
-                        new_date,
-                        appointment_id_int,
-                        business_id,
-                        target_resource_id,
-                        new_time,
-                        new_end,
-                    ),
-                ).fetchone()
-            else:
-                existing = connection.execute(
-                    """
-                    SELECT id
-                    FROM appointments
-                    WHERE appointment_date = ?
-                    AND status = 'confirmed'
-                    AND id != ?
-                    AND business_id = ?
-                    AND ? < appointment_end
-                    AND ? > appointment_time
-                    """,
-                    (new_date, appointment_id_int, business_id, new_time, new_end),
-                ).fetchone()
+            existing = _find_reschedule_overlap(
+                connection,
+                business_id,
+                appointment_id_int,
+                new_date,
+                new_time,
+                new_end,
+                target_resource_id,
+            )
 
             if existing:
                 connection.execute("ROLLBACK")

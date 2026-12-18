@@ -160,11 +160,9 @@ def resolve_identity_for_booking(
     conn: Any,
     business_id: int,
     phone: str,
-    email: str | None = None,
     *,
     region: str | None = None,
     authenticated_customer_id: int | None = None,
-    require_verified: bool = True,
 ) -> dict[str, Any]:
     """Resuelve una identidad para una reserva sin autenticar automáticamente.
 
@@ -176,10 +174,8 @@ def resolve_identity_for_booking(
         conn: Conexión a la BD (transacción abierta por el llamador).
         business_id: ID del comercio.
         phone: Teléfono del cliente (se normaliza a E.164).
-        email: Email opcional.
         region: Región para normalización telefónica.
         authenticated_customer_id: ID de identidad global ya autenticada.
-        require_verified: Si True, exige canal verificado para vinculación.
 
     Returns:
         Dict con:
@@ -302,7 +298,6 @@ def verify_and_link_customer(
     verification_evidence_id: str | None = None,
     verification_evidence_destination: str | None = None,
     consent_purpose: str = "identity_link",
-    consent_policy_version: str = "v1",
     consent_source: str = "api",
 ) -> dict[str, Any]:
     """Verifica un cliente y crea/actualiza el vínculo con el comercio.
@@ -326,7 +321,6 @@ def verify_and_link_customer(
         verification_evidence_id: ID de la evidencia de contact_verifications.
         verification_evidence_destination: Destino normalizado de la evidencia.
         consent_purpose: Finalidad del consentimiento requerido.
-        consent_policy_version: Versión de política.
         consent_source: Origen del consentimiento.
 
     Returns:

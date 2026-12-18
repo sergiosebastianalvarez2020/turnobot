@@ -30,6 +30,7 @@ ROLE_ADMIN = "admin"
 ROLE_STAFF = "staff"
 ROLE_CUSTOMER = "customer"
 _MEMBERSHIP_WRITE_LOCK_KEY = -530001
+_MEMBERSHIP_MANAGE_DENIED = "no tienes permisos para gestionar memberships"
 
 # Roles que el owner puede asignar. Excluye explícitamente `owner` para
 # impedir la creación/escalada de owners mediante esta capa.
@@ -58,7 +59,7 @@ def can_manage_memberships(actor_user_id, business_id):
 def list_members(actor_user_id, business_id):
     """Lista los miembros del negocio indicado. Solo owner."""
     if _actor_role(actor_user_id, business_id) != ROLE_OWNER:
-        return _denied("no tienes permisos para gestionar memberships")
+        return _denied(_MEMBERSHIP_MANAGE_DENIED)
     return {"success": True, "reason": None, "members": list_members_scoped(business_id)}
 
 
@@ -69,7 +70,7 @@ def invite_member(actor_user_id, business_id, target_user_id, role_name):
     solo puede asignar admin/staff/customer.
     """
     if _actor_role(actor_user_id, business_id) != ROLE_OWNER:
-        return _denied("no tienes permisos para gestionar memberships")
+        return _denied(_MEMBERSHIP_MANAGE_DENIED)
     if role_name not in ASSIGNABLE_BY_OWNER:
         return _denied("rol destino no permitido")
     role_id = _role_name_to_id(role_name)
@@ -86,7 +87,7 @@ def change_role(actor_user_id, business_id, target_user_id, new_role_name):
     No permite asignar `owner` ni degradar al último owner del negocio.
     """
     if _actor_role(actor_user_id, business_id) != ROLE_OWNER:
-        return _denied("no tienes permisos para gestionar memberships")
+        return _denied(_MEMBERSHIP_MANAGE_DENIED)
     if new_role_name not in ASSIGNABLE_BY_OWNER:
         return _denied("rol destino no permitido")
     return _change_or_revoke_membership(
@@ -100,7 +101,7 @@ def revoke_membership(actor_user_id, business_id, target_user_id):
     No permite revocarse a sí mismo ni revocar al último owner.
     """
     if _actor_role(actor_user_id, business_id) != ROLE_OWNER:
-        return _denied("no tienes permisos para gestionar memberships")
+        return _denied(_MEMBERSHIP_MANAGE_DENIED)
     if target_user_id == actor_user_id:
         return _denied("no puedes revocar tu propia membresía")
     return _change_or_revoke_membership(actor_user_id, business_id, target_user_id)
@@ -127,7 +128,7 @@ def _change_or_revoke_membership(actor_user_id, business_id, target_user_id, new
         ).fetchone()
         if not actor or actor["role_name"] != ROLE_OWNER:
             connection.rollback()
-            return _denied("no tienes permisos para gestionar memberships")
+            return _denied(_MEMBERSHIP_MANAGE_DENIED)
 
         target = connection.execute(
             """
