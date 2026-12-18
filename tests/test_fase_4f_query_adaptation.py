@@ -11,6 +11,9 @@ from database.pg_pool import (
     PgRowProxy,
     _adapt_insert_boolean_values,
     _adapt_update_boolean_params,
+    _count_placeholders,
+    _find_assignment_operator,
+    _split_set_assignments,
     adapt_query_for_postgres,
     escape_literal_percent,
     replace_placeholders,
@@ -417,6 +420,138 @@ class TestFase4FQueryAdaptation(unittest.TestCase):
         result_sql, result_params = _adapt_update_boolean_params(sql, params)
         self.assertEqual(result_sql, sql)
         self.assertEqual(result_params, (5,))
+
+
+class TestAdaptadoresDeterministas(unittest.TestCase):
+    """Los adaptadores INSERT/UPDATE recorren el SQL sin regex ambiguas."""
+
+    def test_insert_simple_placeholder_booleano(self):
+        sql = "INSERT INTO sessions (user_id, revoked) VALUES (?, ?)"
+        result_sql, result_params = _adapt_insert_boolean_values(sql, (1, 1))
+        self.assertEqual(result_sql, sql)
+        self.assertEqual(result_params, (1, True))
+
+    def test_insert_multiple_filas_literales(self):
+        sql = "INSERT INTO sessions (user_id, revoked) VALUES (1, 0), (2, 1)"
+        result_sql, _ = _adapt_insert_boolean_values(sql)
+        self.assertEqual(
+            result_sql, "INSERT INTO sessions (user_id, revoked) VALUES (1, false), (2, true)"
+        )
+
+    def test_insert_con_espacios_y_saltos_de_linea(self):
+        sql = "INSERT\n INTO\n sessions\n (user_id, revoked)\n VALUES\n (1, 0),\n (2, 1)"
+        result_sql, _ = _adapt_insert_boolean_values(sql)
+        self.assertEqual(
+            result_sql,
+            "INSERT\n INTO\n sessions\n (user_id, revoked)\n VALUES\n (1, false), (2, true)",
+        )
+
+    def test_insert_con_identificadores_entre_comillas(self):
+        sql = 'INSERT INTO "mi tabla" ("id", "enabled", "nombre") VALUES (1, 1, \'a\')'
+        result_sql, _ = _adapt_insert_boolean_values(sql)
+        self.assertEqual(
+            result_sql, 'INSERT INTO "mi tabla" ("id", "enabled", "nombre") VALUES (1, true, \'a\')'
+        )
+
+    def test_insert_columna_citada_con_coma(self):
+        sql = 'INSERT INTO t ("a,b", enabled) VALUES (1, 1)'
+        result_sql, _ = _adapt_insert_boolean_values(sql)
+        self.assertEqual(result_sql, 'INSERT INTO t ("a,b", enabled) VALUES (1, true)')
+
+    def test_insert_correspondencia_columnas_parametros(self):
+        sql = "INSERT INTO t (id, active, name, revoked) VALUES (?, ?, ?, ?), (?, ?, ?, ?)"
+        params = (1, 1, "a", 0, 2, 0, "b", 1)
+        _, result_params = _adapt_insert_boolean_values(sql, params)
+        self.assertEqual(result_params, (1, True, "a", False, 2, False, "b", True))
+
+    def test_insert_sin_values_no_se_toca(self):
+        for sql in (
+            "INSERT INTO t DEFAULT VALUES",
+            "INSERT INTO t (a) SELECT 1",
+            "SELECT * FROM t",
+        ):
+            with self.subTest(sql=sql):
+                result_sql, result_params = _adapt_insert_boolean_values(sql, (1,))
+                self.assertEqual(result_sql, sql)
+                self.assertEqual(result_params, (1,))
+
+    def test_update_varios_placeholders(self):
+        sql = "UPDATE t SET active = ?, name = ?, revoked = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, (1, "x", 0, 7))
+        self.assertEqual(result_params, (True, "x", False, 7))
+
+    def test_update_asignacion_con_varios_placeholders_no_desalinea(self):
+        sql = "UPDATE t SET note = COALESCE(?, ?), active = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, ("a", "b", 0, 7))
+        self.assertEqual(result_params, ("a", "b", False, 7))
+
+    def test_update_literal_y_placeholder_mezclados(self):
+        sql = "UPDATE t SET note = 'revoked = ?', active = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, (0, 7))
+        self.assertEqual(result_params, (False, 7))
+
+    def test_update_literal_con_asignacion_no_desplaza_indice(self):
+        sql = "UPDATE t SET note = 'active = 1', revoked = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, (0, 7))
+        self.assertEqual(result_params, (False, 7))
+
+    def test_update_correspondencia_con_nombres_calificados_y_citados(self):
+        sql = 'UPDATE public."t" SET "active" = ?, t.revoked = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, (1, 0, 7))
+        self.assertEqual(result_params, (True, False, 7))
+
+    def test_update_literal_numerico_no_consume_parametro(self):
+        sql = "UPDATE t SET price = 100, active = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, (0, 7))
+        self.assertEqual(result_params, (False, 7))
+
+    def test_update_columna_no_booleana_no_se_convierte(self):
+        sql = "UPDATE t SET name = ?, active = ? WHERE id = ?"
+        _, result_params = _adapt_update_boolean_params(sql, ("x", 1, 7))
+        self.assertEqual(result_params, ("x", True, 7))
+
+    def test_split_set_assignments_respeta_identificador_citado_con_coma(self):
+        items = _split_set_assignments(' "x,active" = ?, revoked = ? ')
+        self.assertEqual(len(items), 2)
+        self.assertIn('"x,active"', items[0])
+        self.assertIn("revoked", items[1])
+
+    def test_split_set_assignments_respeta_identificador_citado_con_parentesis(self):
+        items = _split_set_assignments(' "a,(b)" = ?, active = ? ')
+        self.assertEqual(len(items), 2)
+
+    def test_find_assignment_operator_ignora_igual_dentro_de_identificador(self):
+        self.assertEqual(_find_assignment_operator('"a=b" = ?'), 6)
+
+    def test_count_placeholders_ignora_identificadores_citados(self):
+        self.assertEqual(_count_placeholders('"a?b%s", ?'), 1)
+        self.assertEqual(_count_placeholders("`a?b` = %s"), 1)
+        self.assertEqual(_count_placeholders("[a?b] = ?"), 1)
+
+    def test_update_identificador_citado_con_coma_no_desalinea(self):
+        sql = 'UPDATE t SET "x,active" = ?, revoked = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, ("v", 1, 7))
+        self.assertEqual(result_params, ("v", True, 7))
+
+    def test_update_identificador_citado_con_igual_no_convierte_ajenos(self):
+        sql = 'UPDATE t SET "a=b" = ?, revoked = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, ("v", 0, 7))
+        self.assertEqual(result_params, ("v", False, 7))
+
+    def test_update_identificador_citado_con_parentesis_no_desalinea(self):
+        sql = 'UPDATE t SET "a,(b)" = ?, active = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, ("v", 1, 7))
+        self.assertEqual(result_params, ("v", True, 7))
+
+    def test_update_identificador_citado_con_placeholders_no_los_cuenta(self):
+        sql = 'UPDATE t SET "a?b%s" = ?, revoked = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, ("v", 1, 7))
+        self.assertEqual(result_params, ("v", True, 7))
+
+    def test_update_columna_booleana_citada_se_convierte(self):
+        sql = 'UPDATE t SET "active" = ?, name = ? WHERE id = ?'
+        _, result_params = _adapt_update_boolean_params(sql, (1, "x", 7))
+        self.assertEqual(result_params, (True, "x", 7))
 
 
 class TestBooleanLiteralsPorContexto(unittest.TestCase):

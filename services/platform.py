@@ -48,6 +48,8 @@ from database.database import (  # noqa: F401
     set_business_pending,
 )
 
+_INVALID_CREDENTIALS_MESSAGE = "Credenciales inválidas."
+
 
 def invitation_lifetime_hours():
     try:
@@ -88,16 +90,20 @@ def authenticate_superadmin(email, password):
     Nunca autentica usuarios de negocio ni membresías.
     """
     if not email or not password:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS_MESSAGE
     user = get_platform_user_by_email(email.strip().lower())
 
     # Se ejecuta SIEMPRE un chequeo de hash (real si el superadmin existe, de
     # marcador dummy si no) para que el timing de respuesta no revele si el email
     # está registrado, evitando la enumeración de usuarios (login oracle).
     candidate_hash = user["password_hash"] if user is not None else _dummy_password_hash()
-    password_ok = check_password_hash(candidate_hash, password or "")
-    if user is None or not user["active"] or not password_ok:
-        return None, "Credenciales inválidas."
+    password_ok = check_password_hash(candidate_hash, password)
+    if user is None:
+        return None, _INVALID_CREDENTIALS_MESSAGE
+    if not user["active"]:
+        return None, _INVALID_CREDENTIALS_MESSAGE
+    if not password_ok:
+        return None, _INVALID_CREDENTIALS_MESSAGE
     return user, None
 
 
