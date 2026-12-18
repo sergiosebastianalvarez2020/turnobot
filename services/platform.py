@@ -95,8 +95,12 @@ def authenticate_superadmin(email, password):
     # marcador dummy si no) para que el timing de respuesta no revele si el email
     # está registrado, evitando la enumeración de usuarios (login oracle).
     candidate_hash = user["password_hash"] if user is not None else _dummy_password_hash()
-    password_ok = check_password_hash(candidate_hash, password or "")
-    if user is None or not user["active"] or not password_ok:
+    password_ok = check_password_hash(candidate_hash, password)
+    if user is None:
+        return None, "Credenciales inválidas."
+    if not user["active"]:
+        return None, "Credenciales inválidas."
+    if not password_ok:
         return None, "Credenciales inválidas."
     return user, None
 

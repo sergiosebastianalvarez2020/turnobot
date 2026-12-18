@@ -164,6 +164,41 @@ class TestSuperadminBootstrapYLogin(PlatformBase):
         self.assertEqual(error, "Credenciales inválidas.")
         self.assertEqual(mock_check.call_count, 1)
 
+    def test_authenticate_superadmin_usuario_inexistente(self):
+        platform_user, error = platform_service.authenticate_superadmin(
+            "inexistente-superadmin@test.local", "cualquiera"
+        )
+        self.assertIsNone(platform_user)
+        self.assertEqual(error, "Credenciales inválidas.")
+
+    def test_authenticate_superadmin_usuario_inactivo(self):
+        self._create_superadmin()
+        self._exec(
+            "UPDATE platform_users SET active = FALSE WHERE email = %s", (self.SUPERADMIN_EMAIL,)
+        )
+        platform_user, error = platform_service.authenticate_superadmin(
+            self.SUPERADMIN_EMAIL, self.SUPERADMIN_PASSWORD
+        )
+        self.assertIsNone(platform_user)
+        self.assertEqual(error, "Credenciales inválidas.")
+
+    def test_authenticate_superadmin_password_incorrecta(self):
+        self._create_superadmin()
+        platform_user, error = platform_service.authenticate_superadmin(
+            self.SUPERADMIN_EMAIL, "contraseña-incorrecta"
+        )
+        self.assertIsNone(platform_user)
+        self.assertEqual(error, "Credenciales inválidas.")
+
+    def test_authenticate_superadmin_valido(self):
+        self._create_superadmin()
+        platform_user, error = platform_service.authenticate_superadmin(
+            self.SUPERADMIN_EMAIL, self.SUPERADMIN_PASSWORD
+        )
+        self.assertIsNone(error)
+        self.assertIsNotNone(platform_user)
+        self.assertEqual(platform_user["email"], self.SUPERADMIN_EMAIL)
+
     def test_owner_invitation_link_uses_public_origin_not_request_host(self):
         self._create_superadmin()
         self.app.config["PUBLIC_BASE_URL"] = "https://canonical.example"

@@ -1607,6 +1607,151 @@ def _scan_values_tuples(sql: str, start: int) -> list[tuple[int, int]]:
     return tuples
 
 
+def _skip_sql_space(sql: str, index: int) -> int:
+    """Avanza sobre espacios en blanco (incluye saltos de línea)."""
+    while index < len(sql) and sql[index].isspace():
+        index += 1
+    return index
+
+
+def _consume_keyword(sql: str, index: int, keyword: str) -> int | None:
+    """Consume `keyword` como palabra completa; devuelve el índice final o None."""
+    end = index + len(keyword)
+    if sql[index:end].upper() != keyword:
+        return None
+    if index > 0 and (sql[index - 1].isalnum() or sql[index - 1] == "_"):
+        return None
+    if end < len(sql) and (sql[end].isalnum() or sql[end] == "_"):
+        return None
+    return end
+
+
+def _scan_quoted_identifier(sql: str, index: int) -> int:
+    """Devuelve el índice posterior a un identificador, citado o no."""
+    n = len(sql)
+    if index >= n:
+        return index
+    opener = sql[index]
+    if opener == "[":
+        close = sql.find("]", index + 1)
+        return n if close == -1 else close + 1
+    if opener in ('"', "'", "`"):
+        i = index + 1
+        while i < n:
+            if sql[i] == opener:
+                if i + 1 < n and sql[i + 1] == opener:
+                    i += 2
+                    continue
+                return i + 1
+            i += 1
+        return n
+    i = index
+    while i < n and (sql[i].isalnum() or sql[i] in "_$"):
+        i += 1
+    return i
+
+
+def _unquote_identifier(token: str) -> str:
+    """Quita las comillas o corchetes que envuelven un identificador."""
+    token = token.strip()
+    if len(token) < 2:
+        return token
+    opener, closer = token[0], token[-1]
+    if opener == closer and opener in ('"', "'", "`"):
+        return token[1:-1].replace(opener * 2, opener)
+    if opener == "[" and closer == "]":
+        return token[1:-1]
+    return token
+
+
+def _find_matching_paren(sql: str, start: int) -> int | None:
+    """Devuelve el índice del ')' que cierra el '(' en `start`, respetando citas."""
+    depth = 0
+    i = start
+    while i < len(sql):
+        char = sql[i]
+        if char in ('"', "'", "`", "["):
+            i = _scan_quoted_identifier(sql, i)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _split_identifier_list(text: str) -> list[str]:
+    """Divide una lista de columnas por comas de primer nivel, respetando citas."""
+    items: list[str] = []
+    current: list[str] = []
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char in ('"', "'", "`", "["):
+            end = _scan_quoted_identifier(text, i)
+            current.append(text[i:end])
+            i = end
+            continue
+        if char == ",":
+            items.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    tail = "".join(current).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _parse_insert_header(sql: str) -> tuple[list[str], int] | None:
+    """Localiza de forma determinista `INSERT INTO tabla (columnas) VALUES (`.
+
+    Devuelve `(columnas, índice del '(' que abre la primera fila)` o `None` si la
+    sentencia no tiene esa forma. Respeta espacios, saltos de línea e
+    identificadores entre comillas.
+    """
+    i = _skip_sql_space(sql, 0)
+    end = _consume_keyword(sql, i, "INSERT")
+    if end is None:
+        return None
+    i = _skip_sql_space(sql, end)
+    end = _consume_keyword(sql, i, "INTO")
+    if end is None:
+        return None
+    i = _skip_sql_space(sql, end)
+
+    while True:  # tabla, opcionalmente calificada (schema.tabla)
+        start = i
+        i = _scan_quoted_identifier(sql, i)
+        if i == start:
+            return None
+        i = _skip_sql_space(sql, i)
+        if i < len(sql) and sql[i] == ".":
+            i = _skip_sql_space(sql, i + 1)
+            continue
+        break
+
+    if i >= len(sql) or sql[i] != "(":
+        return None
+    columns_end = _find_matching_paren(sql, i)
+    if columns_end is None:
+        return None
+    columns = [_unquote_identifier(col) for col in _split_identifier_list(sql[i + 1 : columns_end])]
+
+    i = _skip_sql_space(sql, columns_end + 1)
+    end = _consume_keyword(sql, i, "VALUES")
+    if end is None:
+        return None
+    i = _skip_sql_space(sql, end)
+    if i >= len(sql) or sql[i] != "(":
+        return None
+    return columns, i
+
+
 def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any]:
     """Convierte literales 0/1 en columnas BOOLEAN de INSERT VALUES a TRUE/FALSE.
 
@@ -1622,19 +1767,12 @@ def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any
     sentencia. Los parametros se recorren con un unico indice creciente para no
     desalinearlos al concatenar filas.
     """
-    import re
-
-    pattern = re.compile(
-        r"(INSERT\s+INTO\s+\w+\s*\()\s*([^)]+)\s*(\)\s*VALUES\s*\()", re.IGNORECASE
-    )
-    match = pattern.search(sql)
-    if not match:
+    parsed = _parse_insert_header(sql)
+    if parsed is None:
         return sql, params
 
-    columns = [c.strip().strip('"').strip("'") for c in match.group(2).split(",")]
-    # El grupo 3 del patron ya consumio el `(` de apertura del primer tuple, asi que
-    # el scan arranca una posicion antes para incluirlo como fila.
-    tuples = _scan_values_tuples(sql, match.end() - 1)
+    columns, values_start = parsed
+    tuples = _scan_values_tuples(sql, values_start)
     if not tuples:
         return sql, params
 
@@ -1681,6 +1819,124 @@ def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any
     return sql[: tuples[0][0]] + ", ".join(rendered) + sql[tuples[-1][1] + 1 :], params
 
 
+def _count_placeholders(text: str) -> int:
+    """Cuenta placeholders `?` y `%s` en orden de aparición.
+
+    Los identificadores citados se saltan completos: un `?` o `%s` dentro de
+    `"col?name"` es parte del nombre, no un parámetro.
+    """
+    count = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char in ('"', "'", "`", "["):
+            i = _scan_quoted_identifier(text, i)
+            continue
+        if char == "?":
+            count += 1
+        elif char == "%" and i + 1 < len(text) and text[i + 1] == "s":
+            count += 1
+            i += 1
+        i += 1
+    return count
+
+
+def _split_set_assignments(set_clause: str) -> list[str]:
+    """Divide la cláusula SET por comas de primer nivel (literales ya en blanco).
+
+    Respeta identificadores citados (`"..."`, `` `...` ``, `[...]`): una coma
+    dentro de `"x,active"` no separa asignaciones.
+    """
+    items: list[str] = []
+    current: list[str] = []
+    depth = 0
+    i = 0
+    while i < len(set_clause):
+        char = set_clause[i]
+        if char in ('"', "'", "`", "["):
+            end = _scan_quoted_identifier(set_clause, i)
+            current.append(set_clause[i:end])
+            i = end
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "," and depth == 0:
+            items.append("".join(current))
+            current = []
+            i += 1
+            continue
+        current.append(char)
+        i += 1
+    items.append("".join(current))
+    return [item for item in items if item.strip()]
+
+
+def _find_assignment_operator(text: str) -> int | None:
+    """Devuelve el '=' de asignación de primer nivel, ignorando comparadores.
+
+    Los `=` dentro de identificadores citados se ignoran: en `"a=b" = ?` el
+    operador de asignación es el segundo.
+    """
+    depth = 0
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char in ('"', "'", "`", "["):
+            i = _scan_quoted_identifier(text, i)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(depth - 1, 0)
+        elif char == "=" and depth == 0:
+            previous = text[i - 1] if i > 0 else ""
+            following = text[i + 1] if i + 1 < len(text) else ""
+            if previous not in "<>!=" and following != "=":
+                return i
+        i += 1
+    return None
+
+
+def _last_identifier(text: str) -> str | None:
+    """Devuelve el último componente de un nombre (`tabla.col` -> `col`)."""
+    parts: list[str] = []
+    i = 0
+    while i < len(text):
+        if text[i].isspace() or text[i] == ".":
+            i += 1
+            continue
+        start = i
+        i = _scan_quoted_identifier(text, i)
+        if i == start:
+            i += 1
+            continue
+        parts.append(text[start:i])
+    return _unquote_identifier(parts[-1]) if parts else None
+
+
+def _scan_set_assignments(set_clause: str) -> list[tuple[str, int]]:
+    """Devuelve `(columna, índice local del placeholder)` por asignación directa.
+
+    `set_clause` debe tener los literales en blanco para no confundir su texto
+    con asignaciones. El índice local cuenta TODOS los placeholders anteriores
+    de la cláusula, de modo que una asignación con varios placeholders no
+    desalinea las siguientes.
+    """
+    assignments: list[tuple[str, int]] = []
+    param_index = 0
+    for item in _split_set_assignments(set_clause):
+        operator = _find_assignment_operator(item)
+        if operator is not None:
+            column = _last_identifier(item[:operator])
+            value = item[operator + 1 :].lstrip()
+            if column and (value.startswith("?") or value.startswith("%s")):
+                assignments.append((column, param_index))
+        param_index += _count_placeholders(item)
+    return assignments
+
+
 def _adapt_update_boolean_params(sql: str, params: Any = None) -> tuple[str, Any]:
     """Converts integer/boolean params for known BOOLEAN columns in UPDATE SET.
 
@@ -1704,30 +1960,26 @@ def _adapt_update_boolean_params(sql: str, params: Any = None) -> tuple[str, Any
     # Pattern: "SET col1 = ?, col2 = ?, col3 = ?"
     params_list = list(params)
 
-    # Find SET clause and extract column->param_index mapping
-    set_match = re.search(r"\bSET\s+(.+?)\s*(?:WHERE|$)", sql, re.IGNORECASE | re.DOTALL)
+    # Localizar SET/WHERE sobre el SQL con literales en blanco: un texto como
+    # `nota = 'SET ...'` no puede confundirse con la cláusula real.
+    code_sql = _blank_sql_literals(sql)
+    set_match = re.search(r"\bSET\b", code_sql, re.IGNORECASE)
     if not set_match:
         return sql, params
 
-    set_clause = set_match.group(1)
-    # Parse assignments: col = ?, col2 = ?, col3 = ?
-    # Also handle col = literal_value
-    # El conteo de asignaciones se hace sobre el SQL con literales en blanco: un
-    # texto como `nota = 'active = 1'` NO es una asignacion booleana, pero si
-    # entrara en la lista desplazaria el indice de cada parametro posterior y
-    # convertiria el valor equivocado.
-    code_clause = _blank_sql_literals(set_clause)
-    assignments = re.findall(r'(\w+)\s*=\s*(\?|%s|[\'"]?\d+[\'"]?)', code_clause, re.IGNORECASE)
+    where_match = re.search(r"\bWHERE\b", code_sql[set_match.end() :], re.IGNORECASE)
+    set_start = set_match.end()
+    set_end = set_match.end() + where_match.start() if where_match else len(sql)
+    code_clause = _blank_sql_literals(sql[set_start:set_end])
+
+    assignments = _scan_set_assignments(code_clause)
 
     # Count params before the SET clause to know the offset
-    param_offset = 0
-    # Count ? or %s in the part before SET
-    before_set = _blank_sql_literals(sql[: set_match.start()])
-    param_offset = len(re.findall(r"\?|%s", before_set))
+    param_offset = _count_placeholders(code_sql[:set_start])
 
-    for idx, (col_name, param_val) in enumerate(assignments):
-        if col_name.lower() in boolean_columns and param_val in ("?", "%s"):
-            param_idx = param_offset + idx
+    for col_name, local_index in assignments:
+        if col_name.lower() in boolean_columns:
+            param_idx = param_offset + local_index
             if 0 <= param_idx < len(params_list):
                 val = params_list[param_idx]
                 if isinstance(val, bool):
