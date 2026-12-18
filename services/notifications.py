@@ -33,7 +33,8 @@ from database.database import (
     get_business_settings_scoped,
     get_notification_state_scoped,
     list_platform_users,
-    notification_sent_scoped,  # noqa: F401  (re-export público, usado por tests/callers)
+    # Re-export público, usado por tests/callers.
+    notification_sent_scoped,  # noqa: F401
     upsert_notification_log_scoped,
 )
 
@@ -45,6 +46,8 @@ BUSINESS_CONFIRMATION = "business_confirmation"
 
 # Claves de entorno cuyos valores NUNCA deben filtrarse en logs/mensajes de error.
 _SENSITIVE_ENV_KEYS = ("SMTP_PASSWORD",)
+
+_DEFAULT_BUSINESS_NAME = "Mi negocio"
 RETRY_BASE_DELAY_SECONDS = 15 * 60
 RETRY_MAX_DELAY_SECONDS = 4 * 60 * 60
 
@@ -86,6 +89,14 @@ def _next_retry_at(retry_count):
     return retry_at.isoformat(sep=" ", timespec="seconds")
 
 
+def _as_utc(value):
+    if isinstance(value, str):
+        value = datetime.datetime.fromisoformat(value)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.UTC)
+    return value
+
+
 def _claim_failure_reason(state):
     if state and state.get("status") == "sent":
         return "already_sent"
@@ -93,13 +104,8 @@ def _claim_failure_reason(state):
         if int(state.get("retry_count") or 0) >= MAX_NOTIFICATION_RETRIES:
             return "retry_limit_reached"
         next_retry_at = state.get("next_retry_at")
-        if next_retry_at:
-            if isinstance(next_retry_at, str):
-                next_retry_at = datetime.datetime.fromisoformat(next_retry_at)
-            if next_retry_at.tzinfo is None:
-                next_retry_at = next_retry_at.replace(tzinfo=datetime.UTC)
-            if next_retry_at > datetime.datetime.now(datetime.UTC):
-                return "retry_not_due"
+        if next_retry_at and _as_utc(next_retry_at) > datetime.datetime.now(datetime.UTC):
+            return "retry_not_due"
     return "in_progress"
 
 
@@ -244,7 +250,7 @@ def _send_email(to_addr, subject, html, text):
 
 
 def _build_confirmation(appointment, business, management_url):
-    business_name = _esc(business.get("business_name") or "Mi negocio")
+    business_name = _esc(business.get("business_name") or _DEFAULT_BUSINESS_NAME)
     name = _esc(appointment.get("customer_name") or "cliente")
     service = _esc(appointment.get("service") or "")
     date = _esc(appointment.get("appointment_date") or "")
@@ -289,7 +295,7 @@ def _build_confirmation(appointment, business, management_url):
 
 
 def _build_reminder(appointment, business):
-    business_name = _esc(business.get("business_name") or "Mi negocio")
+    business_name = _esc(business.get("business_name") or _DEFAULT_BUSINESS_NAME)
     name = _esc(appointment.get("customer_name") or "cliente")
     service = _esc(appointment.get("service") or "")
     date = _esc(appointment.get("appointment_date") or "")
@@ -369,7 +375,9 @@ def send_appointment_notification(
     business = dict(business) if business is not None else {}
 
     if notif_type == CONFIRMATION:
-        subject = f"Confirmación de tu turno - {business.get('business_name') or 'Mi negocio'}"
+        subject = (
+            f"Confirmación de tu turno - {business.get('business_name') or _DEFAULT_BUSINESS_NAME}"
+        )
         management_url = ""
         if management_token and slug:
             base = (public_base_url or "").rstrip("/")
@@ -378,7 +386,7 @@ def send_appointment_notification(
             )
         text, html = _build_confirmation(appointment, business, management_url)
     elif notif_type == REMINDER:
-        subject = f"Recordatorio: tu turno mañana - {business.get('business_name') or 'Mi negocio'}"
+        subject = f"Recordatorio: tu turno mañana - {business.get('business_name') or _DEFAULT_BUSINESS_NAME}"
         text, html = _build_reminder(appointment, business)
     else:
         return False, "unknown_type"
@@ -423,7 +431,7 @@ def _business_destination(business):
 
 
 def _build_business_confirmation(appointment, business):
-    business_name = _esc(business.get("business_name") or "Mi negocio")
+    business_name = _esc(business.get("business_name") or _DEFAULT_BUSINESS_NAME)
     name = _esc(appointment.get("customer_name") or "cliente")
     service = _esc(appointment.get("service") or "")
     date = _esc(appointment.get("appointment_date") or "")
@@ -472,7 +480,7 @@ def send_business_confirmation_email(business_id, appointment, force=False):
 
     business = dict(get_business_settings_scoped(business_id) or {})
     text, html = _build_business_confirmation(appointment, business)
-    subject = f"Nueva reserva - {business.get('business_name') or 'Mi negocio'}"
+    subject = f"Nueva reserva - {business.get('business_name') or _DEFAULT_BUSINESS_NAME}"
 
     return _send_and_log_notification(
         appointment["id"],
@@ -626,7 +634,7 @@ def send_staff_invitation_email(staff_email, invitation_link, business_name, rol
 
     Devuelve (sent: bool, reason: str|None).
     """
-    business_name = business_name or "Mi negocio"
+    business_name = business_name or _DEFAULT_BUSINESS_NAME
     role_label = "administrador" if role_name == "admin" else "miembro del equipo"
     lifetime = platform_service_invitation_lifetime()
     text = (

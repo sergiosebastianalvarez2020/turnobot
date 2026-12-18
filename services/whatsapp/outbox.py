@@ -127,46 +127,51 @@ def send_outbox_message(outbox_id: int, *, http_post: Any = None) -> str:
             connection.commit()
             return "ambiguous"
 
-        if 200 <= resp.status_code < 300:
-            data = resp.json() if resp.content else {}
-            msgs = data.get("messages") if isinstance(data, dict) else None
-            meta_id = msgs[0].get("id") if isinstance(msgs, list) and msgs else None
-            connection.execute(
-                """
-                UPDATE whatsapp_outbox_messages
-                SET status = 'sent', meta_message_id = ?, sent_at = CURRENT_TIMESTAMP,
-                    last_error = NULL, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (meta_id, outbox_id),
-            )
-            connection.commit()
-            return "sent"
+        return _record_send_result(connection, outbox_id, resp)
+    finally:
+        connection.close()
 
-        if 400 <= resp.status_code < 500 and resp.status_code != 429:
-            connection.execute(
-                """
-                UPDATE whatsapp_outbox_messages
-                SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (f"http_{resp.status_code}"[:200], outbox_id),
-            )
-            connection.commit()
-            return "failed"
 
+def _record_send_result(connection: Any, outbox_id: int, resp: Any) -> str:
+    """Persiste el resultado del POST a Meta y devuelve el estado resultante."""
+    if 200 <= resp.status_code < 300:
+        data = resp.json() if resp.content else {}
+        msgs = data.get("messages") if isinstance(data, dict) else None
+        meta_id = msgs[0].get("id") if isinstance(msgs, list) and msgs else None
         connection.execute(
             """
             UPDATE whatsapp_outbox_messages
-            SET status = 'ambiguous', last_error = ?, updated_at = CURRENT_TIMESTAMP
+            SET status = 'sent', meta_message_id = ?, sent_at = CURRENT_TIMESTAMP,
+                last_error = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (meta_id, outbox_id),
+        )
+        connection.commit()
+        return "sent"
+
+    if 400 <= resp.status_code < 500 and resp.status_code != 429:
+        connection.execute(
+            """
+            UPDATE whatsapp_outbox_messages
+            SET status = 'failed', last_error = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (f"http_{resp.status_code}"[:200], outbox_id),
         )
         connection.commit()
-        return "ambiguous"
-    finally:
-        connection.close()
+        return "failed"
+
+    connection.execute(
+        """
+        UPDATE whatsapp_outbox_messages
+        SET status = 'ambiguous', last_error = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (f"http_{resp.status_code}"[:200], outbox_id),
+    )
+    connection.commit()
+    return "ambiguous"
 
 
 def apply_status_webhook(account_id: int, meta_message_id: str, new_status: str) -> bool:

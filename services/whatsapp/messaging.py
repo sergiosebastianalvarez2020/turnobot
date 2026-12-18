@@ -155,6 +155,121 @@ def _message_dict(row: Any) -> dict[str, Any]:
     }
 
 
+_SELECT_MESSAGE_COLUMNS = """
+    SELECT id, business_id, account_id, external_message_id, idempotency_key,
+           direction, recipient_wa_id, message_type, status, error_code,
+           payload_encrypted, created_at, updated_at
+    FROM whatsapp_messages
+"""
+
+
+def _validate_account_and_direction(account_id: Any, direction: Any) -> int:
+    try:
+        account_id = int(account_id)
+    except (TypeError, ValueError):
+        raise WhatsAppMessagingError("account_id debe ser entero") from None
+    if (
+        account_id <= 0
+        or isinstance(account_id, bool)
+        or not isinstance(direction, str)
+        or direction not in _MESSAGE_DIRECTIONS
+    ):
+        raise WhatsAppMessagingError("Cuenta o dirección de mensaje inválida")
+    return account_id
+
+
+def _normalize_message_fields(
+    external_message_id: str | None,
+    idempotency_key: str | None,
+    recipient_wa_id: str | None,
+    payload: dict[str, Any] | None,
+) -> tuple[str | None, str | None, str | None]:
+    if external_message_id is not None:
+        external_message_id = _required_text(external_message_id, "external_message_id")
+    if idempotency_key is not None:
+        idempotency_key = _required_text(idempotency_key, "idempotency_key", max_length=255)
+    if recipient_wa_id is not None:
+        recipient_wa_id = _required_text(recipient_wa_id, "recipient_wa_id", max_length=255)
+    if payload is not None and not isinstance(payload, dict):
+        raise WhatsAppMessagingError("payload debe ser un objeto JSON")
+    return external_message_id, idempotency_key, recipient_wa_id
+
+
+def _encrypt_outgoing_payload(
+    payload: dict[str, Any] | None, business_id: int, correlation_key: str | None
+) -> tuple[str | None, str | None]:
+    if payload is None:
+        return None, None
+    try:
+        payload_json = json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+    except (TypeError, ValueError):
+        raise WhatsAppMessagingError("payload no se puede serializar como JSON") from None
+    payload_encrypted = encrypt_secret(
+        payload_json,
+        associated_data=(f"whatsapp:business:{business_id}:message:{correlation_key}").encode(),
+    )
+    return payload_json, payload_encrypted
+
+
+def _fetch_message_row(
+    connection: Any,
+    *,
+    business_id: int,
+    account_id: int,
+    idempotency_key: str | None,
+    external_message_id: str | None,
+    lastrowid: Any,
+) -> Any:
+    if idempotency_key is not None:
+        return connection.execute(
+            _SELECT_MESSAGE_COLUMNS + " WHERE business_id = ? AND idempotency_key = ?",
+            (business_id, idempotency_key),
+        ).fetchone()
+    if external_message_id is not None:
+        return connection.execute(
+            _SELECT_MESSAGE_COLUMNS + " WHERE account_id = ? AND external_message_id = ?",
+            (account_id, external_message_id),
+        ).fetchone()
+    return connection.execute(_SELECT_MESSAGE_COLUMNS + " WHERE id = ?", (lastrowid,)).fetchone()
+
+
+def _assert_idempotent_match(
+    row: Any,
+    *,
+    business_id: int,
+    account_id: int,
+    external_message_id: str | None,
+    direction: str,
+    recipient_wa_id: str | None,
+    message_type: str,
+    payload: dict[str, Any] | None,
+    payload_json: str | None,
+    correlation_key: str | None,
+) -> None:
+    immutable_fields = (
+        ("business_id", business_id),
+        ("account_id", account_id),
+        ("external_message_id", external_message_id),
+        ("direction", direction),
+        ("recipient_wa_id", recipient_wa_id),
+        ("message_type", message_type),
+    )
+    if any(row[field] != expected for field, expected in immutable_fields):
+        raise WhatsAppMessagingError("La clave de idempotencia ya se usó con datos diferentes")
+    if row["payload_encrypted"] is None and payload_json is None:
+        return
+    if row["payload_encrypted"] is None or payload_json is None:
+        raise WhatsAppMessagingError("La clave de idempotencia ya se usó con otro payload")
+    stored_payload = decrypt_secret(
+        row["payload_encrypted"],
+        associated_data=(f"whatsapp:business:{business_id}:message:{correlation_key}").encode(),
+    )
+    if json.loads(stored_payload) != payload:
+        raise WhatsAppMessagingError("La clave de idempotencia ya se usó con otro payload")
+
+
 def record_whatsapp_message(
     business_id: int,
     *,
@@ -169,47 +284,22 @@ def record_whatsapp_message(
 ) -> tuple[dict[str, Any], bool]:
     """Registra metadatos de mensaje; nunca devuelve el payload cifrado."""
     business_id = _positive_business_id(business_id)
-    try:
-        account_id = int(account_id)
-    except (TypeError, ValueError):
-        raise WhatsAppMessagingError("account_id debe ser entero") from None
-    if (
-        account_id <= 0
-        or isinstance(account_id, bool)
-        or not isinstance(direction, str)
-        or direction not in _MESSAGE_DIRECTIONS
-    ):
-        raise WhatsAppMessagingError("Cuenta o dirección de mensaje inválida")
+    account_id = _validate_account_and_direction(account_id, direction)
     if not isinstance(status, str) or status not in _MESSAGE_STATUSES:
         raise WhatsAppMessagingError("Estado de mensaje inválido")
     message_type = _required_text(message_type, "message_type", max_length=50)
-    if external_message_id is not None:
-        external_message_id = _required_text(external_message_id, "external_message_id")
-    if idempotency_key is not None:
-        idempotency_key = _required_text(idempotency_key, "idempotency_key", max_length=255)
-    if recipient_wa_id is not None:
-        recipient_wa_id = _required_text(recipient_wa_id, "recipient_wa_id", max_length=255)
-    if payload is not None and not isinstance(payload, dict):
-        raise WhatsAppMessagingError("payload debe ser un objeto JSON")
+    external_message_id, idempotency_key, recipient_wa_id = _normalize_message_fields(
+        external_message_id, idempotency_key, recipient_wa_id, payload
+    )
 
     correlation_key = idempotency_key or external_message_id
     if payload is not None and correlation_key is None:
         raise WhatsAppMessagingError(
             "payload requiere external_message_id o idempotency_key estable"
         )
-    payload_encrypted = None
-    payload_json = None
-    if payload is not None:
-        try:
-            payload_json = json.dumps(
-                payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-            )
-        except (TypeError, ValueError):
-            raise WhatsAppMessagingError("payload no se puede serializar como JSON") from None
-        payload_encrypted = encrypt_secret(
-            payload_json,
-            associated_data=(f"whatsapp:business:{business_id}:message:{correlation_key}").encode(),
-        )
+    payload_json, payload_encrypted = _encrypt_outgoing_payload(
+        payload, business_id, correlation_key
+    )
 
     connection = get_connection()
     try:
@@ -246,66 +336,29 @@ def record_whatsapp_message(
         created = cursor.rowcount == 1
         connection.commit()
 
-        if idempotency_key is not None:
-            row = connection.execute(
-                """
-                SELECT id, business_id, account_id, external_message_id, idempotency_key,
-                       direction, recipient_wa_id, message_type, status, error_code,
-                       payload_encrypted, created_at, updated_at
-                FROM whatsapp_messages WHERE business_id = ? AND idempotency_key = ?
-                """,
-                (business_id, idempotency_key),
-            ).fetchone()
-        elif external_message_id is not None:
-            row = connection.execute(
-                """
-                SELECT id, business_id, account_id, external_message_id, idempotency_key,
-                       direction, recipient_wa_id, message_type, status, error_code,
-                       payload_encrypted, created_at, updated_at
-                FROM whatsapp_messages WHERE account_id = ? AND external_message_id = ?
-                """,
-                (account_id, external_message_id),
-            ).fetchone()
-        else:
-            row = connection.execute(
-                """
-                SELECT id, business_id, account_id, external_message_id, idempotency_key,
-                       direction, recipient_wa_id, message_type, status, error_code,
-                       payload_encrypted, created_at, updated_at
-                FROM whatsapp_messages WHERE id = ?
-                """,
-                (cursor.lastrowid,),
-            ).fetchone()
+        row = _fetch_message_row(
+            connection,
+            business_id=business_id,
+            account_id=account_id,
+            idempotency_key=idempotency_key,
+            external_message_id=external_message_id,
+            lastrowid=cursor.lastrowid,
+        )
         if row is None:
             raise WhatsAppMessagingError("No se pudo leer el mensaje persistido")
         if not created:
-            immutable_fields = (
-                ("business_id", business_id),
-                ("account_id", account_id),
-                ("external_message_id", external_message_id),
-                ("direction", direction),
-                ("recipient_wa_id", recipient_wa_id),
-                ("message_type", message_type),
+            _assert_idempotent_match(
+                row,
+                business_id=business_id,
+                account_id=account_id,
+                external_message_id=external_message_id,
+                direction=direction,
+                recipient_wa_id=recipient_wa_id,
+                message_type=message_type,
+                payload=payload,
+                payload_json=payload_json,
+                correlation_key=correlation_key,
             )
-            if any(row[field] != expected for field, expected in immutable_fields):
-                raise WhatsAppMessagingError(
-                    "La clave de idempotencia ya se usó con datos diferentes"
-                )
-            if row["payload_encrypted"] is not None or payload_json is not None:
-                if row["payload_encrypted"] is None or payload_json is None:
-                    raise WhatsAppMessagingError(
-                        "La clave de idempotencia ya se usó con otro payload"
-                    )
-                stored_payload = decrypt_secret(
-                    row["payload_encrypted"],
-                    associated_data=(
-                        f"whatsapp:business:{business_id}:message:{correlation_key}"
-                    ).encode(),
-                )
-                if json.loads(stored_payload) != payload:
-                    raise WhatsAppMessagingError(
-                        "La clave de idempotencia ya se usó con otro payload"
-                    )
         return _message_dict(row), created
     except sqlite3.IntegrityError as exc:
         connection.rollback()
