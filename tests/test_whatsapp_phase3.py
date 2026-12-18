@@ -149,6 +149,111 @@ class WhatsAppPhase3Tests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_webhook_challenge_valid_and_invalid(self):
+        valid = self.client.get(
+            "/webhooks/whatsapp",
+            query_string={
+                "hub.mode": "subscribe",
+                "hub.verify_token": "verify-phase3",
+                "hub.challenge": "challenge-123",
+            },
+        )
+        self.assertEqual(valid.status_code, 200)
+        self.assertEqual(valid.data, b"challenge-123")
+
+        invalid_queries = (
+            {"hub.mode": "subscribe", "hub.verify_token": "token-incorrecto", "hub.challenge": "x"},
+            {"hub.mode": "unsubscribe", "hub.verify_token": "verify-phase3", "hub.challenge": "x"},
+            {"hub.mode": "subscribe", "hub.challenge": "x"},
+        )
+        for query in invalid_queries:
+            with self.subTest(query=query):
+                invalid = self.client.get("/webhooks/whatsapp", query_string=query)
+                self.assertEqual(invalid.status_code, 403)
+
+    def test_webhook_rejects_invalid_signature_and_invalid_json(self):
+        raw = b'{"object": "whatsapp_business_account"}'
+        bad_signature = self.client.post(
+            "/webhooks/whatsapp", data=raw, headers={"X-Hub-Signature-256": "sha256=deadbeef"}
+        )
+        self.assertEqual(bad_signature.status_code, 403)
+
+        invalid_json = b"esto-no-es-json"
+        bad_json = self.client.post(
+            "/webhooks/whatsapp",
+            data=invalid_json,
+            headers={"X-Hub-Signature-256": _sign(invalid_json, "test-secret-phase3")},
+        )
+        self.assertEqual(bad_json.status_code, 400)
+
+    def test_webhook_rejects_unexpected_object_and_non_dict_payload(self):
+        for payload in ({"object": "page"}, ["no-es-un-dict"]):
+            with self.subTest(payload=payload):
+                raw = json.dumps(payload).encode()
+                resp = self.client.post(
+                    "/webhooks/whatsapp",
+                    data=raw,
+                    headers={"X-Hub-Signature-256": _sign(raw, "test-secret-phase3")},
+                )
+                self.assertEqual(resp.status_code, 400)
+
+    def test_flow_endpoint_unknown_token_returns_404(self):
+        body = json.dumps({"encrypted_aes_key": "x"}).encode()
+        resp = self.client.post(
+            "/webhooks/whatsapp/flows/token-inexistente",
+            data=body,
+            headers={"X-Hub-Signature-256": _sign(body, "test-secret-phase3")},
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    @staticmethod
+    def _encrypted_flow_body(public_key, payload):
+        aes_key = os.urandom(16)
+        iv = os.urandom(16)
+        enc_aes = public_key.encrypt(
+            aes_key,
+            padding.OAEP(
+                mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None
+            ),
+        )
+        enc_data = AESGCM(aes_key).encrypt(iv, json.dumps(payload).encode(), None)
+        return json.dumps(
+            {
+                "encrypted_aes_key": base64.b64encode(enc_aes).decode(),
+                "encrypted_flow_data": base64.b64encode(enc_data).decode(),
+                "initial_vector": base64.b64encode(iv).decode(),
+            }
+        ).encode()
+
+    def test_flow_endpoint_signature_json_and_token_errors(self):
+        key_info = ensure_flow_keypair(10, 100, "ma-10")
+        url = f"/webhooks/whatsapp/flows/{key_info['endpoint_token']}"
+        public_key = serialization.load_pem_public_key(key_info["public_key_pem"].encode())
+
+        bad_signature = self.client.post(
+            url, data=b"{}", headers={"X-Hub-Signature-256": "sha256=deadbeef"}
+        )
+        self.assertEqual(bad_signature.status_code, 403)
+
+        for invalid_body in (b"no-es-json", b"[]"):
+            with self.subTest(body=invalid_body):
+                invalid = self.client.post(
+                    url,
+                    data=invalid_body,
+                    headers={"X-Hub-Signature-256": _sign(invalid_body, "test-secret-phase3")},
+                )
+                self.assertEqual(invalid.status_code, 400)
+
+        unauthorized_body = self._encrypted_flow_body(
+            public_key, {"action": "INIT", "flow_token": "token-inexistente"}
+        )
+        unauthorized = self.client.post(
+            url,
+            data=unauthorized_body,
+            headers={"X-Hub-Signature-256": _sign(unauthorized_body, "test-secret-phase3")},
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+
     def test_unknown_account_is_quarantined_as_ignored(self):
         payload = {
             "object": "whatsapp_business_account",
