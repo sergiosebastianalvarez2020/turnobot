@@ -30,6 +30,9 @@ from database.database import get_membership_scoped, get_user_by_id_scoped
 from extensions import _is_request_allowed, valid_csrf_token
 from routes.admin import _require_admin_membership
 
+_INVALID_REQUEST = "Solicitud no válida"
+_TOO_MANY_ATTEMPTS = "Demasiados intentos. Esperá unos minutos."
+
 
 def _authorize_owner():
     denied = _require_admin_membership()
@@ -93,7 +96,7 @@ def add_business_domain(slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     try:
         hostname = normalize_hostname(request.form.get("hostname", ""))
     except InvalidHostname as error:
@@ -120,9 +123,9 @@ def rotate_business_domain_verification(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     if not _allow_domain_action():
-        return _render_domains(error="Demasiados intentos. Esperá unos minutos."), 429
+        return _render_domains(error=_TOO_MANY_ATTEMPTS), 429
     token, token_hash = new_verification_token()
     actor_email, ip_address = _audit_identity()
     hostname = rotate_business_domain_token(
@@ -141,9 +144,9 @@ def verify_business_domain_dns(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     if not _allow_domain_action():
-        return _render_domains(error="Demasiados intentos. Esperá unos minutos."), 429
+        return _render_domains(error=_TOO_MANY_ATTEMPTS), 429
 
     domain = get_business_domain(g.current_business["id"], domain_id)
     if not domain:
@@ -176,9 +179,9 @@ def verify_business_domain_tls(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     if not _allow_domain_action():
-        return _render_domains(error="Demasiados intentos. Esperá unos minutos."), 429
+        return _render_domains(error=_TOO_MANY_ATTEMPTS), 429
 
     domain = get_business_domain(g.current_business["id"], domain_id)
     if not domain:
@@ -206,7 +209,7 @@ def activate_business_domain(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     actor_email, ip_address = _audit_identity()
     if not set_business_domain_active(
         g.current_business["id"], domain_id, True, actor_email, ip_address
@@ -222,7 +225,7 @@ def deactivate_business_domain(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     actor_email, ip_address = _audit_identity()
     if not set_business_domain_active(
         g.current_business["id"], domain_id, False, actor_email, ip_address
@@ -236,7 +239,7 @@ def revoke_business_domain_route(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     actor_email, ip_address = _audit_identity()
     if not revoke_business_domain(g.current_business["id"], domain_id, actor_email, ip_address):
         abort(404)
@@ -248,7 +251,7 @@ def set_primary_business_domain_route(domain_id, slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     actor_email, ip_address = _audit_identity()
     if not set_primary_business_domain(
         g.current_business["id"], domain_id, actor_email, ip_address

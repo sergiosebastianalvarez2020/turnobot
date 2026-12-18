@@ -88,13 +88,18 @@ from services.notifications import send_apply_confirmation_email, send_apply_not
 ERROR_RATE_LIMIT = "Demasiadas solicitudes. Esperá unos minutos."
 ERROR_PROVIDER_NOT_FOUND = "Proveedor no encontrado."
 
+_SUPERADMIN_LOGIN_PATH = "/superadmin/login"
+_SUPERADMIN_LOGIN_TEMPLATE = "superadmin_login.html"
+_SUPERADMIN_TEMPLATE = "superadmin.html"
+_INVALID_REQUEST = "Solicitud no válida"
+
 logger = logging.getLogger(__name__)
 
 
 def _superadmin_gate():
     """Gate de autenticación SUPERADMIN: redirige a login si no hay sesión de plataforma."""
     if not _is_platform_authenticated():
-        return redirect("/superadmin/login")
+        return redirect(_SUPERADMIN_LOGIN_PATH)
     return None
 
 
@@ -110,11 +115,11 @@ def superadmin_login():
     if request.method == "POST":
         if not valid_csrf_token(request.form.get("csrf_token")):
             return render_template(
-                "superadmin_login.html", error=True, error_message="Solicitud no válida"
+                _SUPERADMIN_LOGIN_TEMPLATE, error=True, error_message=_INVALID_REQUEST
             ), 400
         if not is_login_request_allowed(get_client_ip()):
             return render_template(
-                "superadmin_login.html",
+                _SUPERADMIN_LOGIN_TEMPLATE,
                 error=True,
                 error_message="Demasiados intentos. Esperá unos minutos.",
             ), 429
@@ -123,7 +128,7 @@ def superadmin_login():
         platform_user, error = platform_service.authenticate_superadmin(email, password)
         if platform_user is None:
             return render_template(
-                "superadmin_login.html",
+                _SUPERADMIN_LOGIN_TEMPLATE,
                 error=True,
                 error_message=error or "Credenciales inválidas.",
             ), 200
@@ -145,21 +150,21 @@ def superadmin_login():
     user, _ = _platform_current_user()
     if user:
         return redirect("/superadmin")
-    return render_template("superadmin_login.html", error=False)
+    return render_template(_SUPERADMIN_LOGIN_TEMPLATE, error=False)
 
 
 def superadmin_logout():
-    user, token = _platform_current_user()
+    user, _ = _platform_current_user()
     if user is None:
-        return redirect("/superadmin/login")
+        return redirect(_SUPERADMIN_LOGIN_PATH)
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     revoke_all_platform_sessions(user["id"])
     _clear_platform_session()
     platform_service.log_platform_action(
         user["id"], user["email"], None, "superadmin_logout", "", get_client_ip()
     )
-    return redirect("/superadmin/login")
+    return redirect(_SUPERADMIN_LOGIN_PATH)
 
 
 def superadmin_panel():
@@ -171,7 +176,7 @@ def superadmin_panel():
     error = request.args.get("error", "")
     businesses = platform_service.list_businesses_for_platform()
     return render_template(
-        "superadmin.html",
+        _SUPERADMIN_TEMPLATE,
         superadmin=user,
         businesses=businesses,
         section="businesses",
@@ -188,7 +193,7 @@ def superadmin_audit():
     user, _ = _platform_current_user()
     audit_rows = platform_service.list_audit_log()
     return render_template(
-        "superadmin.html", superadmin=user, section="audit", audit_rows=audit_rows
+        _SUPERADMIN_TEMPLATE, superadmin=user, section="audit", audit_rows=audit_rows
     )
 
 
@@ -199,7 +204,7 @@ def superadmin_metrics():
         return denied
     user, _ = _platform_current_user()
     if user is None:
-        return redirect("/superadmin/login")
+        return redirect(_SUPERADMIN_LOGIN_PATH)
 
     try:
         from database.metrics_admin import run_admin_metrics
@@ -243,7 +248,7 @@ def superadmin_negocios_crear():
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     name = (request.form.get("nombre", "") or "").strip()
     slug = (request.form.get("slug", "") or "").strip().lower()
     owner_email = (request.form.get("owner_email", "") or "").strip().lower()
@@ -282,7 +287,7 @@ def superadmin_negocios_detalle(business_id):
     error = request.args.get("error", "")
     public_business_url = public_url(f"/b/{business['slug']}")
     return render_template(
-        "superadmin.html",
+        _SUPERADMIN_TEMPLATE,
         superadmin=user,
         section="business_detail",
         business=business,
@@ -302,7 +307,7 @@ def superadmin_negocios_aprobar(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     result = platform_service.approve_business(business_id)
     if not result["success"]:
@@ -333,7 +338,7 @@ def superadmin_negocios_desactivar(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ok = platform_service.set_business_active(business_id, False)
     if not ok:
@@ -356,7 +361,7 @@ def superadmin_negocios_activar(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ok = platform_service.set_business_active(business_id, True)
     if not ok:
@@ -379,7 +384,7 @@ def superadmin_negocios_reinviar(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     # buscar owner del negocio
     owner = None
@@ -460,7 +465,7 @@ def superadmin_visual_identity():
             }
         )
     return render_template(
-        "superadmin.html",
+        _SUPERADMIN_TEMPLATE,
         superadmin=user,
         section="visual_identity",
         identity_rows=rows,
@@ -479,7 +484,7 @@ def superadmin_visual_identity_detail(business_id):
         business_id, message=request.args.get("message", ""), error=request.args.get("error", "")
     )
     return render_template(
-        "superadmin.html", superadmin=user, section="visual_identity_detail", **context
+        _SUPERADMIN_TEMPLATE, superadmin=user, section="visual_identity_detail", **context
     )
 
 
@@ -489,7 +494,7 @@ def superadmin_visual_identity_save(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     config = {key: request.form.get(key, "") for key in CONFIG_KEYS}
     result = visual_identity_service.save_identity(
@@ -518,7 +523,7 @@ def superadmin_visual_identity_preset(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     preset = (request.form.get("theme_preset", "") or "").strip().lower()
     result = visual_identity_service.apply_preset(
@@ -545,7 +550,7 @@ def superadmin_visual_identity_locks(business_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     locked = request.form.getlist("locked_options")
     result = visual_identity_service.save_locked_options(business_id, locked)
@@ -621,7 +626,7 @@ def superadmin_ia():
     if denied:
         return denied
     return render_template(
-        "superadmin.html",
+        _SUPERADMIN_TEMPLATE,
         **_ia_context(message=request.args.get("message", ""), error=request.args.get("error", "")),
     )
 
@@ -743,7 +748,7 @@ def superadmin_ia_guardar():
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ip = get_client_ip()
     if not _check_ia_rate_limit(ip, "ia_save"):
@@ -781,7 +786,7 @@ def superadmin_ia_activar_desactivar(provider_id, active):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ip = get_client_ip()
     if not _check_ia_rate_limit(ip, "ia_toggle"):
@@ -802,7 +807,7 @@ def superadmin_ia_prioridad(provider_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ip = get_client_ip()
     if not _check_ia_rate_limit(ip, "ia_priority"):
@@ -835,7 +840,7 @@ def superadmin_ia_eliminar(provider_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ip = get_client_ip()
     if not _check_ia_rate_limit(ip, "ia_delete"):
@@ -855,7 +860,7 @@ def superadmin_ia_probar(provider_id):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     user, _ = _platform_current_user()
     ip = get_client_ip()
     if not _check_ia_rate_limit(ip, "ia_test"):
