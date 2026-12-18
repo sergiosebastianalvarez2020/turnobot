@@ -85,6 +85,11 @@ _BOOLEAN_COLUMNS = frozenset(
     {"active", "pending", "is_open", "needs_human", "revoked", "enabled", "notifications_enabled"}
 )
 
+_SET_TIMEZONE_SQL = "SELECT set_config('TimeZone', %s, false)"
+_SET_LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', %s, false)"
+_SET_STATEMENT_TIMEOUT_SQL = "SELECT set_config('statement_timeout', %s, false)"
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+
 
 def configure_pg_session(connection: Any) -> None:
     """Fija la configuración de sesión obligatoria en una conexión nueva del pool.
@@ -97,11 +102,9 @@ def configure_pg_session(connection: Any) -> None:
     """
     connection.autocommit = True
     try:
-        connection.execute("SELECT set_config('TimeZone', %s, false)", (PG_SESSION_TIMEZONE,))
-        connection.execute("SELECT set_config('lock_timeout', %s, false)", (PG_LOCK_TIMEOUT,))
-        connection.execute(
-            "SELECT set_config('statement_timeout', %s, false)", (PG_STATEMENT_TIMEOUT,)
-        )
+        connection.execute(_SET_TIMEZONE_SQL, (PG_SESSION_TIMEZONE,))
+        connection.execute(_SET_LOCK_TIMEOUT_SQL, (PG_LOCK_TIMEOUT,))
+        connection.execute(_SET_STATEMENT_TIMEOUT_SQL, (PG_STATEMENT_TIMEOUT,))
     finally:
         connection.autocommit = False
 
@@ -153,6 +156,14 @@ def normalize_database_url(url: str | None) -> str | None:
     return url_trimmed
 
 
+def _validate_postgres_url(normalized: str) -> None:
+    parsed = urlsplit(normalized)
+    if not parsed.hostname or not parsed.path or parsed.path == "/":
+        raise ValueError("host y nombre de base requeridos")
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError("puerto inválido")
+
+
 def resolve_database_backend(
     url: str | None = None, *, environment: str | None = None, sqlite_opt_in: str | None = None
 ) -> tuple[str, str | None]:
@@ -186,11 +197,7 @@ def resolve_database_backend(
         )
 
     try:
-        parsed = urlsplit(normalized)
-        if not parsed.hostname or not parsed.path or parsed.path == "/":
-            raise ValueError("host y nombre de base requeridos")
-        if parsed.port is not None and not 1 <= parsed.port <= 65535:
-            raise ValueError("puerto inválido")
+        _validate_postgres_url(normalized)
     except ValueError as error:
         raise RuntimeError("DATABASE_URL PostgreSQL malformada") from error
     return "postgresql", normalized
@@ -523,11 +530,9 @@ def configure_metrics_session(connection: Any) -> None:
     connection.autocommit = True
     try:
         connection.execute("SELECT set_config('default_transaction_read_only', 'on', false)")
-        connection.execute("SELECT set_config('TimeZone', %s, false)", (PG_SESSION_TIMEZONE,))
-        connection.execute("SELECT set_config('lock_timeout', %s, false)", (PG_LOCK_TIMEOUT,))
-        connection.execute(
-            "SELECT set_config('statement_timeout', %s, false)", (PG_STATEMENT_TIMEOUT,)
-        )
+        connection.execute(_SET_TIMEZONE_SQL, (PG_SESSION_TIMEZONE,))
+        connection.execute(_SET_LOCK_TIMEOUT_SQL, (PG_LOCK_TIMEOUT,))
+        connection.execute(_SET_STATEMENT_TIMEOUT_SQL, (PG_STATEMENT_TIMEOUT,))
         connection.execute("SELECT set_config('idle_in_transaction_session_timeout', '60s', false)")
     finally:
         connection.autocommit = False
@@ -758,11 +763,9 @@ def configure_metrics_business_session(connection: Any) -> None:
     connection.autocommit = True
     try:
         connection.execute("SELECT set_config('default_transaction_read_only', 'on', false)")
-        connection.execute("SELECT set_config('TimeZone', %s, false)", (PG_SESSION_TIMEZONE,))
-        connection.execute("SELECT set_config('lock_timeout', %s, false)", (PG_LOCK_TIMEOUT,))
-        connection.execute(
-            "SELECT set_config('statement_timeout', %s, false)", (PG_STATEMENT_TIMEOUT,)
-        )
+        connection.execute(_SET_TIMEZONE_SQL, (PG_SESSION_TIMEZONE,))
+        connection.execute(_SET_LOCK_TIMEOUT_SQL, (PG_LOCK_TIMEOUT,))
+        connection.execute(_SET_STATEMENT_TIMEOUT_SQL, (PG_STATEMENT_TIMEOUT,))
         connection.execute("SELECT set_config('idle_in_transaction_session_timeout', '60s', false)")
     finally:
         connection.autocommit = False
@@ -798,6 +801,27 @@ def create_metrics_business_pg_pool(
     )
 
 
+def _assert_metrics_business_url_distinct(normalized: str, app_url: str | None) -> None:
+    primary = app_url if app_url is not None else os.getenv("DATABASE_URL")
+    normalized_primary = normalize_database_url(primary)
+    if normalized_primary and normalized == normalized_primary:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a DATABASE_URL"
+        )
+    metrics_url = os.getenv(METRICS_GLOBAL_PG_URL_ENV)
+    normalized_metrics = normalize_database_url(metrics_url)
+    if normalized_metrics and normalized == normalized_metrics:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a {METRICS_GLOBAL_PG_URL_ENV}"
+        )
+    admin_url = os.getenv("TURNOBOT_METRICS_ADMIN_PG_URL")
+    normalized_admin = normalize_database_url(admin_url)
+    if normalized_admin and normalized == normalized_admin:
+        raise MetricsBusinessPoolConfigError(
+            f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a TURNOBOT_METRICS_ADMIN_PG_URL"
+        )
+
+
 def init_metrics_business_pg_pool(
     conninfo: str | None = None, *, app_url: str | None = None, open: bool = True
 ) -> psycopg_pool.ConnectionPool:
@@ -815,24 +839,7 @@ def init_metrics_business_pg_pool(
         normalized = resolve_metrics_business_pg_url(app_url=app_url)
     else:
         normalized = _validate_metrics_business_pg_url(conninfo)
-        primary = app_url if app_url is not None else os.getenv("DATABASE_URL")
-        normalized_primary = normalize_database_url(primary)
-        if normalized_primary and normalized == normalized_primary:
-            raise MetricsBusinessPoolConfigError(
-                f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a DATABASE_URL"
-            )
-        metrics_url = os.getenv(METRICS_GLOBAL_PG_URL_ENV)
-        normalized_metrics = normalize_database_url(metrics_url)
-        if normalized_metrics and normalized == normalized_metrics:
-            raise MetricsBusinessPoolConfigError(
-                f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a {METRICS_GLOBAL_PG_URL_ENV}"
-            )
-        admin_url = os.getenv("TURNOBOT_METRICS_ADMIN_PG_URL")
-        normalized_admin = normalize_database_url(admin_url)
-        if normalized_admin and normalized == normalized_admin:
-            raise MetricsBusinessPoolConfigError(
-                f"{METRICS_BUSINESS_PG_URL_ENV} no puede ser idéntica a TURNOBOT_METRICS_ADMIN_PG_URL"
-            )
+        _assert_metrics_business_url_distinct(normalized, app_url)
 
     if _metrics_business_pool is not None and _metrics_business_pool_conninfo == normalized:
         return _metrics_business_pool
@@ -1091,7 +1098,7 @@ def adapt_query_for_postgres(query: str, params: Any = None) -> tuple[str | None
         return None, None
 
     # 2. Transformar BEGIN IMMEDIATE a BEGIN
-    if uppercase_trimmed == "BEGIN IMMEDIATE":
+    if uppercase_trimmed == _BEGIN_IMMEDIATE:
         return "BEGIN", params
 
     sql = query
@@ -1108,7 +1115,7 @@ def adapt_query_for_postgres(query: str, params: Any = None) -> tuple[str | None
         "REPLACE INTO"
     ):
         pattern = re.compile(
-            r"(?:INSERT\s+OR\s+REPLACE|REPLACE)\s+INTO\s+([a-zA-Z0-9_]+)", re.IGNORECASE
+            r"(?:INSERT\s+OR\s+REPLACE|REPLACE)\s+INTO\s+(?a:(\w+))", re.IGNORECASE
         )
         match = pattern.search(sql)
         if match:
@@ -1259,7 +1266,7 @@ def _protected_sql_spans(sql: str) -> list[tuple[int, int]]:
                 i += 1
             continue
         if char == "$":
-            tag = re.match(r"\$[A-Za-z_][A-Za-z_0-9]*\$|\$\$", sql[i:])
+            tag = re.match(r"\$[A-Za-z_](?a:\w)*\$|\$\$", sql[i:])
             if tag:
                 closing = sql.find(tag.group(0), i + len(tag.group(0)))
                 if closing != -1:
@@ -1917,9 +1924,8 @@ def _find_assignment_operator(text: str) -> int | None:
             depth += 1
         elif char == ")":
             depth = max(depth - 1, 0)
-        elif char == "=" and depth == 0:
-            if _is_assignment_operator(text, i):
-                return i
+        elif char == "=" and depth == 0 and _is_assignment_operator(text, i):
+            return i
         i += 1
     return None
 
@@ -2155,6 +2161,16 @@ def _start_pg_transaction(connection) -> None:
     connection.execute("SELECT 1")
 
 
+def _rollback_if_needed(connection) -> None:
+    status = _pg_transaction_state(connection)
+    if (
+        _PgTransactionStatus is not None
+        and status
+        in (_PgTransactionStatus.INTRANS, _PgTransactionStatus.ACTIVE, _PgTransactionStatus.INERROR)
+    ) or _pg_is_in_transaction(connection):
+        connection.rollback()
+
+
 def handle_transaction_command(connection, query):
     """Traduce comandos de transacción SQLite a los métodos de psycopg3.
 
@@ -2168,10 +2184,10 @@ def handle_transaction_command(connection, query):
     - ``COMMIT``: ``connection.commit()`` solo si hay transacción activa.
     """
     command = (query or "").strip().upper()
-    if command not in ("BEGIN IMMEDIATE", "BEGIN", "COMMIT", "ROLLBACK"):
+    if command not in (_BEGIN_IMMEDIATE, "BEGIN", "COMMIT", "ROLLBACK"):
         return False
 
-    if command == "BEGIN IMMEDIATE":
+    if command == _BEGIN_IMMEDIATE:
         status = _pg_transaction_state(connection)
         if _PgTransactionStatus is not None and status == _PgTransactionStatus.INERROR:
             connection.rollback()
@@ -2185,15 +2201,7 @@ def handle_transaction_command(connection, query):
         return True
 
     if command == "ROLLBACK":
-        status = _pg_transaction_state(connection)
-        if _PgTransactionStatus is not None and status in (
-            _PgTransactionStatus.INTRANS,
-            _PgTransactionStatus.ACTIVE,
-            _PgTransactionStatus.INERROR,
-        ):
-            connection.rollback()
-        elif _pg_is_in_transaction(connection):
-            connection.rollback()
+        _rollback_if_needed(connection)
         return True
 
     return False
@@ -2361,16 +2369,16 @@ class PgConnectionProxy:
         self._returned = True
         if not getattr(self._conn, "autocommit", False):
             status = _pg_transaction_state(self._conn)
-            if _PgTransactionStatus is not None and status in (
-                _PgTransactionStatus.INTRANS,
-                _PgTransactionStatus.ACTIVE,
-                _PgTransactionStatus.INERROR,
-            ):
-                try:
-                    self._conn.rollback()
-                except Exception:
-                    pass
-            elif _pg_is_in_transaction(self._conn):
+            needs_rollback = (
+                _PgTransactionStatus is not None
+                and status
+                in (
+                    _PgTransactionStatus.INTRANS,
+                    _PgTransactionStatus.ACTIVE,
+                    _PgTransactionStatus.INERROR,
+                )
+            ) or _pg_is_in_transaction(self._conn)
+            if needs_rollback:
                 try:
                     self._conn.rollback()
                 except Exception:
