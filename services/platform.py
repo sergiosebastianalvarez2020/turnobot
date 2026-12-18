@@ -48,6 +48,8 @@ from database.database import (  # noqa: F401
     set_business_pending,
 )
 
+_INVALID_CREDENTIALS_MESSAGE = "Credenciales inválidas."
+
 
 def invitation_lifetime_hours():
     try:
@@ -88,7 +90,7 @@ def authenticate_superadmin(email, password):
     Nunca autentica usuarios de negocio ni membresías.
     """
     if not email or not password:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS_MESSAGE
     user = get_platform_user_by_email(email.strip().lower())
 
     # Se ejecuta SIEMPRE un chequeo de hash (real si el superadmin existe, de
@@ -97,11 +99,11 @@ def authenticate_superadmin(email, password):
     candidate_hash = user["password_hash"] if user is not None else _dummy_password_hash()
     password_ok = check_password_hash(candidate_hash, password)
     if user is None:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS_MESSAGE
     if not user["active"]:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS_MESSAGE
     if not password_ok:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS_MESSAGE
     return user, None
 
 

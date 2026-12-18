@@ -1752,6 +1752,53 @@ def _parse_insert_header(sql: str) -> tuple[list[str], int] | None:
     return columns, i
 
 
+def _boolean_column_indices(columns: list[str]) -> set[int]:
+    """Índices de columnas cuyo nombre corresponde a una columna BOOLEAN."""
+    return {i for i, col in enumerate(columns) if col.lower() in _BOOLEAN_COLUMNS}
+
+
+def _boolean_param_positions(rows: list[list[str]], boolean_indices: set[int]) -> list[int]:
+    """Posiciones globales de parámetro que caen en una columna BOOLEAN.
+
+    El contador avanza por todas las filas y columnas, en el orden en que
+    psycopg3 recibe los parámetros.
+    """
+    positions: list[int] = []
+    param_idx = 0
+    for row in rows:
+        for col_idx, value in enumerate(row):
+            if not _is_sql_placeholder(value):
+                continue
+            if col_idx in boolean_indices:
+                positions.append(param_idx)
+            param_idx += 1
+    return positions
+
+
+def _convert_boolean_params(params: Any, positions: list[int]) -> Any:
+    """Convierte a bool los parámetros en `positions`, conservando el contenedor."""
+    if params is None or not positions:
+        return params
+    params_list = list(params)
+    for position in positions:
+        if position < len(params_list):
+            params_list[position] = _to_pg_bool(params_list[position])
+    return tuple(params_list) if isinstance(params, tuple) else params_list
+
+
+def _render_insert_rows(rows: list[list[str]], boolean_indices: set[int]) -> list[str]:
+    """Renderiza cada fila convirtiendo sus literales 0/1 en columnas BOOLEAN."""
+    rendered: list[str] = []
+    for row in rows:
+        converted = list(row)
+        for col_idx in boolean_indices:
+            value = converted[col_idx].strip()
+            if value in ("0", "1"):
+                converted[col_idx] = "true" if value == "1" else "false"
+        rendered.append("(" + ", ".join(converted) + ")")
+    return rendered
+
+
 def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any]:
     """Convierte literales 0/1 en columnas BOOLEAN de INSERT VALUES a TRUE/FALSE.
 
@@ -1776,7 +1823,7 @@ def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any
     if not tuples:
         return sql, params
 
-    boolean_indices = {i for i, col in enumerate(columns) if col.lower() in _BOOLEAN_COLUMNS}
+    boolean_indices = _boolean_column_indices(columns)
     if not boolean_indices:
         return sql, params
 
@@ -1786,35 +1833,8 @@ def _adapt_insert_boolean_values(sql: str, params: Any = None) -> tuple[str, Any
     if any(len(row) != len(columns) for row in rows):
         return sql, params
 
-    # Indices globales de parametro que caen en una columna BOOLEAN. El contador
-    # avanza por todas las filas y columnas, en el orden en que psycopg3 recibe
-    # los parametros.
-    boolean_param_positions: list[int] = []
-    param_idx = 0
-    for row in rows:
-        for col_idx, value in enumerate(row):
-            if not _is_sql_placeholder(value):
-                continue
-            if col_idx in boolean_indices:
-                boolean_param_positions.append(param_idx)
-            param_idx += 1
-
-    if params is not None and boolean_param_positions:
-        params_list = list(params)
-        for position in boolean_param_positions:
-            if position < len(params_list):
-                params_list[position] = _to_pg_bool(params_list[position])
-        params = tuple(params_list) if isinstance(params, tuple) else params_list
-
-    # Literales: cada fila convierte sus propios 0/1 en las columnas BOOLEAN.
-    rendered = []
-    for row in rows:
-        converted = list(row)
-        for col_idx in boolean_indices:
-            value = converted[col_idx].strip()
-            if value in ("0", "1"):
-                converted[col_idx] = "true" if value == "1" else "false"
-        rendered.append("(" + ", ".join(converted) + ")")
+    params = _convert_boolean_params(params, _boolean_param_positions(rows, boolean_indices))
+    rendered = _render_insert_rows(rows, boolean_indices)
 
     return sql[: tuples[0][0]] + ", ".join(rendered) + sql[tuples[-1][1] + 1 :], params
 
@@ -1873,6 +1893,13 @@ def _split_set_assignments(set_clause: str) -> list[str]:
     return [item for item in items if item.strip()]
 
 
+def _is_assignment_operator(text: str, index: int) -> bool:
+    """True si el '=' en `index` es de asignación y no de comparación."""
+    previous = text[index - 1] if index > 0 else ""
+    following = text[index + 1] if index + 1 < len(text) else ""
+    return previous not in "<>!=" and following != "="
+
+
 def _find_assignment_operator(text: str) -> int | None:
     """Devuelve el '=' de asignación de primer nivel, ignorando comparadores.
 
@@ -1891,9 +1918,7 @@ def _find_assignment_operator(text: str) -> int | None:
         elif char == ")":
             depth = max(depth - 1, 0)
         elif char == "=" and depth == 0:
-            previous = text[i - 1] if i > 0 else ""
-            following = text[i + 1] if i + 1 < len(text) else ""
-            if previous not in "<>!=" and following != "=":
+            if _is_assignment_operator(text, i):
                 return i
         i += 1
     return None
@@ -1931,7 +1956,7 @@ def _scan_set_assignments(set_clause: str) -> list[tuple[str, int]]:
         if operator is not None:
             column = _last_identifier(item[:operator])
             value = item[operator + 1 :].lstrip()
-            if column and (value.startswith("?") or value.startswith("%s")):
+            if column and value.startswith(("?", "%s")):
                 assignments.append((column, param_index))
         param_index += _count_placeholders(item)
     return assignments
