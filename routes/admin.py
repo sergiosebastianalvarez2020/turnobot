@@ -94,6 +94,9 @@ _VISUAL_IMAGE_FIELDS = {
     "header_bg": ("header_bg_image_url", "header_bg"),
 }
 
+_DEFAULT_BUSINESS_NAME = "Mi negocio"
+_INVALID_REQUEST = "Solicitud no válida"
+
 # ============================================================
 # ADMIN HELPERS
 # ============================================================
@@ -111,6 +114,22 @@ def _require_admin_membership():
         _clear_business_session()
         return redirect(_login_url())
     return None
+
+
+def _check_route_slug(slug):
+    """Valida el slug de la URL contra el tenant ya resuelto.
+
+    Muchas views se registran tanto en ``/admin/...`` como en
+    ``/b/<slug>/admin/...`` con la misma función; Flask entrega ``slug`` solo
+    en la segunda forma, donde ``load_current_business`` ya resolvió el negocio
+    a partir de esa misma URL. La comprobación es defensa en profundidad
+    multi-tenant: un slug distinto al resuelto nunca se acepta.
+    """
+    if slug is None:
+        return
+    business = getattr(g, "current_business", None)
+    if business is None or business.get("slug") != slug:
+        abort(404)
 
 
 def membership_required(*role_names):
@@ -169,7 +188,9 @@ def _business_identity(business_id):
     """Devuelve (business_name, business_initials) para las plantillas admin."""
     settings = get_business_settings_scoped(business_id)
     business_name = (
-        settings["business_name"] if settings and settings["business_name"] else "Mi negocio"
+        settings["business_name"]
+        if settings and settings["business_name"]
+        else _DEFAULT_BUSINESS_NAME
     )
     business_initials = (
         settings["business_initials"] if settings and settings["business_initials"] else ""
@@ -292,7 +313,7 @@ def _render_admin():
         abort(404)
     if settings is None:
         settings = {
-            "business_name": "Mi negocio",
+            "business_name": _DEFAULT_BUSINESS_NAME,
             "business_initials": "",
             "business_type": "Negocio",
             "business_description": "",
@@ -413,11 +434,12 @@ def admin_slug(slug):
 
 
 def admin_save_service(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     values, error = _service_form_data(request.form)
     if error:
@@ -437,11 +459,12 @@ def admin_save_service(slug=None):
 
 
 def admin_toggle_service(service_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     active = request.form.get("active") == "1"
     business_id = get_current_business_id()
@@ -457,95 +480,41 @@ def admin_toggle_service(service_id, slug=None):
     return redirect(_admin_url(service_message="El estado del servicio se actualizó."))
 
 
-def admin_update_business_settings(slug=None):
-    denied = _require_admin_membership()
-    if denied:
-        return denied
-    if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+_HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
-    business_id = get_current_business_id()
-    if business_id is None:
-        abort(404)
 
-    business_name = request.form.get("business_name", "").strip()
-    business_type = request.form.get("business_type", "").strip()
-    business_initials = request.form.get("business_initials", "").strip()
-    business_description = request.form.get("business_description", "").strip()
-    timezone = request.form.get("timezone", "").strip()
-    notifications_enabled = request.form.get("notifications_enabled") == "1"
-    notification_email = request.form.get("notification_email", "").strip()
-    slot_duration_raw = request.form.get("slot_duration", "").strip()
-    break_between_slots_raw = request.form.get("break_between_slots", "").strip()
+def _parse_logo_url(form):
+    """Devuelve (logo_url, error). None preserva el valor actual en la base."""
+    logo_url_raw = form.get("logo_url")
+    if logo_url_raw is None:
+        return None, None
+    logo_url = logo_url_raw.strip()
+    if not logo_url:
+        return logo_url, None
+    logo_lower = logo_url.lower()
+    if not (
+        logo_lower.startswith("http://")
+        or logo_lower.startswith("https://")
+        or logo_url.startswith("/media/")
+    ):
+        return None, redirect(
+            _admin_url(config_error="El logo debe ser una URL válida (http/https).")
+        )
+    if " " in logo_url:
+        return None, redirect(_admin_url(config_error="El logo no debe contener espacios."))
+    return logo_url, None
 
-    # El logo se administra en Identidad visual. En el formulario general ya no
-    # se envía; si el campo no viene, debe conservarse el valor existente. Un
-    # cliente que sí lo envíe mantiene la validación y la semántica previa
-    # (incluido limpiar con "").
-    logo_url_raw = request.form.get("logo_url")
-    logo_url = None
-    if logo_url_raw is not None:
-        logo_url = logo_url_raw.strip()
-        if logo_url:
-            logo_lower = logo_url.lower()
-            if not (
-                logo_lower.startswith("http://")
-                or logo_lower.startswith("https://")
-                or logo_url.startswith("/media/")
-            ):
-                return redirect(
-                    _admin_url(config_error="El logo debe ser una URL válida (http/https).")
-                )
-            if " " in logo_url:
-                return redirect(_admin_url(config_error="El logo no debe contener espacios."))
 
-    # La identidad visual es la autoridad de color cuando ya existe una fila.
-    # Ignoramos los valores legacy del formulario general (aunque vengan en
-    # hidden) para que un submit con datos viejos no pise el espejo más
-    # reciente de business_settings. Sin fila de identidad, el formulario
-    # general conserva su comportamiento previo (incluido limpiar con "").
-    submitted_primary = request.form.get("primary_color")
-    submitted_secondary = request.form.get("secondary_color")
+def _resolve_identity_colors(business_id, submitted_primary, submitted_secondary):
+    """La identidad visual es la autoridad de color cuando ya existe una fila."""
     primary_color = submitted_primary.strip() if submitted_primary is not None else None
     secondary_color = submitted_secondary.strip() if submitted_secondary is not None else None
     if get_visual_identity_scoped(business_id) is not None:
-        primary_color = None
-        secondary_color = None
+        return None, None
+    return primary_color, secondary_color
 
-    if not business_name or not business_type or not business_initials:
-        return redirect(_admin_url(config_error="Nombre, tipo e iniciales son obligatorios."))
 
-    try:
-        ZoneInfo(timezone)
-    except (TypeError, ValueError, ZoneInfoNotFoundError):
-        return redirect(_admin_url(config_error="La zona horaria indicada no es válida."))
-
-    slot_duration = None
-    break_between_slots = None
-    if slot_duration_raw:
-        try:
-            slot_duration = int(slot_duration_raw)
-        except (TypeError, ValueError):
-            return redirect(
-                _admin_url(config_error="La duración de slot debe ser un número entero.")
-            )
-        if slot_duration < 1:
-            return redirect(
-                _admin_url(config_error="La duración de slot debe ser al menos 1 minuto.")
-            )
-    if break_between_slots_raw:
-        try:
-            break_between_slots = int(break_between_slots_raw)
-        except (TypeError, ValueError):
-            return redirect(
-                _admin_url(config_error="El intervalo entre turnos debe ser un número entero.")
-            )
-        if break_between_slots < 0:
-            return redirect(
-                _admin_url(config_error="El intervalo entre turnos no puede ser negativo.")
-            )
-
-    _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+def _validate_hex_colors(primary_color, secondary_color):
     if primary_color and not _HEX_COLOR_RE.match(primary_color):
         return redirect(
             _admin_url(config_error="El color primario debe ser un HEX válido (#RRGGBB).")
@@ -554,22 +523,105 @@ def admin_update_business_settings(slug=None):
         return redirect(
             _admin_url(config_error="El color secundario debe ser un HEX válido (#RRGGBB).")
         )
+    return None
+
+
+def _parse_optional_int(raw, *, minimum, integer_error, range_error):
+    if not raw:
+        return None, None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None, redirect(_admin_url(config_error=integer_error))
+    if value < minimum:
+        return None, redirect(_admin_url(config_error=range_error))
+    return value, None
+
+
+def _parse_business_settings_form(business_id):
+    """Parsea y valida el formulario general; devuelve (valores, error)."""
+    form = request.form
+    logo_url, error = _parse_logo_url(form)
+    if error:
+        return None, error
+
+    primary_color, secondary_color = _resolve_identity_colors(
+        business_id, form.get("primary_color"), form.get("secondary_color")
+    )
+
+    business_name = form.get("business_name", "").strip()
+    business_type = form.get("business_type", "").strip()
+    business_initials = form.get("business_initials", "").strip()
+    business_description = form.get("business_description", "").strip()
+    timezone = form.get("timezone", "").strip()
+
+    if not business_name or not business_type or not business_initials:
+        return None, redirect(_admin_url(config_error="Nombre, tipo e iniciales son obligatorios."))
+
+    try:
+        ZoneInfo(timezone)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return None, redirect(_admin_url(config_error="La zona horaria indicada no es válida."))
+
+    slot_duration, error = _parse_optional_int(
+        form.get("slot_duration", "").strip(),
+        minimum=1,
+        integer_error="La duración de slot debe ser un número entero.",
+        range_error="La duración de slot debe ser al menos 1 minuto.",
+    )
+    if error:
+        return None, error
+
+    break_between_slots, error = _parse_optional_int(
+        form.get("break_between_slots", "").strip(),
+        minimum=0,
+        integer_error="El intervalo entre turnos debe ser un número entero.",
+        range_error="El intervalo entre turnos no puede ser negativo.",
+    )
+    if error:
+        return None, error
+
+    error = _validate_hex_colors(primary_color, secondary_color)
+    if error:
+        return None, error
+
+    return (
+        {
+            "business_name": business_name,
+            "business_type": business_type,
+            "business_initials": business_initials,
+            "business_description": business_description,
+            "timezone": timezone,
+            "notifications_enabled": form.get("notifications_enabled") == "1",
+            "notification_email": form.get("notification_email", "").strip(),
+            "slot_duration": slot_duration,
+            "break_between_slots": break_between_slots,
+            "logo_url": logo_url,
+            "primary_color": primary_color,
+            "secondary_color": secondary_color,
+        },
+        None,
+    )
+
+
+def admin_update_business_settings(slug=None):
+    _check_route_slug(slug)
+    denied = _require_admin_membership()
+    if denied:
+        return denied
+    if not valid_csrf_token(request.form.get("csrf_token")):
+        return _INVALID_REQUEST, 400
+
+    business_id = get_current_business_id()
+    if business_id is None:
+        abort(404)
+
+    values, error = _parse_business_settings_form(business_id)
+    if error:
+        return error
+
     with shared_media_write_lock():
-        updated = update_business_settings_scoped(
-            business_id,
-            business_name,
-            business_type,
-            business_initials,
-            business_description,
-            timezone,
-            notifications_enabled=notifications_enabled,
-            notification_email=notification_email,
-            slot_duration=slot_duration,
-            break_between_slots=break_between_slots,
-            logo_url=logo_url,
-            primary_color=primary_color,
-            secondary_color=secondary_color,
-        )
+        updated = update_business_settings_scoped(business_id, **values)
 
     if not updated:
         logger.error(
@@ -592,11 +644,12 @@ def admin_update_business_settings(slug=None):
 
 def admin_visual_identity_save(slug=None):
     """Guarda la identidad visual del tenant (respeta locks del Super Admin)."""
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -614,6 +667,7 @@ def admin_visual_identity_save(slug=None):
 
 def admin_visual_identity_media(field, slug=None):
     """Carga o elimina media de la identidad del negocio actual."""
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -623,6 +677,70 @@ def admin_visual_identity_media(field, slug=None):
         abort(404)
     with shared_media_write_lock():
         return _admin_visual_identity_media_locked(field_config, business_id)
+
+
+def _store_identity_media(business_id, storage_field, deleting):
+    """Guarda la imagen subida; devuelve (nueva_url, respuesta_de_error)."""
+    if deleting:
+        return "", None
+    image = request.files.get("image")
+    _extension, validation_error = validate_image_file(image, storage_field)
+    if validation_error:
+        return None, (jsonify(success=False, error=validation_error), 400)
+    try:
+        new_url = save_business_image(business_id, image, storage_field)
+    except OSError:
+        logger.exception(
+            "No se pudo almacenar imagen de identidad (business=%s, field=%s)",
+            business_id,
+            storage_field,
+        )
+        return None, (
+            jsonify(success=False, error="No se pudo guardar la imagen. Intentá nuevamente."),
+            500,
+        )
+    if not new_url:
+        return None, (
+            jsonify(
+                success=False,
+                error="No se pudo preparar la imagen. Revisá que no supere el límite del campo.",
+            ),
+            400,
+        )
+    return new_url, None
+
+
+def _discard_unpersisted_identity_media(business_id, new_url):
+    if not new_url:
+        return
+    try:
+        if not delete_business_image(business_id, new_url):
+            logger.warning("Upload no persistido retenido en disco: %s", new_url)
+    except OSError:
+        logger.exception("No se pudo limpiar una imagen no persistida: %s", new_url)
+
+
+def _cleanup_replaced_identity_media(business_id, storage_field, previous_url, new_url):
+    """Elimina la imagen anterior; devuelve un aviso para el usuario si falla."""
+    if not previous_url or previous_url == new_url:
+        return ""
+    try:
+        removed = delete_business_image(business_id, previous_url)
+        if previous_url.startswith(f"/media/business_{business_id}/") and not removed:
+            logger.warning(
+                "No se pudo limpiar imagen anterior (business=%s, field=%s)",
+                business_id,
+                storage_field,
+            )
+            return "La imagen anterior no se pudo limpiar automáticamente."
+    except OSError:
+        logger.exception(
+            "No se pudo limpiar imagen reemplazada (business=%s, field=%s)",
+            business_id,
+            storage_field,
+        )
+        return "La imagen anterior no se pudo limpiar automáticamente."
+    return ""
 
 
 def _admin_visual_identity_media_locked(field_config, business_id):
@@ -643,41 +761,13 @@ def _admin_visual_identity_media_locked(field_config, business_id):
 
     previous_url = current_config.get(config_key, "")
     deleting = request.form.get("action") == "delete"
-    new_url = ""
-    if not deleting:
-        image = request.files.get("image")
-        _extension, validation_error = validate_image_file(image, storage_field)
-        if validation_error:
-            return jsonify(success=False, error=validation_error), 400
-        try:
-            new_url = save_business_image(business_id, image, storage_field)
-        except OSError:
-            logger.exception(
-                "No se pudo almacenar imagen de identidad (business=%s, field=%s)",
-                business_id,
-                storage_field,
-            )
-            return (
-                jsonify(success=False, error="No se pudo guardar la imagen. Intentá nuevamente."),
-                500,
-            )
-        if not new_url:
-            return (
-                jsonify(
-                    success=False,
-                    error="No se pudo preparar la imagen. Revisá que no supere el límite del campo.",
-                ),
-                400,
-            )
+    new_url, error = _store_identity_media(business_id, storage_field, deleting)
+    if error:
+        return error
 
     result = visual_identity.save_identity(business_id, {config_key: new_url}, enforce_locks=True)
     if not result["success"]:
-        if new_url:
-            try:
-                if not delete_business_image(business_id, new_url):
-                    logger.warning("Upload no persistido retenido en disco: %s", new_url)
-            except OSError:
-                logger.exception("No se pudo limpiar una imagen no persistida: %s", new_url)
+        _discard_unpersisted_identity_media(business_id, new_url)
         return (
             jsonify(
                 success=False,
@@ -686,35 +776,18 @@ def _admin_visual_identity_media_locked(field_config, business_id):
             500,
         )
 
-    warning = ""
-    if previous_url and previous_url != new_url:
-        try:
-            removed = delete_business_image(business_id, previous_url)
-            if previous_url.startswith(f"/media/business_{business_id}/") and not removed:
-                logger.warning(
-                    "No se pudo limpiar imagen anterior (business=%s, field=%s)",
-                    business_id,
-                    storage_field,
-                )
-                warning = "La imagen anterior no se pudo limpiar automáticamente."
-        except OSError:
-            logger.exception(
-                "No se pudo limpiar imagen reemplazada (business=%s, field=%s)",
-                business_id,
-                storage_field,
-            )
-            warning = "La imagen anterior no se pudo limpiar automáticamente."
-
+    warning = _cleanup_replaced_identity_media(business_id, storage_field, previous_url, new_url)
     return jsonify(success=True, url=new_url, warning=warning)
 
 
 def admin_visual_identity_preset(slug=None):
     """Aplica un preset conservando media cargada y respetando locks."""
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -727,11 +800,12 @@ def admin_visual_identity_preset(slug=None):
 
 def admin_visual_identity_preview(slug=None):
     """Crea el draft de vista previa en la sesión (nunca se persiste)."""
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -744,6 +818,7 @@ def admin_visual_identity_preview(slug=None):
 
 def admin_visual_identity_preview_page(slug=None):
     """Página de vista previa con iframes desktop / tablet / mobile."""
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -760,9 +835,9 @@ def admin_visual_identity_preview_page(slug=None):
     return render_template(
         "admin_visual_preview.html",
         frame_url=frame_url,
-        business_name=getattr(g, "current_business", {}).get("name", "Mi negocio")
+        business_name=getattr(g, "current_business", {}).get("name", _DEFAULT_BUSINESS_NAME)
         if isinstance(getattr(g, "current_business", None), dict)
-        else "Mi negocio",
+        else _DEFAULT_BUSINESS_NAME,
     )
 
 
@@ -794,11 +869,12 @@ def admin_visual_identity_preview_frame(slug=None):
 
 
 def admin_save_weekly_schedule(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -843,13 +919,14 @@ def admin_save_weekly_schedule(slug=None):
 
 
 def admin_cancel_appointment(appointment_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         if _is_json_request():
-            return _json_error("BAD_REQUEST", "Solicitud no válida"), 400
-        return "Solicitud no válida", 400
+            return _json_error("BAD_REQUEST", _INVALID_REQUEST), 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -868,13 +945,14 @@ def admin_cancel_appointment(appointment_id, slug=None):
 
 
 def admin_update_appointment_status(appointment_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         if _is_json_request():
-            return _json_error("BAD_REQUEST", "Solicitud no válida"), 400
-        return "Solicitud no válida", 400
+            return _json_error("BAD_REQUEST", _INVALID_REQUEST), 400
+        return _INVALID_REQUEST, 400
     status = request.form.get("status", "")
     if status not in {"confirmed", "cancelled", "completed", "no_show"}:
         if _is_json_request():
@@ -903,13 +981,14 @@ def admin_update_appointment_status(appointment_id, slug=None):
 
 
 def admin_reschedule_appointment(appointment_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         if _is_json_request():
-            return _json_error("BAD_REQUEST", "Solicitud no válida"), 400
-        return "Solicitud no válida", 400
+            return _json_error("BAD_REQUEST", _INVALID_REQUEST), 400
+        return _INVALID_REQUEST, 400
     new_date = request.form.get("new_date", "").strip()
     new_time = request.form.get("new_time", "").strip()
     business_id = get_current_business_id()
@@ -934,14 +1013,56 @@ def admin_reschedule_appointment(appointment_id, slug=None):
     return redirect(_admin_url(status="confirmed", error_message=error))
 
 
+def _parse_optional_resource_id(raw):
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _manual_appointment_error(msg, code=400):
+    if _is_json_request():
+        return _json_error(code, msg), code
+    return redirect(_admin_url(status="confirmed", error_message=msg))
+
+
+def _validate_manual_appointment(
+    business_id, customer_name, phone, service_name, appointment_date, appointment_time, resource_id
+):
+    if not customer_name:
+        return _manual_appointment_error("El nombre del cliente es obligatorio.")
+    if not phone:
+        return _manual_appointment_error("El teléfono del cliente es obligatorio.")
+    if not service_name:
+        return _manual_appointment_error("El servicio es obligatorio.")
+    if not appointment_date:
+        return _manual_appointment_error("La fecha es obligatoria.")
+    if not appointment_time:
+        return _manual_appointment_error("El horario es obligatorio.")
+    if not any(s["name"] == service_name for s in get_all_services_scoped(business_id)):
+        return _manual_appointment_error("El servicio seleccionado no existe.")
+    if resource_id is not None:
+        resource = get_resource_scoped(resource_id, business_id)
+        if resource is None:
+            return _manual_appointment_error(
+                "El recurso seleccionado no existe o no pertenece a este negocio."
+            )
+        if not resource["active"]:
+            return _manual_appointment_error("No podés reservar un recurso inactivo.")
+    return None
+
+
 def admin_reschedule_appointment_with_resource(appointment_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         if _is_json_request():
-            return _json_error("BAD_REQUEST", "Solicitud no válida"), 400
-        return "Solicitud no válida", 400
+            return _json_error("BAD_REQUEST", _INVALID_REQUEST), 400
+        return _INVALID_REQUEST, 400
     new_date = request.form.get("new_date", "").strip()
     new_time = request.form.get("new_time", "").strip()
     resource_id_raw = request.form.get("resource_id", "").strip()
@@ -949,12 +1070,7 @@ def admin_reschedule_appointment_with_resource(appointment_id, slug=None):
     if business_id is None:
         abort(404)
 
-    resource_id = None
-    if resource_id_raw:
-        try:
-            resource_id = int(resource_id_raw)
-        except (TypeError, ValueError):
-            resource_id = None
+    resource_id = _parse_optional_resource_id(resource_id_raw)
 
     error = None
     if not new_date or not new_time:
@@ -975,13 +1091,14 @@ def admin_reschedule_appointment_with_resource(appointment_id, slug=None):
 
 
 def admin_create_appointment_manual(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         if _is_json_request():
-            return _json_error("BAD_REQUEST", "Solicitud no válida"), 400
-        return "Solicitud no válida", 400
+            return _json_error("BAD_REQUEST", _INVALID_REQUEST), 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -993,43 +1110,19 @@ def admin_create_appointment_manual(slug=None):
     appointment_time = request.form.get("appointment_time", "").strip()
     resource_id_raw = request.form.get("resource_id", "").strip()
 
-    resource_id = None
-    if resource_id_raw:
-        try:
-            resource_id = int(resource_id_raw)
-        except (TypeError, ValueError):
-            resource_id = None
+    resource_id = _parse_optional_resource_id(resource_id_raw)
 
-    def _error(msg, code=400):
-        if _is_json_request():
-            return _json_error(code, msg), code
-        return redirect(_admin_url(status="confirmed", error_message=msg))
-
-    if not customer_name:
-        return _error("El nombre del cliente es obligatorio.")
-    if not phone:
-        return _error("El teléfono del cliente es obligatorio.")
-    if not service_name:
-        return _error("El servicio es obligatorio.")
-    if not appointment_date:
-        return _error("La fecha es obligatoria.")
-    if not appointment_time:
-        return _error("El horario es obligatorio.")
-
-    service = None
-    for s in get_all_services_scoped(business_id):
-        if s["name"] == service_name:
-            service = s
-            break
-    if service is None:
-        return _error("El servicio seleccionado no existe.")
-
-    if resource_id is not None:
-        resource = get_resource_scoped(resource_id, business_id)
-        if resource is None:
-            return _error("El recurso seleccionado no existe o no pertenece a este negocio.")
-        if not resource["active"]:
-            return _error("No podés reservar un recurso inactivo.")
+    validation_error = _validate_manual_appointment(
+        business_id,
+        customer_name,
+        phone,
+        service_name,
+        appointment_date,
+        appointment_time,
+        resource_id,
+    )
+    if validation_error:
+        return validation_error
 
     # El cupo de reservas por contacto es una defensa ANTI-ABUSO del flujo
     # público. Acá no aplica: el operador ya está autorizado por membresía + CSRF
@@ -1048,7 +1141,9 @@ def admin_create_appointment_manual(slug=None):
     )
     if not res.get("success"):
         reason = res.get("reason") or "No se pudo crear la reserva."
-        return _error("No se pudo crear la reserva: " + _human_appointment_error(reason))
+        return _manual_appointment_error(
+            "No se pudo crear la reserva: " + _human_appointment_error(reason)
+        )
 
     return jsonify(
         {
@@ -1060,6 +1155,7 @@ def admin_create_appointment_manual(slug=None):
 
 
 def admin_usuarios(slug=None):
+    _check_route_slug(slug)
     denied = _admin_usuarios_gate()
     if denied:
         return denied
@@ -1088,11 +1184,12 @@ def admin_usuarios(slug=None):
 
 
 def admin_usuarios_invitar(slug=None):
+    _check_route_slug(slug)
     denied = _admin_usuarios_gate()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     actor_user_id = session.get("user_id")
     business_id = get_current_business_id()
@@ -1131,11 +1228,12 @@ def admin_usuarios_invitar(slug=None):
 
 
 def admin_usuarios_cambiar_rol(user_id, slug=None):
+    _check_route_slug(slug)
     denied = _admin_usuarios_gate()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     actor_user_id = session.get("user_id")
     business_id = get_current_business_id()
@@ -1150,11 +1248,12 @@ def admin_usuarios_cambiar_rol(user_id, slug=None):
 
 
 def admin_usuarios_revocar(user_id, slug=None):
+    _check_route_slug(slug)
     denied = _admin_usuarios_gate()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     actor_user_id = session.get("user_id")
     business_id = get_current_business_id()
@@ -1208,11 +1307,12 @@ def admin_fidelizacion(slug=None):
 
 
 def admin_fidelizacion_configuracion(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1243,11 +1343,12 @@ def admin_fidelizacion_configuracion(slug=None):
 
 
 def admin_fidelizacion_ajustar(account_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1270,11 +1371,12 @@ def admin_fidelizacion_ajustar(account_id, slug=None):
 
 
 def admin_fidelizacion_recalcular(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1283,13 +1385,14 @@ def admin_fidelizacion_recalcular(slug=None):
 
 
 def admin_recompensas(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     business_id = get_current_business_id()
     if request.method == "POST":
         if not valid_csrf_token(request.form.get("csrf_token")):
-            return "Solicitud no válida", 400
+            return _INVALID_REQUEST, 400
         result = loyalty.save_reward(
             business_id,
             request.form.get("reward_id"),
@@ -1328,11 +1431,12 @@ def admin_recompensas(slug=None):
 
 
 def admin_recompensa_estado(reward_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     reward = next(
         (r for r in loyalty.list_rewards(get_current_business_id()) if r["id"] == reward_id), None
     )
@@ -1355,6 +1459,7 @@ def admin_recompensa_estado(reward_id, slug=None):
 
 
 def admin_recursos(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -1362,11 +1467,12 @@ def admin_recursos(slug=None):
 
 
 def admin_create_resource(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1386,11 +1492,12 @@ def admin_create_resource(slug=None):
 
 
 def admin_toggle_resource(resource_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1408,6 +1515,7 @@ def admin_toggle_resource(resource_id, slug=None):
 
 
 def admin_conocimiento(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -1427,11 +1535,12 @@ def admin_conocimiento(slug=None):
 
 
 def admin_conocimiento_crear(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1451,11 +1560,12 @@ def admin_conocimiento_crear(slug=None):
 
 
 def admin_conocimiento_editar(knowledge_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1478,11 +1588,12 @@ def admin_conocimiento_editar(knowledge_id, slug=None):
 
 
 def admin_conocimiento_eliminar(knowledge_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1499,6 +1610,7 @@ def admin_conocimiento_eliminar(knowledge_id, slug=None):
 
 
 def admin_conversaciones(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -1532,6 +1644,7 @@ def admin_conversaciones(slug=None):
 
 
 def admin_conversaciones_detalle(session_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -1559,11 +1672,12 @@ def admin_conversaciones_detalle(session_id, slug=None):
 
 
 def admin_conversaciones_resolver(session_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1579,11 +1693,12 @@ def admin_conversaciones_resolver(session_id, slug=None):
 
 
 def admin_conversaciones_estado(session_id, slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
     business_id = get_current_business_id()
     if business_id is None:
         abort(404)
@@ -1662,6 +1777,7 @@ def admin_metricas(slug=None):
 
 
 def admin_inteligencia(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied
@@ -1690,6 +1806,7 @@ def admin_inteligencia(slug=None):
 
 
 def admin_inteligencia_oportunidades(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return denied

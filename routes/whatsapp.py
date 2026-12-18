@@ -8,7 +8,7 @@ import json
 from flask import abort, jsonify, request, session
 
 from extensions import valid_csrf_token
-from routes.admin import _require_admin_membership
+from routes.admin import _check_route_slug, _require_admin_membership
 from routes.auth import get_current_business_id
 from services.whatsapp.accounts import get_business_whatsapp_settings, set_business_whatsapp_enabled
 from services.whatsapp.crypto import decrypt_secret
@@ -32,8 +32,12 @@ from services.whatsapp.flows import (
 )
 from services.whatsapp.webhooks import process_whatsapp_webhook, valid_meta_signature
 
+_INVALID_REQUEST = "Solicitud no válida"
+_BAD_REQUEST = "Bad Request"
 
-def _admin_business():
+
+def _admin_business(slug=None):
+    _check_route_slug(slug)
     denied = _require_admin_membership()
     if denied:
         return None, denied
@@ -44,11 +48,11 @@ def _admin_business():
 
 
 def onboarding_start(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     if not is_meta_configured():
         return jsonify(error="La conexión WhatsApp no está configurada en este entorno"), 503
     settings = get_business_whatsapp_settings(business_id)
@@ -68,11 +72,11 @@ def onboarding_start(slug=None):
 
 
 def onboarding_complete(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     if not request.is_json:
         return jsonify(error="Solicitud inválida"), 400
     data = request.get_json(silent=True) or {}
@@ -102,11 +106,11 @@ def onboarding_complete(slug=None):
 
 
 def onboarding_cancel(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     data = request.get_json(silent=True) or {}
     ok = cancel_onboarding(
         data.get("state"), business_id, int(session["user_id"]), str(session.get("csrf_token", ""))
@@ -115,11 +119,11 @@ def onboarding_cancel(slug=None):
 
 
 def onboarding_fail(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     data = request.get_json(silent=True) or {}
     ok = fail_onboarding(
         data.get("state"), business_id, int(session["user_id"]), str(session.get("csrf_token", ""))
@@ -128,11 +132,11 @@ def onboarding_fail(slug=None):
 
 
 def toggle_channel(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     value = request.get_json(silent=True) if request.is_json else request.form
     enabled = value.get("enabled") if value else None
     if enabled not in (True, False, "true", "false", "1", "0"):
@@ -145,11 +149,11 @@ def toggle_channel(slug=None):
 
 
 def disconnect_channel(slug=None):
-    business_id, denied = _admin_business()
+    business_id, denied = _admin_business(slug)
     if denied:
         return denied
     if not valid_csrf_token(request.headers.get("X-CSRF-Token") or request.form.get("csrf_token")):
-        return jsonify(error="Solicitud no válida"), 400
+        return jsonify(error=_INVALID_REQUEST), 400
     unsubscribed = disconnect_meta_account(business_id)
     return jsonify(status="disconnected", remote_unsubscribed=unsubscribed)
 
@@ -173,10 +177,10 @@ def webhook():
     try:
         payload = json.loads(raw_body)
         if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
-            return "Bad Request", 400, {}
+            return _BAD_REQUEST, 400, {}
         process_whatsapp_webhook(payload, raw_body)
-    except (ValueError, UnicodeDecodeError):
-        return "Bad Request", 400, {}
+    except ValueError:
+        return _BAD_REQUEST, 400, {}
     return "", 200, {}
 
 
@@ -190,9 +194,9 @@ def flow_endpoint(endpoint_token: str):
     try:
         body = json.loads(raw_body)
         if not isinstance(body, dict):
-            return "Bad Request", 400, {}
-    except (ValueError, UnicodeDecodeError):
-        return "Bad Request", 400, {}
+            return _BAD_REQUEST, 400, {}
+    except ValueError:
+        return _BAD_REQUEST, 400, {}
     try:
         private_pem = decrypt_secret(key_record["private_key_encrypted"])
         aes_key, iv, decrypted = decrypt_flow_request(private_pem, body)

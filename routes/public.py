@@ -24,6 +24,8 @@ from flask import abort, g, jsonify, render_template, request, session
 from application.requests import contact_limit_response, register_form_render
 from routes.booking_abuse import enforce_public_booking_abuse_checks
 
+_RESERVAR_WIZARD_TEMPLATE = "reservar_wizard.html"
+
 
 def _public_frontend_config_for(business_id):
     """Config pǧblica del negocio combinando settings legacy + identidad visual."""
@@ -123,7 +125,7 @@ def business_reservar_wizard(slug):
     services = application.get_active_services_scoped(business_id) if business_id else []
 
     return render_template(
-        "reservar_wizard.html",
+        _RESERVAR_WIZARD_TEMPLATE,
         business=business,
         services=services,
         step=1,
@@ -156,7 +158,7 @@ def business_reservar_wizard_fecha(slug):
     if not selected_service:
         # Redirigir al paso 1 si no hay servicio válido
         return render_template(
-            "reservar_wizard.html",
+            _RESERVAR_WIZARD_TEMPLATE,
             business=business,
             services=services,
             step=1,
@@ -166,7 +168,7 @@ def business_reservar_wizard_fecha(slug):
         )
 
     return render_template(
-        "reservar_wizard.html",
+        _RESERVAR_WIZARD_TEMPLATE,
         business=business,
         services=services,
         selected_service=selected_service,
@@ -204,7 +206,7 @@ def business_reservar_wizard_datos(slug):
     if not selected_service or not fecha or not hora:
         # Redirigir al paso anterior si faltan datos
         return render_template(
-            "reservar_wizard.html",
+            _RESERVAR_WIZARD_TEMPLATE,
             business=business,
             services=services,
             step=2,
@@ -222,7 +224,7 @@ def business_reservar_wizard_datos(slug):
     form_rendered_at = register_form_render()
 
     return render_template(
-        "reservar_wizard.html",
+        _RESERVAR_WIZARD_TEMPLATE,
         business=business,
         services=services,
         selected_service=selected_service,
@@ -268,243 +270,249 @@ def business_reservar_wizard_confirmar(slug):
         data = json_object()
         if data is None:
             return jsonify({"success": False, "error": "El cuerpo JSON no es válido."}), 400
+        return _handle_wizard_booking_post(data, business_id, application)
 
-        from app import get_client_ip, is_api_request_allowed
-        from extensions import RATE_LIMIT_WINDOW_SECONDS
+    return _render_wizard_summary(business, business_id, application)
 
-        if not is_api_request_allowed(get_client_ip(), "api:reservar", business_id):
-            response = jsonify(
-                {
-                    "success": False,
-                    "code": "RATE_LIMITED",
-                    "error": "rate_limit_exceeded",
-                    "message": "Demasiadas solicitudes. Esperá un momento.",
-                }
-            )
-            response.status_code = 429
-            response.headers["Retry-After"] = str(RATE_LIMIT_WINDOW_SECONDS)
-            return response
 
-        from extensions import valid_csrf_token
+_WIZARD_REASON_ERRORS = {
+    "past_date": ("past_date", "No podés reservar una fecha que ya pasó."),
+    "closed_day": ("closed_day", "Ese día estamos cerrados."),
+    "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
+    "invalid_time": ("invalid_time", "El horario seleccionado no es válido."),
+    "occupied": ("occupied", "Ese horario ya está ocupado."),
+    "past_time": ("past_time", "Ese horario ya pasó."),
+    "invalid_service": ("invalid_service", "El servicio seleccionado no está disponible."),
+    "invalid_resource": (
+        "invalid_resource",
+        "El recurso seleccionado no es válido o no está disponible.",
+    ),
+    "invalid_name": ("invalid_name", "El nombre y apellido deben tener al menos 2 caracteres."),
+    "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
+    "invalid_verification": (
+        "invalid_verification",
+        "La verificación del contacto no es válida o ya fue utilizada.",
+    ),
+}
 
-        if not valid_csrf_token(data.get("csrf_token")):
-            return jsonify({"success": False, "error": "Solicitud no válida"}), 400
 
-        # Reutilizar la lógica de reserva existente
-        from database.database import get_active_services_scoped
-        from services.appointments import create_appointment, validate_email
-        from services.notifications import (
-            notifications_enabled,
-            send_business_confirmation_email,
-            send_confirmation_email,
-        )
+def _validate_wizard_booking_payload(data, business_id):
+    from database.database import get_active_services_scoped
+    from services.appointments import validate_email
+    from services.notifications import notifications_enabled
 
-        nombre = (data.get("nombre") or "").strip()
-        telefono = (data.get("telefono") or "").strip()
-        email = (data.get("email") or "").strip()
-        servicio = (data.get("servicio") or "").strip()
-        fecha = (data.get("fecha") or "").strip()
-        hora = (data.get("hora") or "").strip()
-        resource_id_raw = data.get("resource_id")
+    nombre = (data.get("nombre") or "").strip()
+    telefono = (data.get("telefono") or "").strip()
+    email = (data.get("email") or "").strip()
+    servicio = (data.get("servicio") or "").strip()
+    fecha = (data.get("fecha") or "").strip()
+    hora = (data.get("hora") or "").strip()
+    resource_id_raw = data.get("resource_id")
 
-        # Validaciones básicas
-        if not nombre or len(nombre) < 2:
-            return jsonify(
+    if not nombre or len(nombre) < 2:
+        return None, (
+            jsonify(
                 {
                     "success": False,
                     "error": "El nombre y apellido son obligatorios (mínimo 2 caracteres).",
                 }
-            ), 400
-        if not telefono:
-            return jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400
-        if not telefono.isdigit() or len(telefono) < 7:
-            return jsonify(
-                {"success": False, "error": "El teléfono debe tener al menos 7 dígitos."}
-            ), 400
-        if email and not validate_email(email):
-            return jsonify({"success": False, "error": "El email no es válido."}), 400
-
-        if not servicio:
-            return jsonify({"success": False, "error": "El servicio es obligatorio."}), 400
-        if not fecha:
-            return jsonify({"success": False, "error": "La fecha es obligatoria."}), 400
-        if not hora:
-            return jsonify({"success": False, "error": "La hora es obligatoria."}), 400
-
-        # ----------------------------------------------------
-        # PROTECCIÓN ANTI-ABUSO (Fase 1)
-        #
-        # Se evalúa ANTES de tocar la base y de crear la reserva: una solicitud
-        # bloqueada nunca llega a insertar un turno.
-        # ----------------------------------------------------
-        abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
-        if abuse_check is not None:
-            return abuse_check
-
-        # Validar servicio
-        allowed_services = (
-            {row["name"] for row in get_active_services_scoped(business_id)}
-            if business_id
-            else set()
+            ),
+            400,
         )
-        if servicio not in allowed_services:
-            return jsonify(
-                {"success": False, "error": "El servicio seleccionado no es válido."}
-            ), 400
+    if not telefono:
+        return None, (jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400)
+    if not telefono.isdigit() or len(telefono) < 7:
+        return None, (
+            jsonify({"success": False, "error": "El teléfono debe tener al menos 7 dígitos."}),
+            400,
+        )
+    if email and not validate_email(email):
+        return None, (jsonify({"success": False, "error": "El email no es válido."}), 400)
+    if not servicio:
+        return None, (jsonify({"success": False, "error": "El servicio es obligatorio."}), 400)
+    if not fecha:
+        return None, (jsonify({"success": False, "error": "La fecha es obligatoria."}), 400)
+    if not hora:
+        return None, (jsonify({"success": False, "error": "La hora es obligatoria."}), 400)
 
-        # Validar email obligatorio si notificaciones activas
-        if not email and notifications_enabled(business_id):
-            return jsonify(
+    abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
+    if abuse_check is not None:
+        return None, abuse_check
+
+    allowed_services = (
+        {row["name"] for row in get_active_services_scoped(business_id)} if business_id else set()
+    )
+    if servicio not in allowed_services:
+        return None, (
+            jsonify({"success": False, "error": "El servicio seleccionado no es válido."}),
+            400,
+        )
+
+    if not email and notifications_enabled(business_id):
+        return None, (
+            jsonify(
                 {
                     "success": False,
                     "code": "email_required",
                     "reason": "email_required",
                     "error": "El email es obligatorio para poder enviarte la confirmación del turno.",
                 }
-            ), 400
-
-        # Resource ID opcional
-        resource_id = None
-        if resource_id_raw is not None:
-            try:
-                resource_id = int(resource_id_raw)
-                if resource_id <= 0:
-                    resource_id = None
-            except (ValueError, TypeError):
-                return jsonify({"success": False, "error": "resource_id inválido."}), 400
-
-        # Clave de idempotencia del render del formulario (campo hidden). Vacia
-        # o ausente = flujo historico sin idempotencia.
-        idempotency_key = (data.get("idempotency_key") or "").strip() or None
-
-        # ---------- Recuperar identificación de verificación desde sesión ----------
-        # La sesión session["verified_identity"] se estableció tras un OTP exitoso
-        # por public_verify_confirm(). Sólo extraemos el verification_id como
-        # contexto opaco para pasar al servicio de reservas. La ruta no debe
-        # interpretar ni confiar en customer_id como prueba de identidad.
-        verified_ctx = session.get("verified_identity")
-        verification_id = None
-        if (
-            isinstance(verified_ctx, dict)
-            and verified_ctx.get("verification_id") is not None
-            and verified_ctx.get("business_id") == business_id
-        ):
-            verification_id = verified_ctx["verification_id"]
-        # ---------- fin de recuperación de identificación ----------
-
-        # Crear la reserva
-        resultado = create_appointment(
-            customer_name=nombre,
-            phone=telefono,
-            service=servicio,
-            appointment_date=fecha,
-            appointment_time=hora,
-            business_id=business_id,
-            email=email or None,
-            resource_id=resource_id,
-            idempotency_key=idempotency_key,
-            verification_id=verification_id,
+            ),
+            400,
         )
 
-        if not resultado.get("success"):
-            reason = resultado.get("reason")
-
-            # El enforcement dentro de create_appointment es la garantía real:
-            # responde 429 con el mismo cuerpo que el chequeo anticipado.
-            if reason == "contact_limit":
-                return contact_limit_response(resultado.get("contact_limit_kind"))
-
-            code_map = {
-                "past_date": ("past_date", "No podés reservar una fecha que ya pasó."),
-                "closed_day": ("closed_day", "Ese día estamos cerrados."),
-                "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
-                "invalid_time": ("invalid_time", "El horario seleccionado no es válido."),
-                "occupied": ("occupied", "Ese horario ya está ocupado."),
-                "past_time": ("past_time", "Ese horario ya pasó."),
-                "invalid_service": (
-                    "invalid_service",
-                    "El servicio seleccionado no está disponible.",
-                ),
-                "invalid_resource": (
-                    "invalid_resource",
-                    "El recurso seleccionado no es válido o no está disponible.",
-                ),
-                "invalid_name": (
-                    "invalid_name",
-                    "El nombre y apellido deben tener al menos 2 caracteres.",
-                ),
-                "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
-                "invalid_verification": (
-                    "invalid_verification",
-                    "La verificación del contacto no es válida o ya fue utilizada.",
-                ),
-            }
-            code, msg = code_map.get(reason, ("INTERNAL_ERROR", "No se pudo realizar la reserva."))
-            return jsonify({"success": False, "code": code, "reason": reason, "error": msg}), 400
-
-        # La evidencia OTP se consumió dentro de la transacción de la reserva.
-        # Se retira de la sesión para que no pueda reutilizarse en otro turno.
-        session.pop("verified_identity", None)
-
-        # Replay idempotente: el turno ya existe (misma clave). No se reenvian
-        # los emails de confirmacion, que el cliente ya recibio.
-        if resultado.get("idempotent_replay"):
-            return (
-                jsonify(
-                    {
-                        "success": True,
-                        "appointment_id": resultado.get("appointment_id"),
-                        "idempotent_replay": True,
-                        "message": "Este turno ya estaba reservado.",
-                    }
-                ),
-                200,
-            )
-
-        # Enviar confirmaciones (no bloqueante)
+    resource_id = None
+    if resource_id_raw is not None:
         try:
-            current = getattr(g, "current_business", None) or {}
-            slug_val = current.get("slug")
-            from application.public_urls import public_url
+            resource_id = int(resource_id_raw)
+            if resource_id <= 0:
+                resource_id = None
+        except (ValueError, TypeError):
+            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
 
-            base_url = public_url("").rstrip("/")
-            appointment_data = {
-                "id": resultado.get("appointment_id"),
-                "customer_name": resultado.get("customer_name"),
-                "customer_email": resultado.get("customer_email"),
-                "service": resultado.get("service"),
-                "appointment_date": resultado.get("appointment_date"),
-                "appointment_time": resultado.get("appointment_time"),
-                "appointment_end": resultado.get("appointment_end"),
-            }
-            send_confirmation_email(
-                business_id,
-                appointment_data,
-                management_token=resultado.get("management_token"),
-                slug=slug_val,
-                public_base_url=base_url,
-            )
-            send_business_confirmation_email(business_id, appointment_data)
-        except Exception:
-            application.logger.exception("Error enviando confirmación de turno")
+    idempotency_key = (data.get("idempotency_key") or "").strip() or None
 
-        response_data = {
-            "success": True,
-            "appointment_id": resultado.get("appointment_id"),
-            "management_token": resultado.get("management_token"),
-            "message": "El turno fue reservado correctamente.",
+    return (
+        {
+            "nombre": nombre,
+            "telefono": telefono,
+            "email": email,
+            "servicio": servicio,
+            "fecha": fecha,
+            "hora": hora,
+            "resource_id": resource_id,
+            "idempotency_key": idempotency_key,
+        },
+        None,
+    )
+
+
+def _current_verification_id(business_id):
+    verified_ctx = session.get("verified_identity")
+    if (
+        isinstance(verified_ctx, dict)
+        and verified_ctx.get("verification_id") is not None
+        and verified_ctx.get("business_id") == business_id
+    ):
+        return verified_ctx["verification_id"]
+    return None
+
+
+def _send_wizard_confirmation_emails(resultado, business_id, application):
+    try:
+        current = getattr(g, "current_business", None) or {}
+        slug_val = current.get("slug")
+        from application.public_urls import public_url
+        from services.notifications import send_business_confirmation_email, send_confirmation_email
+
+        base_url = public_url("").rstrip("/")
+        appointment_data = {
+            "id": resultado.get("appointment_id"),
+            "customer_name": resultado.get("customer_name"),
+            "customer_email": resultado.get("customer_email"),
+            "service": resultado.get("service"),
+            "appointment_date": resultado.get("appointment_date"),
+            "appointment_time": resultado.get("appointment_time"),
+            "appointment_end": resultado.get("appointment_end"),
         }
-        if resultado.get("resource_id"):
-            response_data["resource_id"] = resultado["resource_id"]
-            from database.database import get_resource_scoped
+        send_confirmation_email(
+            business_id,
+            appointment_data,
+            management_token=resultado.get("management_token"),
+            slug=slug_val,
+            public_base_url=base_url,
+        )
+        send_business_confirmation_email(business_id, appointment_data)
+    except Exception:
+        application.logger.exception("Error enviando confirmación de turno")
 
-            resource = get_resource_scoped(resultado["resource_id"], business_id)
-            if resource:
-                response_data["resource_nombre"] = resource["name"]
 
-        return jsonify(response_data), 201
+def _wizard_booking_response(resultado, business_id, application):
+    if resultado.get("idempotent_replay"):
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "appointment_id": resultado.get("appointment_id"),
+                    "idempotent_replay": True,
+                    "message": "Este turno ya estaba reservado.",
+                }
+            ),
+            200,
+        )
 
-    # GET: Mostrar resumen final
+    _send_wizard_confirmation_emails(resultado, business_id, application)
+
+    response_data = {
+        "success": True,
+        "appointment_id": resultado.get("appointment_id"),
+        "management_token": resultado.get("management_token"),
+        "message": "El turno fue reservado correctamente.",
+    }
+    if resultado.get("resource_id"):
+        from database.database import get_resource_scoped
+
+        response_data["resource_id"] = resultado["resource_id"]
+        resource = get_resource_scoped(resultado["resource_id"], business_id)
+        if resource:
+            response_data["resource_nombre"] = resource["name"]
+
+    return jsonify(response_data), 201
+
+
+def _handle_wizard_booking_post(data, business_id, application):
+    from app import get_client_ip, is_api_request_allowed
+    from extensions import RATE_LIMIT_WINDOW_SECONDS, valid_csrf_token
+    from services.appointments import create_appointment
+
+    if not is_api_request_allowed(get_client_ip(), "api:reservar", business_id):
+        response = jsonify(
+            {
+                "success": False,
+                "code": "RATE_LIMITED",
+                "error": "rate_limit_exceeded",
+                "message": "Demasiadas solicitudes. Esperá un momento.",
+            }
+        )
+        response.status_code = 429
+        response.headers["Retry-After"] = str(RATE_LIMIT_WINDOW_SECONDS)
+        return response
+
+    if not valid_csrf_token(data.get("csrf_token")):
+        return jsonify({"success": False, "error": "Solicitud no válida"}), 400
+
+    values, error = _validate_wizard_booking_payload(data, business_id)
+    if error:
+        return error
+
+    resultado = create_appointment(
+        customer_name=values["nombre"],
+        phone=values["telefono"],
+        service=values["servicio"],
+        appointment_date=values["fecha"],
+        appointment_time=values["hora"],
+        business_id=business_id,
+        email=values["email"] or None,
+        resource_id=values["resource_id"],
+        idempotency_key=values["idempotency_key"],
+        verification_id=_current_verification_id(business_id),
+    )
+
+    if not resultado.get("success"):
+        if resultado.get("reason") == "contact_limit":
+            return contact_limit_response(resultado.get("contact_limit_kind"))
+        code, msg = _WIZARD_REASON_ERRORS.get(
+            resultado.get("reason"), ("INTERNAL_ERROR", "No se pudo realizar la reserva.")
+        )
+        return jsonify(
+            {"success": False, "code": code, "reason": resultado.get("reason"), "error": msg}
+        ), 400
+
+    session.pop("verified_identity", None)
+    return _wizard_booking_response(resultado, business_id, application)
+
+
+def _render_wizard_summary(business, business_id, application):
     servicio = request.args.get("servicio", "").strip()
     fecha = request.args.get("fecha", "").strip()
     hora = request.args.get("hora", "").strip()
@@ -513,11 +521,8 @@ def business_reservar_wizard_confirmar(slug):
     services = application.get_active_services_scoped(business_id) if business_id else []
     selected_service = next((s for s in services if s["name"] == servicio), None)
 
-    # El paso 4 también contiene el formulario (queda oculto en el DOM), así que
-    # se emiten honeypot + timestamp nuevos: una carga directa o un refresh de
-    # esta pantalla no deja al usuario con un formulario incompleto.
     return render_template(
-        "reservar_wizard.html",
+        _RESERVAR_WIZARD_TEMPLATE,
         business=business,
         services=services,
         selected_service=selected_service,
