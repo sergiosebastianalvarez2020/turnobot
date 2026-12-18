@@ -85,14 +85,15 @@ def test_pg_account_and_message_constraints_enforce_tenant_boundary(
             message_type="text",
             status="received",
         )
-    with pytest.raises(psycopg.errors.ForeignKeyViolation):
-        with psycopg.connect(pg_seed["url"]) as connection:
+    with psycopg.connect(pg_seed["url"]) as connection:
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
             connection.execute(
                 """INSERT INTO whatsapp_messages
                    (business_id, account_id, direction, message_type, status)
                    VALUES (%s, %s, 'inbound', 'text', 'received')""",
                 (business_b, account_a["id"]),
             )
+        connection.rollback()
 
 
 def test_pg_event_and_message_records_are_idempotent_and_payload_scoped(whatsapp_storage, pg_seed):

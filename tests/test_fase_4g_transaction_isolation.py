@@ -231,7 +231,7 @@ class TestLoyaltyRaceGuards(unittest.TestCase):
         self._original_database_path = database.DATABASE_PATH
         database.DATABASE_PATH = Path(self._tmp.name) / "appointments.db"
         database.init_database()
-        self.assertEqual(database.update_loyalty_settings_scoped(1, True, 10), True)
+        self.assertTrue(database.update_loyalty_settings_scoped(1, True, 10))
 
     def tearDown(self):
         database.DATABASE_PATH = self._original_database_path
@@ -254,7 +254,7 @@ class TestLoyaltyRaceGuards(unittest.TestCase):
 
     def _create_reward(self, points_cost=60):
         result = loyalty.save_reward(1, None, "Premio", "descripción", points_cost, True)
-        self.assertEqual(result["success"], True)
+        self.assertTrue(result["success"])
         return self._query("SELECT id FROM rewards WHERE name = 'Premio' AND business_id = 1")[0][
             "id"
         ]
@@ -319,8 +319,8 @@ class TestLoyaltyRaceGuards(unittest.TestCase):
         first = loyalty.redeem(1, account_id, reward_id, "key-dup")
         second = loyalty.redeem(1, account_id, reward_id, "key-dup")
 
-        self.assertEqual(first["success"], True)
-        self.assertEqual(second["success"], True)
+        self.assertTrue(first["success"])
+        self.assertTrue(second["success"])
         self.assertEqual(second["reason"], "already_processed")
         redeem_rows = self._query(
             "SELECT id FROM redemptions WHERE business_id = 1 AND idempotency_key = 'key-dup'"
@@ -335,8 +335,8 @@ class TestLoyaltyRaceGuards(unittest.TestCase):
         r1 = loyalty.award_points_for_completed(1, apt1)
         r2 = loyalty.award_points_for_completed(1, apt2)
 
-        self.assertEqual(r1["success"], True)
-        self.assertEqual(r2["success"], True)
+        self.assertTrue(r1["success"])
+        self.assertTrue(r2["success"])
         accounts = self._query(
             "SELECT id FROM loyalty_accounts "
             "WHERE business_id = 1 AND customer_phone = '3815000001'"

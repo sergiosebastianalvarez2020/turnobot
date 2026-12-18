@@ -417,7 +417,7 @@ class TestAuditoria(PlatformBase):
         self.client.get("/superadmin/login")
         self._login_superadmin()
         actions = {r["action"] for r in self._query("SELECT action FROM audit_log ORDER BY id")}
-        self.assertTrue({"superadmin_created", "superadmin_login"} <= actions)
+        self.assertLessEqual({"superadmin_created", "superadmin_login"}, actions)
 
     def test_audit_log_no_guarda_secretos(self):
         self._create_superadmin()

@@ -27,7 +27,6 @@ def pg_test_env():
     """Tests puros: no se necesita PostgreSQL, por lo que no se aplica el skip
     funcional del conftest (omite la suite cuando TURNOBOT_PG_URL no esta
     definida)."""
-    yield
 
 
 def _fake_result(returncode: int = 0, stdout: str = "", stderr: str = "") -> SimpleNamespace:

@@ -947,9 +947,10 @@ def test_windows_lock_initialization_failure_is_lockbusy(
     monkeypatch.setattr(backup_retention.importlib, "import_module", fake_import)
     monkeypatch.setattr(backup_retention, "Path", FailingLockPath)
 
+    lock_path = str(tmp_path / "retention.lock")
     with pytest.raises(backup_retention.LockBusy, match="inicializar"):
-        with backup_retention.retention_lock(str(tmp_path / "retention.lock")):
-            pytest.fail("no debería adquirir el lock")
+        with backup_retention.retention_lock(lock_path):
+            pass
 
     assert not locking_calls
     assert handle.closed
@@ -1594,13 +1595,14 @@ def test_apply_revalidates_candidate_after_sidecar_check(
     monkeypatch.setattr(backup_retention, "retention_lock", unlocked_lock)
     monkeypatch.setattr(backup_retention, "_validate_sidecar_entry", validate_then_mutate)
 
+    remote_evidence = all_verified_provider()
     with pytest.raises(ValueError, match="contenido|cambió|checksum"):
         backup_retention.apply_manifest(
             manifest,
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=remote_evidence,
             now=NOW,
         )
     assert (backups / candidate).exists()
@@ -2637,13 +2639,14 @@ def test_apply_revalidates_remote_evidence_before_unlink(
 
     monkeypatch.setattr(backup_retention, "plan", plan_with_remote_change)
 
+    remote_evidence = all_verified_provider()
     with pytest.raises(backup_retention.RemoteVerificationError, match="verificación remota"):
         backup_retention.apply_manifest(
             manifest,
             backups_dir=backups,
             state_dir=state,
             pg_restore_runner=ok_runner,
-            remote_evidence=all_verified_provider(),
+            remote_evidence=remote_evidence,
             now=NOW,
         )
 

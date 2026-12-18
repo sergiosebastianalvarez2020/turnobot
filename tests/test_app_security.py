@@ -65,15 +65,21 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
         self.assertIn("/admin", response.location)
 
     def test_login_no_permite_tomar_owner_con_hash_de_bootstrap(self):
-        application.ADMIN_PASSWORD_HASH = generate_password_hash("bootstrap-password")
-        page = self.client.get("/login")
-        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        response = self.client.post(
-            "/login",
-            data={"email": self._owner_email, "password": "bootstrap-password", "csrf_token": csrf},
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("Credenciales inválidas.", response.text)
+        with patch.object(
+            application, "ADMIN_PASSWORD_HASH", generate_password_hash("bootstrap-password")
+        ):
+            page = self.client.get("/login")
+            csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+            response = self.client.post(
+                "/login",
+                data={
+                    "email": self._owner_email,
+                    "password": "bootstrap-password",
+                    "csrf_token": csrf,
+                },
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Credenciales inválidas.", response.text)
 
     def test_login_reemplaza_estado_de_sesion_preexistente(self):
         with self.client.session_transaction() as current_session:

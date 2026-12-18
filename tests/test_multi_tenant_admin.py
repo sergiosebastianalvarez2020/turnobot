@@ -361,19 +361,16 @@ class TestModeloDatos(BaseMultiTenantAdminTest):
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
             )
         }
-        self.assertTrue({"users", "roles", "business_users", "sessions"} <= tablas)
+        self.assertLessEqual({"users", "roles", "business_users", "sessions"}, tablas)
 
     def test_adm_no_se_usaba_como_autenticacion_normal(self):
         # El acceso adm requiere el modelo de membresías: un usuario con
         # ADMIN_PASSWORD_HASH correcto pero SIN membresía del negocio abierto
         # no puede operar el panel del negocio 2.
         self._make_user("b@test.com", "secreta", 2, "owner")
-        application.ADMIN_PASSWORD_HASH = generate_password_hash("secreta")
-        try:
+        with patch.object(application, "ADMIN_PASSWORD_HASH", generate_password_hash("secreta")):
             response, _ = self._login("business-b", "otro@test.com", "secreta")
             self.assertEqual(response.status_code, 200)
-        finally:
-            application.ADMIN_PASSWORD_HASH = None
 
 
 if __name__ == "__main__":

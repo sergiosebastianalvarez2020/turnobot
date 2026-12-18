@@ -248,7 +248,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
         return _MockGenAIClient(errors=errors or [], responses=responses or [])
 
     def test_gemini_timeout_returns_friendly_message(self):
-        ai.client = None
         err = genai_errors.ServerError(500, {"status": "DEADLINE_EXCEEDED", "message": "timeout"})
         mock_client = self._make_mock(errors=[err] * ai.MAX_RETRIES)
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -260,7 +259,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
                 self.assertEqual(category, "timeout")
 
     def test_gemini_quota_error_returns_appropriate_message(self):
-        ai.client = None
         err = genai_errors.ClientError(
             429, {"status": "RESOURCE_EXHAUSTED", "message": "quota exceeded"}
         )
@@ -273,7 +271,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
                 self.assertEqual(category, "quota")
 
     def test_gemini_auth_error_is_not_retried(self):
-        ai.client = None
         err = genai_errors.ClientError(
             401, {"status": "UNAUTHENTICATED", "message": "Invalid API key"}
         )
@@ -286,7 +283,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
             self.assertEqual(category, "auth")
 
     def test_gemini_value_error_handled(self):
-        ai.client = None
         mock_client = self._make_mock(errors=[ValueError("malformed response")])
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
             response, attempt, error_info = ai._call_gemini_with_retry([], None)
@@ -295,7 +291,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
             self.assertEqual(category, "invalid_argument")
 
     def test_gemini_unexpected_error_returns_generic(self):
-        ai.client = None
         mock_client = self._make_mock(errors=[RuntimeError("unexpected")])
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
             response, attempt, error_info = ai._call_gemini_with_retry([], None)
@@ -304,7 +299,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
             self.assertEqual(category, "unknown")
 
     def test_gemini_auth_error_no_api_key_exposed(self):
-        ai.client = None
         err = genai_errors.ClientError(
             401, {"status": "UNAUTHENTICATED", "message": "Invalid API key: abc123secret"}
         )
@@ -323,7 +317,6 @@ class TestGeminiErrorHandling(unittest.TestCase):
 
 class TestGeminiRetryLogic(unittest.TestCase):
     def test_retry_on_transitory_error(self):
-        ai.client = None
         err = genai_errors.ServerError(
             503, {"status": "UNAVAILABLE", "message": "temporarily unavailable"}
         )
@@ -336,7 +329,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 self.assertIsNone(error_info)
 
     def test_no_retry_on_permanent_error(self):
-        ai.client = None
         err = genai_errors.ClientError(
             400, {"status": "INVALID_ARGUMENT", "message": "bad request"}
         )
@@ -349,7 +341,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
             self.assertEqual(category, "invalid_argument")
 
     def test_retry_attempts_capped_at_max(self):
-        ai.client = None
         err = genai_errors.ServerError(500, {"status": "INTERNAL", "message": "internal error"})
         mock_client = _MockGenAIClient(errors=[err] * (ai.MAX_RETRIES + 2))
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -359,7 +350,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 self.assertLessEqual(attempt, ai.MAX_RETRIES)
 
     def test_retry_on_timeout_error(self):
-        ai.client = None
         err = genai_errors.ServerError(500, {"status": "DEADLINE_EXCEEDED", "message": "timeout"})
         mock_client = _MockGenAIClient(errors=[err, None], responses=[_MockResponse(text="ok")])
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -369,7 +359,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 mock_sleep.assert_called()
 
     def test_no_retry_on_auth_error(self):
-        ai.client = None
         err = genai_errors.ClientError(401, {"status": "UNAUTHENTICATED", "message": "bad key"})
         mock_client = _MockGenAIClient(errors=[err] * 5)
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -380,7 +369,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 mock_sleep.assert_not_called()
 
     def test_retry_on_connection_error(self):
-        ai.client = None
         err = ConnectionError("connection reset by peer")
         mock_client = _MockGenAIClient(
             errors=[err, None], responses=[_MockResponse(text="recuperado")]
@@ -393,7 +381,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 self.assertIsNone(error_info)
 
     def test_retry_on_socket_timeout(self):
-        ai.client = None
         err = TimeoutError("timed out")
         mock_client = _MockGenAIClient(
             errors=[err, None], responses=[_MockResponse(text="recuperado")]
@@ -406,7 +393,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
                 self.assertIsNone(error_info)
 
     def test_retry_residual_return_contract(self):
-        ai.client = None
         err = genai_errors.ClientError(
             400, {"status": "INVALID_ARGUMENT", "message": "bad argument"}
         )
@@ -421,7 +407,6 @@ class TestGeminiRetryLogic(unittest.TestCase):
 
 class TestGeminiMetrics(unittest.TestCase):
     def test_latency_tracked_on_success(self):
-        ai.client = None
         mock_client = _MockGenAIClient(responses=[_MockResponse(text="hello")])
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
             with _LogCapture("el_corte") as cap:
@@ -430,7 +415,7 @@ class TestGeminiMetrics(unittest.TestCase):
                 )
                 self.assertIsNotNone(response)
                 latency_records = [r for r in cap.records if "gemini_call" in r.getMessage()]
-                self.assertTrue(len(latency_records) > 0)
+                self.assertGreater(len(latency_records), 0)
                 log_msg = latency_records[0].getMessage()
                 self.assertIn("latency_ms=", log_msg)
                 self.assertIn("request_id=test-rid", log_msg)
@@ -438,7 +423,6 @@ class TestGeminiMetrics(unittest.TestCase):
                 self.assertIn("status=success", log_msg)
 
     def test_latency_tracked_on_error(self):
-        ai.client = None
         err = genai_errors.ServerError(500, {"status": "DEADLINE_EXCEEDED", "message": "timeout"})
         mock_client = _MockGenAIClient(errors=[err] * ai.MAX_RETRIES)
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -446,13 +430,12 @@ class TestGeminiMetrics(unittest.TestCase):
                 with _LogCapture("el_corte") as cap:
                     ai._call_gemini_with_retry([], None, request_id="test-rid-2", business_id=2)
                     latency_records = [r for r in cap.records if "gemini_call" in r.getMessage()]
-                    self.assertTrue(len(latency_records) > 0)
+                    self.assertGreater(len(latency_records), 0)
                     log_msg = latency_records[-1].getMessage()
                     self.assertIn("status=error", log_msg)
                     self.assertIn("error_type=DEADLINE_EXCEEDED", log_msg)
 
     def test_attempts_tracked(self):
-        ai.client = None
         err = genai_errors.ServerError(503, {"status": "UNAVAILABLE", "message": "unavailable"})
         mock_client = _MockGenAIClient(errors=[err, None], responses=[_MockResponse(text="ok")])
         with mock.patch.object(ai, "get_gemini_client", return_value=mock_client):
@@ -467,7 +450,6 @@ class TestGeminiMetrics(unittest.TestCase):
                     self.assertGreaterEqual(len(attempt_records), 1)
 
     def test_tool_iterations_logged(self):
-        ai.client = None
         mock_client = _MockGenAIClient(responses=[_MockResponse(text="respuesta final")])
         with (
             simulated_gemini_provider(),
@@ -499,11 +481,10 @@ class TestGeminiMetrics(unittest.TestCase):
             with _LogCapture("el_corte") as cap:
                 ai.ask_ai("hola", business_id=1)
                 iter_records = [r for r in cap.records if "tool_iterations=" in r.getMessage()]
-                self.assertTrue(len(iter_records) > 0)
+                self.assertGreater(len(iter_records), 0)
                 self.assertIn("tool_iterations=1", iter_records[0].getMessage())
 
     def test_usage_metadata_logged_when_present(self):
-        ai.client = None
         usage = mock.Mock(prompt_token_count=120, candidates_token_count=35, total_token_count=155)
         mock_client = _MockGenAIClient(
             responses=[_MockResponse(text="test tokens", usage_metadata=usage)]
@@ -513,7 +494,7 @@ class TestGeminiMetrics(unittest.TestCase):
                 response, attempt, _ = ai._call_gemini_with_retry([], None)
                 self.assertIsNotNone(response)
                 records = [r for r in cap.records if "prompt_tokens=120" in r.getMessage()]
-                self.assertTrue(len(records) > 0)
+                self.assertGreater(len(records), 0)
                 msg = records[0].getMessage()
                 self.assertIn("candidate_tokens=35", msg)
                 self.assertIn("total_tokens=155", msg)
@@ -628,7 +609,6 @@ class TestToolResultControl(unittest.TestCase):
         return patches
 
     def test_reservar_fallida_no_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -666,7 +646,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_cancelar_fallida_no_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -691,7 +670,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reprogramar_fallida_no_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -724,7 +702,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reservar_exitosa_sí_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -762,7 +739,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reserva_texto_plano_sin_tool_se_neutraliza(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[_MockResponse(text="Tu turno quedó reservado correctamente.")]
         )
@@ -780,7 +756,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_cancelacion_texto_plano_sin_tool_se_neutraliza(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[_MockResponse(text="Listo. Tu turno fue cancelado correctamente.")]
         )
@@ -798,7 +773,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reprogramacion_texto_plano_sin_tool_se_neutraliza(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[_MockResponse(text="Listo. Tu turno fue reprogramado correctamente.")]
         )
@@ -816,7 +790,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_confirmacion_falsa_despues_de_consultar_disponibilidad(self):
-        ai.client = None
         first = _MockResponse(
             function_calls=[_MockFunctionCall("consultar_disponibilidad", {"fecha": "2026-09-20"})]
         )
@@ -837,7 +810,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_texto_normal_sin_confirmacion_permanece_intacto(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[_MockResponse(text="Claro, ¿qué horarios tenés disponibles para mañana?")]
         )
@@ -853,7 +825,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_mutacion_sin_success_no_alimenta_gemini(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -885,7 +856,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_cancelar_exitosa_sí_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -908,7 +878,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reprogramar_exitosa_sí_confirma(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -961,7 +930,6 @@ class TestToolResultControl(unittest.TestCase):
         self.assertEqual(result.get("reason"), "missing_management_token")
 
     def test_cancelar_sin_token_pregunta_token_no_retorna_error(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -994,7 +962,6 @@ class TestToolResultControl(unittest.TestCase):
                 p.stop()
 
     def test_reprogramar_sin_token_pregunta_token_no_retorna_error(self):
-        ai.client = None
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -1126,7 +1093,7 @@ class TestObservabilityBlockEtapa15(unittest.TestCase):
         with _LogCapture("el_corte.web") as cap:
             resp = client.get("/health", headers={"X-Request-ID": "custom-req-id-123"})
             self.assertEqual(resp.status_code, 200)
-            self.assertTrue(len(cap.records) > 0)
+            self.assertGreater(len(cap.records), 0)
             rec = cap.records[-1]
             self.assertEqual(rec.request_id, "custom-req-id-123")
             self.assertEqual(rec.endpoint, "health")
@@ -1212,7 +1179,7 @@ class TestObservabilityBlockEtapa15(unittest.TestCase):
             correlation_records = [
                 r for r in cap.records if "HTTP GET /health -> 200" in r.getMessage()
             ]
-            self.assertTrue(len(correlation_records) >= 1)
+            self.assertGreaterEqual(len(correlation_records), 1)
             record = correlation_records[0]
             self.assertEqual(record.status_code, 200)
             self.assertIsNotNone(record.latency_ms)
@@ -1348,7 +1315,6 @@ class TestGeminiTechnicalRobustness(unittest.TestCase):
     def test_max_output_tokens_configured(self):
         self.assertTrue(hasattr(ai, "MAX_OUTPUT_TOKENS"))
         self.assertGreater(ai.MAX_OUTPUT_TOKENS, 0)
-        ai.client = None
         captured_config = []
 
         def mock_generate(model=None, contents=None, config=None):
@@ -1386,7 +1352,7 @@ class TestGeminiTechnicalRobustness(unittest.TestCase):
             mock.patch.object(ai, "get_or_create_conversation_session_scoped", return_value=None),
         ):
             ai.ask_ai("hola", business_id=1)
-            self.assertTrue(len(captured_config) > 0)
+            self.assertGreater(len(captured_config), 0)
             self.assertEqual(captured_config[0].max_output_tokens, ai.MAX_OUTPUT_TOKENS)
 
     def test_max_tool_iterations_defined_once(self):

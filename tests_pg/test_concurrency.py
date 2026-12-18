@@ -256,7 +256,8 @@ def test_reintento_con_misma_clave_devuelve_el_turno_original(pg_pool, pg_seed, 
 
     primero, segundo = crear(), crear()
 
-    assert primero["success"] and primero["reason"] == "created"
+    assert primero["success"]
+    assert primero["reason"] == "created"
     assert segundo["success"], str(segundo)
     assert segundo["reason"] == "already_created"
     assert segundo["idempotent_replay"] is True

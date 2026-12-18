@@ -14,6 +14,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import database.database as database
 from scripts.backup_database import backup_database
@@ -183,9 +184,9 @@ class TestBackupWalConsistency(unittest.TestCase):
 
     def test_backup_nonexistent_source_raises(self):
         """Si la base no existe, debe lanzar FileNotFoundError."""
-        database.DATABASE_PATH = self.root_dir / "nonexistent.db"
-        with self.assertRaises(FileNotFoundError):
-            backup_database(destination=str(self.root_dir / "backups"))
+        with mock.patch.object(database, "DATABASE_PATH", self.root_dir / "nonexistent.db"):
+            with self.assertRaises(FileNotFoundError):
+                backup_database(destination=str(self.root_dir / "backups"))
 
 
 if __name__ == "__main__":

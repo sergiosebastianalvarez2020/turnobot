@@ -155,9 +155,7 @@ class TestConfirmationEmail(BaseNotificationTest):
 
     def test_semis_sin_smtp_no_falla_ni_registra(self):
         result, apt = self._appointment()
-        with mock.patch.dict(os.environ, {}, clear=False):
-            if "SMTP_HOST" in os.environ:
-                del os.environ["SMTP_HOST"]
+        with mock.patch.dict(os.environ, {"SMTP_HOST": ""}, clear=False):
             sent, reason = send_confirmation_email(
                 1, apt, management_token="token", slug="elcorte", force=True
             )

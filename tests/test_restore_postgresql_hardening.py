@@ -27,7 +27,6 @@ PROD_URL = "postgresql://turnobot:secret@prod.example.com:5432/turnobot"
 @pytest.fixture(autouse=True)
 def pg_test_env():
     """Tests puros: sin PostgreSQL real, sin skip funcional del conftest."""
-    yield
 
 
 def _fake_result(returncode=0, stdout="", stderr=""):
@@ -139,10 +138,13 @@ def test_restore_usa_separador_y_timeout(monkeypatch, tmp_path):
     restore_postgresql.restore_database(backup, target_dbname="turnobot_restore_probe")
     dropdb = [c for c in calls if c[:1] == ["dropdb"]]
     createdb = [c for c in calls if c[:1] == ["createdb"]]
-    assert dropdb and "--" in dropdb[0]
-    assert createdb and "--" in createdb[0]
+    assert dropdb
+    assert "--" in dropdb[0]
+    assert createdb
+    assert "--" in createdb[0]
     for kw in kwargs_seen:
-        assert "timeout" in kw and kw["timeout"] is not None
+        assert "timeout" in kw
+        assert kw["timeout"] is not None
 
 
 # --------------------------------------------------------------------------- #
