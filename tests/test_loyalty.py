@@ -539,7 +539,7 @@ class TestLoyaltyPublicContextRegresion(LoyaltyBase):
         database.update_loyalty_settings_scoped(1, enabled=True, points_per_completed_appointment=3)
         apt = self._create_turno(phone="3815000001")
         context = _loyalty_public_context(1, self._appointment(apt))
-        self.assertEqual(context["enabled"], True)
+        self.assertTrue(context["enabled"])
         self.assertEqual(context["points_per_completed"], 3)
         self.assertIsInstance(context["idempotency_key"], str)
         self.assertGreater(len(context["idempotency_key"]), 0)
@@ -549,7 +549,7 @@ class TestLoyaltyPublicContextRegresion(LoyaltyBase):
 
         apt = self._create_turno(phone="3815000001")
         context = _loyalty_public_context(1, self._appointment(apt))
-        self.assertEqual(context["enabled"], False)
+        self.assertFalse(context["enabled"])
         self.assertEqual(context["balance"], 0)
 
 

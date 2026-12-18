@@ -15,7 +15,7 @@ from services.identity.registry import create_customer
 pytestmark = pytest.mark.no_pg
 
 
-@pytest.fixture()
+@pytest.fixture
 def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     db_path = tmp_path / "a1168_multichannel.db"
     conn = sqlite3.connect(db_path)

@@ -353,10 +353,10 @@ class TestAdminPanelIsolation(unittest.TestCase):
         self.assertFalse(changed)
         self.assertEqual(self._status(apt_b), "confirmed")
 
+    @mock.patch.object(application, "ADMIN_PASSWORD", None)
+    @mock.patch.object(application, "ADMIN_PASSWORD_HASH", generate_password_hash("correcta"))
     def test_admin_de_a_no_toca_turno_de_b_por_http(self):
         apt_b = _insert_confirmed_appointment(2, self.date_, "09:00")
-        application.ADMIN_PASSWORD_HASH = generate_password_hash("correcta")
-        application.ADMIN_PASSWORD = None
         client = application.app.test_client()
         application.rate_limit_state.clear()
         login_page = client.get("/login")

@@ -416,12 +416,11 @@ def test_aggregates_are_correct_and_return_no_personal_data(security_lab):
     ):
         with psycopg.connect(security_lab["probe_url"]) as conn:
             conn.execute("SET ROLE turnobot_metrics_business_ro")
+            query = sql.SQL("SELECT {} FROM public.appointments LIMIT 1").format(
+                sql.Identifier(column)
+            )
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                conn.execute(
-                    sql.SQL("SELECT {} FROM public.appointments LIMIT 1").format(
-                        sql.Identifier(column)
-                    )
-                )
+                conn.execute(query)
 
 
 def test_invalid_inputs_are_rejected(security_lab):

@@ -63,24 +63,30 @@ class TestValidateWeeklyScheduleEntry(unittest.TestCase):
     def test_day_of_week_fuera_de_rango(self):
         for bad in (-1, 7, 99, None, "x"):
             with self.subTest(bad=bad):
+                entry = _entry(bad)
                 with self.assertRaises(ValueError):
-                    database._validate_weekly_schedule_entry(_entry(bad))
+                    database._validate_weekly_schedule_entry(entry)
 
     def test_abierto_sin_ningun_horario(self):
+        entry = _entry(1, ms=None, me=None, as_=None, ae=None)
         with self.assertRaises(ValueError):
-            database._validate_weekly_schedule_entry(_entry(1, ms=None, me=None, as_=None, ae=None))
+            database._validate_weekly_schedule_entry(entry)
 
     def test_rango_incompleto(self):
+        sin_fin = _entry(1, ms="09:00", me=None)
         with self.assertRaises(ValueError):
-            database._validate_weekly_schedule_entry(_entry(1, ms="09:00", me=None))
+            database._validate_weekly_schedule_entry(sin_fin)
+        sin_inicio = _entry(1, ms=None, me="13:00")
         with self.assertRaises(ValueError):
-            database._validate_weekly_schedule_entry(_entry(1, ms=None, me="13:00"))
+            database._validate_weekly_schedule_entry(sin_inicio)
 
     def test_start_mayor_o_igual_que_end(self):
+        invertido = _entry(1, ms="13:00", me="09:00")
         with self.assertRaises(ValueError):
-            database._validate_weekly_schedule_entry(_entry(1, ms="13:00", me="09:00"))
+            database._validate_weekly_schedule_entry(invertido)
+        iguales = _entry(1, ms="09:00", me="09:00")
         with self.assertRaises(ValueError):
-            database._validate_weekly_schedule_entry(_entry(1, ms="09:00", me="09:00"))
+            database._validate_weekly_schedule_entry(iguales)
 
     def test_cerrado_con_horarios_informados(self):
         bad = _closed(6)
@@ -91,8 +97,9 @@ class TestValidateWeeklyScheduleEntry(unittest.TestCase):
     def test_formato_de_hora_invalido(self):
         for bad_time in ("9", "09-00", "25:00", "09:60", "ab:cd", "09:00:00"):
             with self.subTest(bad_time=bad_time):
+                entry = _entry(1, ms=bad_time, me="13:00")
                 with self.assertRaises(ValueError):
-                    database._validate_weekly_schedule_entry(_entry(1, ms=bad_time, me="13:00"))
+                    database._validate_weekly_schedule_entry(entry)
 
 
 class TestSaveWeeklySchedulesScoped(unittest.TestCase, PostgreSQLTestCase):
@@ -176,8 +183,9 @@ class TestSaveWeeklySchedulesScoped(unittest.TestCase, PostgreSQLTestCase):
             mock_conn = mock.MagicMock()
             mock_conn.execute.side_effect = flaky_execute
             mock_connect.return_value = mock_conn
+            week = _week()
             with self.assertRaises(RuntimeError):
-                database.save_weekly_schedules_scoped(1, _week())
+                database.save_weekly_schedules_scoped(1, week)
             mock_conn.execute.assert_any_call("ROLLBACK")
 
         # Nada del lote quedó aplicado a pesar de que el primer UPDATE corrió.

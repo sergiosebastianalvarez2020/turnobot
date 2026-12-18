@@ -713,7 +713,8 @@ def test_visual_identity_image_editor_mobile_desktop():
                     f"{name}: expected {expected_columns} media columns, got {columns}"
                 )
                 box = card.bounding_box()
-                assert box and box["x"] + box["width"] <= width + 1, (
+                assert box is not None
+                assert box["x"] + box["width"] <= width + 1, (
                     f"{name}: image controls exceed viewport width"
                 )
 

@@ -18,7 +18,7 @@ from services.identity.verification import (
 pytestmark = pytest.mark.no_pg
 
 
-@pytest.fixture()
+@pytest.fixture
 def verif_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("TURNOBOT_OTP_SECRET", "test-a1170-otp-secret-key")
     db_path = tmp_path / "a1169_verif.db"
@@ -56,7 +56,8 @@ def test_a_valid_otp_consumed_atomically_and_cannot_reuse(verif_db):
     row = verif_db.execute(
         "SELECT code_hash, status FROM contact_verifications WHERE id=?", (vid,)
     ).fetchone()
-    assert len(row["code_hash"]) == 64 and row["code_hash"] != code
+    assert len(row["code_hash"]) == 64
+    assert row["code_hash"] != code
     assert row["status"] == "pending"
 
     consumed = verify_challenge_code(verif_db, vid, code, business_id=101)

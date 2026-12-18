@@ -489,7 +489,6 @@ class TestIdempotenciaDeReserva(PostgreSQLTestCase):
         assert ganador["success"]
 
         real_get_connection = database.get_connection
-        objetivo = appointments.get_connection
 
         class _ReplayCiego:
             """Omite el primer SELECT de replay; fuerza la violación del índice."""
@@ -518,8 +517,7 @@ class TestIdempotenciaDeReserva(PostgreSQLTestCase):
         def conexion_cegada():
             return _ReplayCiego(real_get_connection())
 
-        appointments.get_connection = conexion_cegada
-        try:
+        with mock.patch.object(appointments, "get_connection", conexion_cegada):
             replay = appointments.create_appointment(
                 "Bruno Gómez",
                 "3838439222",
@@ -529,8 +527,6 @@ class TestIdempotenciaDeReserva(PostgreSQLTestCase):
                 1,
                 idempotency_key="clave-carrera",
             )
-        finally:
-            appointments.get_connection = objetivo
 
         assert replay["success"], "la UniqueViolation de idempotencia no debe ser 'occupied'"
         assert replay["reason"] == "already_created"
@@ -751,16 +747,15 @@ class TestRescheduleLockTimeoutYRowcount(_BaseLockDeReschedule):
         assert resultado["success"]
         antes = self._fila(resultado["appointment_id"])
 
-        appointments.acquire_business_write_lock = self._timeout
-        fallido = appointments.reschedule_appointment(
-            resultado["appointment_id"],
-            self.otro_dia,
-            "11:00",
-            "3838439222",
-            business_id=1,
-            management_token=resultado["management_token"],
-        )
-        appointments.acquire_business_write_lock = self.original_lock
+        with mock.patch.object(appointments, "acquire_business_write_lock", self._timeout):
+            fallido = appointments.reschedule_appointment(
+                resultado["appointment_id"],
+                self.otro_dia,
+                "11:00",
+                "3838439222",
+                business_id=1,
+                management_token=resultado["management_token"],
+            )
 
         assert not fallido["success"]
         assert fallido["reason"] == "busy"
@@ -771,11 +766,10 @@ class TestRescheduleLockTimeoutYRowcount(_BaseLockDeReschedule):
         assert resultado["success"]
         antes = self._fila(resultado["appointment_id"])
 
-        appointments.acquire_business_write_lock = self._timeout
-        fallido = appointments.reschedule_appointment_admin(
-            resultado["appointment_id"], self.otro_dia, "11:00", business_id=1
-        )
-        appointments.acquire_business_write_lock = self.original_lock
+        with mock.patch.object(appointments, "acquire_business_write_lock", self._timeout):
+            fallido = appointments.reschedule_appointment_admin(
+                resultado["appointment_id"], self.otro_dia, "11:00", business_id=1
+            )
 
         assert not fallido["success"]
         assert fallido["reason"] == "busy"
@@ -785,16 +779,18 @@ class TestRescheduleLockTimeoutYRowcount(_BaseLockDeReschedule):
         resultado = self._turno()
         assert resultado["success"]
 
-        appointments.get_connection = lambda: _ConexionRowcountCero(self.original_get_connection())
-        fallido = appointments.reschedule_appointment(
-            resultado["appointment_id"],
-            self.otro_dia,
-            "11:00",
-            "3838439222",
-            business_id=1,
-            management_token=resultado["management_token"],
-        )
-        appointments.get_connection = self.original_get_connection
+        def conexion_rowcount_cero():
+            return _ConexionRowcountCero(self.original_get_connection())
+
+        with mock.patch.object(appointments, "get_connection", conexion_rowcount_cero):
+            fallido = appointments.reschedule_appointment(
+                resultado["appointment_id"],
+                self.otro_dia,
+                "11:00",
+                "3838439222",
+                business_id=1,
+                management_token=resultado["management_token"],
+            )
 
         assert not fallido["success"], (
             "un UPDATE con rowcount 0 no puede reportarse como rescheduled"
@@ -807,11 +803,13 @@ class TestRescheduleLockTimeoutYRowcount(_BaseLockDeReschedule):
         resultado = self._turno()
         assert resultado["success"]
 
-        appointments.get_connection = lambda: _ConexionRowcountCero(self.original_get_connection())
-        fallido = appointments.reschedule_appointment_admin(
-            resultado["appointment_id"], self.otro_dia, "11:00", business_id=1
-        )
-        appointments.get_connection = self.original_get_connection
+        def conexion_rowcount_cero():
+            return _ConexionRowcountCero(self.original_get_connection())
+
+        with mock.patch.object(appointments, "get_connection", conexion_rowcount_cero):
+            fallido = appointments.reschedule_appointment_admin(
+                resultado["appointment_id"], self.otro_dia, "11:00", business_id=1
+            )
 
         assert not fallido["success"]
         assert fallido["reason"] == "not_found"
@@ -908,9 +906,8 @@ class TestEstadoAdminTomaElLockYTienePredicado(PostgreSQLTestCase):
 
             raise db.sqlite3.OperationalError("canceling statement due to lock timeout")
 
-        database.acquire_business_write_lock = _timeout
-        fallido = database.update_appointment_status_scoped(appointment_id, "cancelled", 1)
-        database.acquire_business_write_lock = self.original_lock
+        with mock.patch.object(database, "acquire_business_write_lock", _timeout):
+            fallido = database.update_appointment_status_scoped(appointment_id, "cancelled", 1)
 
         assert not fallido if not isinstance(fallido, dict) else not fallido["success"]
         assert self._estado(appointment_id) == "confirmed"

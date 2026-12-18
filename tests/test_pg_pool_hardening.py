@@ -185,7 +185,8 @@ def test_init_pg_pool_reinicializa_despues_del_teardown(pg_app, monkeypatch):
     close_pg_pool(app=pg_app)
     segundo = init_pg_pool(pg_app, open=False)
 
-    assert primero is not None and segundo is not None
+    assert primero is not None
+    assert segundo is not None
     assert primero is not segundo
     assert len(pools) == 2
     assert pg_app.extensions["pg_pool"] is segundo
@@ -233,7 +234,8 @@ def test_init_pg_pool_sin_app_cierra_el_pool_global_previo_si_cambia_el_conninfo
     primero = init_pg_pool(None, conninfo=_PG_URL, open=False)
     segundo = init_pg_pool(None, conninfo=otro_url, open=False)
 
-    assert primero is not None and segundo is not None
+    assert primero is not None
+    assert segundo is not None
     assert primero is not segundo
     assert len(creados) == 2
     assert primero.closed is True, "el pool reemplazado quedó abierto (huérfano)"
@@ -254,7 +256,8 @@ def test_init_pg_pool_sin_app_no_cierra_el_pool_de_una_app(pg_app, monkeypatch):
     pool_de_app = init_pg_pool(pg_app, open=False)
     reemplazo = init_pg_pool(None, conninfo=otro_url, open=False)
 
-    assert pool_de_app is not None and reemplazo is not None
+    assert pool_de_app is not None
+    assert reemplazo is not None
     assert pool_de_app is not reemplazo
     assert pool_de_app.closed is False, "se cerró un pool que sigue en uso por la app"
     assert pg_app.extensions["pg_pool"] is pool_de_app
@@ -275,7 +278,8 @@ def test_init_pg_pool_sin_app_no_cede_el_pool_de_una_app(pg_app, monkeypatch):
     pool_de_app = init_pg_pool(pg_app, open=False)
     entregado = init_pg_pool(None, conninfo=_PG_URL, open=False)
 
-    assert pool_de_app is not None and entregado is not None
+    assert pool_de_app is not None
+    assert entregado is not None
     assert entregado is not pool_de_app, "un caller sin app recibió el pool de la app"
     assert pool_de_app.closed is False
     assert pg_app.extensions["pg_pool"] is pool_de_app
@@ -603,7 +607,7 @@ def test_scripts_cli_conservan_el_acceso_al_pool_global(monkeypatch):
     assert pool.closed is True
 
 
-def test_dos_aplicaciones_postgresql_conservan_pools_independientes():
+def test_dos_aplicaciones_postgresql_conservan_pools_independientes(monkeypatch):
     """Cada app PostgreSQL usa SU pool; una app sin pool nunca cae a otro residual."""
     app_a = Flask("pg_app_a")
     app_a.config["DATABASE_URL"] = _PG_URL
@@ -625,7 +629,7 @@ def test_dos_aplicaciones_postgresql_conservan_pools_independientes():
     assert get_pg_pool(app_b) is pool_b
 
     residual = _FakePool(_PG_URL)
-    pg_pool_mod._global_pool = residual
+    monkeypatch.setattr(pg_pool_mod, "_global_pool", residual)
     app_sin_pool = Flask("pg_app_sin_pool")
     app_sin_pool.config["DATABASE_URL"] = _PG_URL
     app_sin_pool.config["DB_BACKEND"] = "postgresql"

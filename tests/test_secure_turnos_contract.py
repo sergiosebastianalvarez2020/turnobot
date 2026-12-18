@@ -63,7 +63,6 @@ def pg_test_env():
     real lo aplica `turnos_env` (DATABASE_PATH -> tmp_path por test); aquí no se
     requiere PostgreSQL.
     """
-    yield
 
 
 @pytest.fixture(autouse=True)
@@ -74,10 +73,9 @@ def pg_isolate_module_app():
     para el app de módulo. `turnos_env` construye una app SQLite propia con
     DATABASE_PATH ya redirigido al archivo temporal del test.
     """
-    yield
 
 
-@pytest.fixture()
+@pytest.fixture
 def turnos_env(tmp_path, monkeypatch):
     """App Flask + base SQLite aislada y sembrada para P2-01.
 
@@ -132,7 +130,7 @@ def turnos_env(tmp_path, monkeypatch):
                 candidate.unlink()
 
 
-@pytest.fixture()
+@pytest.fixture
 def turnos_client(turnos_env):
     """Cliente HTTP sobre la app SQLite aislada de `turnos_env`."""
     return turnos_env.test_client()

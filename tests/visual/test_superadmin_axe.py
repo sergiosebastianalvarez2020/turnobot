@@ -39,7 +39,8 @@ def test_superadmin_identity_axe_scan(
         assert "/superadmin/login" not in page.url, "No se alcanzó el panel Super Admin"
 
         response = page.goto(f"{base_url}{ROUTE}")
-        assert response is not None and response.status == 200, f"HTTP inesperado en {ROUTE}"
+        assert response is not None
+        assert response.status == 200, f"HTTP inesperado en {ROUTE}"
         page.wait_for_load_state("networkidle", timeout=15000)
 
         report = axe_scan(page, route=ROUTE, viewport=VIEWPORT_NAME)

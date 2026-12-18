@@ -25,7 +25,6 @@ pytestmark = pytest.mark.no_pg
 @pytest.fixture(autouse=True)
 def pg_test_env():
     """Tests puros con mocks: sin PostgreSQL real, sin skip funcional del conftest."""
-    yield
 
 
 class TestPostgresConfig(unittest.TestCase):
@@ -74,27 +73,24 @@ class TestPostgresConfig(unittest.TestCase):
         self.assertEqual(get_database_backend("postgres://user:pass@localhost/db"), "postgresql")
 
     def test_build_config_requires_explicit_sqlite_opt_in(self):
-        os.environ.pop("DATABASE_URL", None)
-        os.environ["DB_BACKEND"] = "sqlite"
-        app = Flask(__name__)
-        config = build_config(app)
+        with mock.patch.dict(os.environ, {"DB_BACKEND": "sqlite"}):
+            app = Flask(__name__)
+            config = build_config(app)
 
-        self.assertEqual(config["DB_BACKEND"], "sqlite")
-        self.assertIsNone(config["DATABASE_URL_SANITIZED"])
-        self.assertEqual(app.config["DB_BACKEND"], "sqlite")
+            self.assertEqual(config["DB_BACKEND"], "sqlite")
+            self.assertIsNone(config["DATABASE_URL_SANITIZED"])
+            self.assertEqual(app.config["DB_BACKEND"], "sqlite")
 
     def test_build_config_production_rejects_missing_empty_sqlite_and_unknown_scheme(self):
         cases = (None, "", "sqlite:///database.db", "mysql://user:pass@host/db")
         for url in cases:
             with self.subTest(url=url):
-                os.environ["FLASK_ENV"] = "production"
-                os.environ.pop("DB_BACKEND", None)
-                if url is None:
-                    os.environ.pop("DATABASE_URL", None)
-                else:
-                    os.environ["DATABASE_URL"] = url
-                with self.assertRaises(RuntimeError):
-                    build_config(Flask(__name__))
+                env = {"FLASK_ENV": "production"}
+                if url is not None:
+                    env["DATABASE_URL"] = url
+                with mock.patch.dict(os.environ, env):
+                    with self.assertRaises(RuntimeError):
+                        build_config(Flask(__name__))
 
     def test_resolver_rejects_malformed_postgresql(self):
         for url in (
@@ -119,33 +115,37 @@ class TestPostgresConfig(unittest.TestCase):
             )
 
     def test_build_config_and_database_backend_share_resolved_choice(self):
-        os.environ["DATABASE_URL"] = "postgres://user:pass@localhost/db"
-        app = Flask(__name__)
-        config = build_config(app)
-        from database.database import get_backend
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgres://user:pass@localhost/db"}):
+            app = Flask(__name__)
+            config = build_config(app)
+            from database.database import get_backend
 
-        with app.app_context():
-            os.environ["DATABASE_URL"] = "sqlite:///different.db"
-            self.assertEqual(config["DB_BACKEND"], "postgresql")
-            self.assertEqual(get_backend(), app.config["DB_BACKEND"])
-            self.assertEqual(app.config["DATABASE_URL"], "postgresql://user:pass@localhost/db")
+            with app.app_context():
+                with mock.patch.dict(os.environ, {"DATABASE_URL": "sqlite:///different.db"}):
+                    self.assertEqual(config["DB_BACKEND"], "postgresql")
+                    self.assertEqual(get_backend(), app.config["DB_BACKEND"])
+                    self.assertEqual(
+                        app.config["DATABASE_URL"], "postgresql://user:pass@localhost/db"
+                    )
 
     def test_build_config_postgresql_sanitized(self):
         """Verifica que build_config cargue DATABASE_URL y oculte credenciales."""
-        os.environ["DATABASE_URL"] = "postgres://admin:pass123@dbhost:5432/turnodb"
-        app = Flask(__name__)
-        config = build_config(app)
+        with mock.patch.dict(
+            os.environ, {"DATABASE_URL": "postgres://admin:pass123@dbhost:5432/turnodb"}
+        ):
+            app = Flask(__name__)
+            config = build_config(app)
 
-        self.assertEqual(config["DB_BACKEND"], "postgresql")
-        self.assertEqual(
-            config["DATABASE_URL_SANITIZED"], "postgresql://admin:***@dbhost:5432/turnodb"
-        )
-        self.assertEqual(
-            app.config["DATABASE_URL"], "postgresql://admin:pass123@dbhost:5432/turnodb"
-        )
-        self.assertEqual(
-            app.config["DATABASE_URL_SANITIZED"], "postgresql://admin:***@dbhost:5432/turnodb"
-        )
+            self.assertEqual(config["DB_BACKEND"], "postgresql")
+            self.assertEqual(
+                config["DATABASE_URL_SANITIZED"], "postgresql://admin:***@dbhost:5432/turnodb"
+            )
+            self.assertEqual(
+                app.config["DATABASE_URL"], "postgresql://admin:pass123@dbhost:5432/turnodb"
+            )
+            self.assertEqual(
+                app.config["DATABASE_URL_SANITIZED"], "postgresql://admin:***@dbhost:5432/turnodb"
+            )
 
     def test_create_pg_pool_parameters(self):
         """Verifica la creación del pool con los parámetros de diseño aprobados."""
