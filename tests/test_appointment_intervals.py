@@ -108,13 +108,23 @@ class TestDurationAndEnd(BaseIntervalTest):
         ):
             with self.subTest(service=service):
                 result = self._book(service, "09:00")
-                assert result["success"] is True
-                row = self._query(
-                    "SELECT duration, appointment_end FROM appointments WHERE id = %s",
-                    (result["appointment_id"],),
-                )[0]
-                assert row["duration"] == duration
-                assert _fmt_time(row["appointment_end"]) == end
+                try:
+                    assert result["success"] is True
+                    row = self._query(
+                        "SELECT duration, appointment_end FROM appointments WHERE id = %s",
+                        (result["appointment_id"],),
+                    )[0]
+                    assert row["duration"] == duration
+                    assert _fmt_time(row["appointment_end"]) == end
+                finally:
+                    if result.get("appointment_id"):
+                        appointments.cancel_appointment(
+                            result["appointment_id"],
+                            "123456789",
+                            1,
+                            management_token=result.get("management_token"),
+                            customer_name="Cliente",
+                        )
 
 
 class TestOverlap(BaseIntervalTest):
