@@ -221,48 +221,50 @@ def _open_lock_file(path: Path) -> BinaryIO:
         raise MediaLockError(f"No se pudo crear o abrir el archivo de lock {path}: {exc}") from exc
 
 
-def _lock_file(
+def _lock_file_windows(
     handle: BinaryIO, *, exclusive: bool, deadline: float, timeout_seconds: float, lock_path: Path
 ) -> None:
-    if os.name == "nt":
-        import msvcrt
+    import msvcrt
 
-        kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
-        lock_file_ex = kernel32.LockFileEx
-        lock_file_ex.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.POINTER(_WindowsOverlapped),
-        ]
-        lock_file_ex.restype = ctypes.c_int
-        flags = 0x00000001 | (0x00000002 if exclusive else 0)
-        while True:
-            if time.monotonic() >= deadline:
-                raise _timeout_error(lock_path, timeout_seconds)
-            overlapped = _WindowsOverlapped()
-            if lock_file_ex(
-                getattr(msvcrt, "get_osfhandle")(handle.fileno()),
-                flags,
-                0,
-                1,
-                0,
-                ctypes.byref(overlapped),
-            ):
-                with _windows_lock_regions_guard:
-                    _windows_lock_regions[handle.fileno()] = overlapped
-                return
-            error = getattr(ctypes, "get_last_error")()
-            if error != 33:  # ERROR_LOCK_VIOLATION: another process owns this range.
-                message = getattr(ctypes, "FormatError")(error)
-                raise MediaLockError(
-                    f"No se pudo adquirir el lock {lock_path} con LockFileEx: {message}"
-                )
-            _wait_for_lock_retry(lock_path, deadline, timeout_seconds)
-        return
+    kernel32 = getattr(ctypes, "WinDLL")("kernel32", use_last_error=True)
+    lock_file_ex = kernel32.LockFileEx
+    lock_file_ex.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(_WindowsOverlapped),
+    ]
+    lock_file_ex.restype = ctypes.c_int
+    flags = 0x00000001 | (0x00000002 if exclusive else 0)
+    while True:
+        if time.monotonic() >= deadline:
+            raise _timeout_error(lock_path, timeout_seconds)
+        overlapped = _WindowsOverlapped()
+        if lock_file_ex(
+            getattr(msvcrt, "get_osfhandle")(handle.fileno()),
+            flags,
+            0,
+            1,
+            0,
+            ctypes.byref(overlapped),
+        ):
+            with _windows_lock_regions_guard:
+                _windows_lock_regions[handle.fileno()] = overlapped
+            return
+        error = getattr(ctypes, "get_last_error")()
+        if error != 33:  # ERROR_LOCK_VIOLATION: another process owns this range.
+            message = getattr(ctypes, "FormatError")(error)
+            raise MediaLockError(
+                f"No se pudo adquirir el lock {lock_path} con LockFileEx: {message}"
+            )
+        _wait_for_lock_retry(lock_path, deadline, timeout_seconds)
 
+
+def _lock_file_posix(
+    handle: BinaryIO, *, exclusive: bool, deadline: float, timeout_seconds: float, lock_path: Path
+) -> None:
     try:
         fcntl = __import__("fcntl")
     except ImportError as exc:
@@ -283,6 +285,27 @@ def _lock_file(
                     f"No se pudo adquirir el lock {lock_path} con flock: {exc}"
                 ) from exc
             _wait_for_lock_retry(lock_path, deadline, timeout_seconds)
+
+
+def _lock_file(
+    handle: BinaryIO, *, exclusive: bool, deadline: float, timeout_seconds: float, lock_path: Path
+) -> None:
+    if os.name == "nt":
+        _lock_file_windows(
+            handle,
+            exclusive=exclusive,
+            deadline=deadline,
+            timeout_seconds=timeout_seconds,
+            lock_path=lock_path,
+        )
+        return
+    _lock_file_posix(
+        handle,
+        exclusive=exclusive,
+        deadline=deadline,
+        timeout_seconds=timeout_seconds,
+        lock_path=lock_path,
+    )
 
 
 def _unlock_file(handle: BinaryIO) -> None:
