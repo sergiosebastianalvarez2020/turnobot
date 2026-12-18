@@ -356,6 +356,29 @@ def _extract_schema_version(metric_key: str, query: MetricQuery, rows: list[dict
         return None
 
 
+def _execute_metric_queries(conn, metric):
+    results: list[dict[str, Any]] = []
+    failures = 0
+    database: Any = None
+    schema_version: Any = None
+    for query in metric.queries:
+        try:
+            ensure_read_only_query(query.sql)
+            cursor = conn.execute(query.sql)
+            columns = _column_names(cursor)
+            rows = [_row_to_dict(row, columns) for row in (cursor.fetchall() or [])]
+            results.append({"label": query.label, "status": "ok", "columns": columns, "rows": rows})
+            if metric.key == "A" and query.label == "identity" and rows:
+                database = rows[0].get("database")
+            extracted = _extract_schema_version(metric.key, query, rows)
+            if extracted is not None and schema_version is None:
+                schema_version = extracted
+        except Exception as error:  # noqa: BLE001 - fallo parcial intencional
+            failures += 1
+            results.append({"label": query.label, "status": "error", "error": _safe_error(error)})
+    return results, failures, database, schema_version
+
+
 def run_metrics(conn: Any, *, generated_at: _dt.datetime | None = None) -> dict[str, Any]:
     """Ejecuta A-G sobre una conexión de solo lectura y devuelve un payload JSON.
 
@@ -372,27 +395,13 @@ def run_metrics(conn: Any, *, generated_at: _dt.datetime | None = None) -> dict[
     error_metrics = 0
 
     for metric in METRICS:
-        results: list[dict[str, Any]] = []
-        failures = 0
-        for query in metric.queries:
-            try:
-                ensure_read_only_query(query.sql)
-                cursor = conn.execute(query.sql)
-                columns = _column_names(cursor)
-                rows = [_row_to_dict(row, columns) for row in (cursor.fetchall() or [])]
-                results.append(
-                    {"label": query.label, "status": "ok", "columns": columns, "rows": rows}
-                )
-                if metric.key == "A" and query.label == "identity" and rows:
-                    database = rows[0].get("database")
-                extracted = _extract_schema_version(metric.key, query, rows)
-                if extracted is not None and schema_version is None:
-                    schema_version = extracted
-            except Exception as error:  # noqa: BLE001 - fallo parcial intencional
-                failures += 1
-                results.append(
-                    {"label": query.label, "status": "error", "error": _safe_error(error)}
-                )
+        results, failures, metric_database, metric_schema_version = _execute_metric_queries(
+            conn, metric
+        )
+        if metric_database is not None:
+            database = metric_database
+        if metric_schema_version is not None and schema_version is None:
+            schema_version = metric_schema_version
 
         if failures == 0:
             status = "ok"

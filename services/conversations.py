@@ -252,7 +252,7 @@ def request_human_handoff_scoped(session_id, business_id):
         connection.close()
 
 
-def resolve_human_handoff_scoped(session_id, business_id, admin_user_id=None):
+def resolve_human_handoff_scoped(session_id, business_id):
     """Marca una sesión como resuelta por humano."""
     connection = get_connection()
     try:

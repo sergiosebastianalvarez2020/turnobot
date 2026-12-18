@@ -66,9 +66,9 @@ _LOCK_POLL_INTERVAL = 0.25
 # Patrón: versión (mínimo 3 dígitos) + '_' + nombre que EMPIEZA con letra ASCII
 # y continúa con letras, dígitos o '_'. Rechaza nombres que empiecen por dígito
 # (p.ej. 2024_01_01_fix.sql) para evitar colisiones de versión.
-_MIGRATION_FILENAME_RE = re.compile(r"^(\d{3,})_([A-Za-z][A-Za-z0-9_]*)\.sql$")
-_CREATE_TABLE_RE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_]\w*)", re.I)
-_CREATE_INDEX_RE = re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-zA-Z_]\w*)", re.I)
+_MIGRATION_FILENAME_RE = re.compile(r"^(\d{3,})_([A-Za-z](?a:\w)*)\.sql$")
+_CREATE_TABLE_RE = re.compile(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]\w*)", re.I)
+_CREATE_INDEX_RE = re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-z_]\w*)", re.I)
 _TRANSACTION_COMMANDS = frozenset({"BEGIN", "COMMIT", "ROLLBACK"})
 
 _METADATA_DDL = f"""

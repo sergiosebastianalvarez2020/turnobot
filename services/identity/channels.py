@@ -481,14 +481,7 @@ def revoke_channel(
 
 
 def reassign_channel(
-    conn: Any,
-    from_customer_id: int,
-    to_customer_id: int,
-    channel: str,
-    normalized_value: str,
-    *,
-    verification_method: str = "import",
-    verified_at: str | None = None,
+    conn: Any, from_customer_id: int, to_customer_id: int, channel: str, normalized_value: str
 ) -> tuple[int, int]:
     """Reasigna un canal de un cliente a otro (teléfono reasignado).
 

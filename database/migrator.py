@@ -669,7 +669,7 @@ def migrate_sqlite_to_postgres(
                     )
                 except Exception as e:
                     pg_conn.rollback()
-                    logger.error("Migración falló, rollback completo: %s", e)
+                    logger.exception("Migración falló, rollback completo: %s", e)
                     report.errors.append(f"Rollback ejecutado. Error original: {e}")
                     raise MigrationError(f"Migración falló y fue revertida: {e}") from e
         finally:

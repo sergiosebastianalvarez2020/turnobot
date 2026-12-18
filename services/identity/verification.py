@@ -227,6 +227,59 @@ def mark_challenge_confirmed(
         raise VerificationError("No se pudo conservar la evidencia verificada")
 
 
+def _load_pending_verification(
+    conn: Any, verification_id: int, business_id: int, purpose: str
+) -> Any:
+    row = conn.execute(
+        "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
+        "status, expires_at, consumed_at, evidence_ref "
+        "FROM contact_verifications WHERE id = ?",
+        (int(verification_id),),
+    ).fetchone()
+    if row is None:
+        raise VerificationError("Desafío de verificación no encontrado")
+    if row["business_id"] != business_id:
+        raise VerificationError("La verificación pertenece a otro comercio")
+    if row["purpose"] != purpose:
+        raise VerificationError("Finalidad de verificación inválida")
+    if row["status"] != "pending" or row["consumed_at"] is not None:
+        raise VerificationError("La verificación ya fue utilizada")
+    if _parse_expiry(row["expires_at"]) <= datetime.now(UTC):
+        raise VerificationError("Desafío vencido")
+    if not str(row["evidence_ref"] or "").startswith(CONFIRMED_EVIDENCE_PREFIX):
+        raise VerificationError("La verificación no fue confirmada")
+    return row
+
+
+def _assert_phone_matches(destination: str, phone: str | None, region: str) -> None:
+    if not phone:
+        raise VerificationError("La reserva no incluye el teléfono verificado")
+    try:
+        normalized_phone = normalize_phone_e164(phone, region)
+    except ChannelError as exc:
+        raise VerificationError("El teléfono no coincide con la verificación") from exc
+    if normalized_phone != destination:
+        raise VerificationError("El teléfono no coincide con la verificación")
+
+
+def _assert_email_matches(destination: str, email: str | None) -> None:
+    if not email:
+        raise VerificationError("La reserva no incluye el email verificado")
+    if email.strip().lower() != destination:
+        raise VerificationError("El email no coincide con la verificación")
+
+
+def _assert_channel_matches(
+    channel: str, destination: str, phone: str | None, email: str | None, region: str
+) -> None:
+    if channel == "phone":
+        _assert_phone_matches(destination, phone, region)
+    elif channel == "email":
+        _assert_email_matches(destination, email)
+    else:
+        raise VerificationError("Canal de verificación no soportado")
+
+
 def consume_verification_for_booking(
     conn: Any,
     verification_id: int,
@@ -243,50 +296,13 @@ def consume_verification_for_booking(
     confirmada previamente, pertenecer al comercio/finalidad indicados, no estar
     vencida ni consumida y coincidir con el canal/destino de la reserva.
     """
-    row = conn.execute(
-        "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
-        "status, expires_at, consumed_at, evidence_ref "
-        "FROM contact_verifications WHERE id = ?",
-        (int(verification_id),),
-    ).fetchone()
-    if row is None:
-        raise VerificationError("Desafío de verificación no encontrado")
-
-    if row["business_id"] != business_id:
-        raise VerificationError("La verificación pertenece a otro comercio")
-    if row["purpose"] != purpose:
-        raise VerificationError("Finalidad de verificación inválida")
-    if row["status"] != "pending" or row["consumed_at"] is not None:
-        raise VerificationError("La verificación ya fue utilizada")
-
-    if _parse_expiry(row["expires_at"]) <= datetime.now(UTC):
-        raise VerificationError("Desafío vencido")
-
-    if not str(row["evidence_ref"] or "").startswith(CONFIRMED_EVIDENCE_PREFIX):
-        raise VerificationError("La verificación no fue confirmada")
+    row = _load_pending_verification(conn, verification_id, business_id, purpose)
 
     customer_id = row["customer_id"]
     if customer_id is None:
         raise VerificationError("La verificación no tiene identidad asociada")
 
-    channel = row["channel"]
-    destination = row["destination_normalized"]
-    if channel == "phone":
-        if not phone:
-            raise VerificationError("La reserva no incluye el teléfono verificado")
-        try:
-            normalized_phone = normalize_phone_e164(phone, region)
-        except ChannelError as exc:
-            raise VerificationError("El teléfono no coincide con la verificación") from exc
-        if normalized_phone != destination:
-            raise VerificationError("El teléfono no coincide con la verificación")
-    elif channel == "email":
-        if not email:
-            raise VerificationError("La reserva no incluye el email verificado")
-        if email.strip().lower() != destination:
-            raise VerificationError("El email no coincide con la verificación")
-    else:
-        raise VerificationError("Canal de verificación no soportado")
+    _assert_channel_matches(row["channel"], row["destination_normalized"], phone, email, region)
 
     now = datetime.now(UTC)
     cur = conn.execute(

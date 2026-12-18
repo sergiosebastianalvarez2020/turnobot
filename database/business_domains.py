@@ -2,6 +2,8 @@
 
 from database.database import get_connection
 
+_SELECT_HOSTNAME_BY_ID = "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?"
+
 
 def _record_audit(connection, business_id, actor_email, action, hostname, ip_address):
     connection.execute(
@@ -96,10 +98,7 @@ def create_business_domain(business_id, hostname, token_hash, actor_email="", ip
 def rotate_business_domain_token(business_id, domain_id, token_hash, actor_email="", ip_address=""):
     connection = get_connection()
     try:
-        row = connection.execute(
-            "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?",
-            (business_id, domain_id),
-        ).fetchone()
+        row = connection.execute(_SELECT_HOSTNAME_BY_ID, (business_id, domain_id)).fetchone()
         if not row:
             connection.rollback()
             return None
@@ -142,10 +141,7 @@ def verify_business_domain(business_id, domain_id, token_hash, actor_email="", i
             (business_id, domain_id, token_hash),
         )
         if cursor.rowcount:
-            row = connection.execute(
-                "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?",
-                (business_id, domain_id),
-            ).fetchone()
+            row = connection.execute(_SELECT_HOSTNAME_BY_ID, (business_id, domain_id)).fetchone()
             _record_audit(
                 connection,
                 business_id,
@@ -183,10 +179,7 @@ def set_business_domain_tls_status(business_id, domain_id, status, actor_email="
                 (status, business_id, domain_id),
             )
         if cursor.rowcount:
-            row = connection.execute(
-                "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?",
-                (business_id, domain_id),
-            ).fetchone()
+            row = connection.execute(_SELECT_HOSTNAME_BY_ID, (business_id, domain_id)).fetchone()
             _record_audit(
                 connection,
                 business_id,
@@ -221,10 +214,7 @@ def set_business_domain_active(business_id, domain_id, active, actor_email="", i
                 (business_id, domain_id),
             )
         if cursor.rowcount:
-            row = connection.execute(
-                "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?",
-                (business_id, domain_id),
-            ).fetchone()
+            row = connection.execute(_SELECT_HOSTNAME_BY_ID, (business_id, domain_id)).fetchone()
             _record_audit(
                 connection,
                 business_id,
@@ -245,10 +235,7 @@ def set_business_domain_active(business_id, domain_id, active, actor_email="", i
 def revoke_business_domain(business_id, domain_id, actor_email="", ip_address=""):
     connection = get_connection()
     try:
-        row = connection.execute(
-            "SELECT hostname FROM business_domains WHERE business_id = ? AND id = ?",
-            (business_id, domain_id),
-        ).fetchone()
+        row = connection.execute(_SELECT_HOSTNAME_BY_ID, (business_id, domain_id)).fetchone()
         if not row:
             connection.rollback()
             return False

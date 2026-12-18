@@ -23,6 +23,46 @@ def valid_meta_signature(raw_body: bytes, signature: str | None) -> bool:
     return hmac.compare_digest(expected, supplied)
 
 
+def _enqueue_flow_event(
+    connection: Any, messaging_account_id: str, value: dict[str, Any], digest: str
+) -> int:
+    phone_id = str(value.get("phone_number_id") or messaging_account_id)
+    ext_id = stable_event_id("flow", {"entry": messaging_account_id, "value": value})
+    _, created = enqueue_inbox_event(
+        connection,
+        messaging_account_id=messaging_account_id,
+        phone_number_id=phone_id,
+        external_event_id=ext_id,
+        event_type="flow_event",
+        message_type=str(value.get("event") or "flow"),
+        sender_bsuid=None,
+        sender_phone=None,
+        payload_obj=value,
+        payload_sha256=digest,
+    )
+    return int(created)
+
+
+def _process_change(
+    connection: Any, messaging_account_id: str, entry_time: Any, change: Any, digest: str
+) -> int:
+    if not isinstance(change, dict):
+        return 0
+    field = change.get("field")
+    value = change.get("value")
+    if not isinstance(value, dict):
+        return 0
+    if field == "account_update":
+        return _handle_account_update_change(
+            connection, messaging_account_id, entry_time, value, digest
+        )
+    if field == "messages":
+        return _handle_messages_change(connection, messaging_account_id, value, digest)
+    if field == "flows":
+        return _enqueue_flow_event(connection, messaging_account_id, value, digest)
+    return 0
+
+
 def process_whatsapp_webhook(payload: dict[str, Any], raw_body: bytes) -> int:
     """Persiste eventos account_update, messages, statuses y flows antes de responder 200."""
     entries = payload.get("entry")
@@ -40,38 +80,9 @@ def process_whatsapp_webhook(payload: dict[str, Any], raw_body: bytes) -> int:
             if not isinstance(changes, list):
                 continue
             for change in changes:
-                if not isinstance(change, dict):
-                    continue
-                field = change.get("field")
-                value = change.get("value")
-                if not isinstance(value, dict):
-                    continue
-                if field == "account_update":
-                    inserted += _handle_account_update_change(
-                        connection, messaging_account_id, entry.get("time"), value, digest
-                    )
-                elif field == "messages":
-                    inserted += _handle_messages_change(
-                        connection, messaging_account_id, value, digest
-                    )
-                elif field == "flows":
-                    phone_id = str(value.get("phone_number_id") or messaging_account_id)
-                    ext_id = stable_event_id(
-                        "flow", {"entry": messaging_account_id, "value": value}
-                    )
-                    _, created = enqueue_inbox_event(
-                        connection,
-                        messaging_account_id=messaging_account_id,
-                        phone_number_id=phone_id,
-                        external_event_id=ext_id,
-                        event_type="flow_event",
-                        message_type=str(value.get("event") or "flow"),
-                        sender_bsuid=None,
-                        sender_phone=None,
-                        payload_obj=value,
-                        payload_sha256=digest,
-                    )
-                    inserted += int(created)
+                inserted += _process_change(
+                    connection, messaging_account_id, entry.get("time"), change, digest
+                )
         connection.commit()
         return inserted
     except BaseException:
@@ -82,6 +93,58 @@ def process_whatsapp_webhook(payload: dict[str, Any], raw_body: bytes) -> int:
 
 
 process_account_update_webhook = process_whatsapp_webhook
+
+
+def _enqueue_message(
+    connection: Any,
+    messaging_account_id: str,
+    phone_number_id: str,
+    msg: dict[str, Any],
+    contacts: Any,
+    digest: str,
+) -> int:
+    msg_type = str(msg.get("type") or "unknown")
+    sender_bsuid = msg.get("from_user_id") if isinstance(msg.get("from_user_id"), str) else None
+    sender_phone = msg.get("from") if isinstance(msg.get("from"), str) else None
+    _, created = enqueue_inbox_event(
+        connection,
+        messaging_account_id=messaging_account_id,
+        phone_number_id=phone_number_id,
+        external_event_id=f"msg:{msg['id']}",
+        event_type="message",
+        message_type=msg_type,
+        sender_bsuid=sender_bsuid,
+        sender_phone=sender_phone,
+        payload_obj={"message": msg, "contacts": contacts},
+        payload_sha256=digest,
+    )
+    return int(created)
+
+
+def _enqueue_status(
+    connection: Any,
+    messaging_account_id: str,
+    phone_number_id: str,
+    st: dict[str, Any],
+    digest: str,
+) -> int:
+    status_val = str(st.get("status") or "unknown")
+    ext_id = f"status:{st['id']}:{status_val}"
+    _, created = enqueue_inbox_event(
+        connection,
+        messaging_account_id=messaging_account_id,
+        phone_number_id=phone_number_id,
+        external_event_id=ext_id,
+        event_type="status",
+        message_type=status_val,
+        sender_bsuid=st.get("recipient_user_id")
+        if isinstance(st.get("recipient_user_id"), str)
+        else None,
+        sender_phone=st.get("recipient_id") if isinstance(st.get("recipient_id"), str) else None,
+        payload_obj=st,
+        payload_sha256=digest,
+    )
+    return int(created)
 
 
 def _handle_messages_change(
@@ -97,48 +160,22 @@ def _handle_messages_change(
         for msg in messages:
             if not isinstance(msg, dict) or not isinstance(msg.get("id"), str):
                 continue
-            msg_type = str(msg.get("type") or "unknown")
-            sender_bsuid = (
-                msg.get("from_user_id") if isinstance(msg.get("from_user_id"), str) else None
-            )
-            sender_phone = msg.get("from") if isinstance(msg.get("from"), str) else None
-            _, created = enqueue_inbox_event(
+            inserted += _enqueue_message(
                 connection,
-                messaging_account_id=messaging_account_id,
-                phone_number_id=phone_number_id,
-                external_event_id=f"msg:{msg['id']}",
-                event_type="message",
-                message_type=msg_type,
-                sender_bsuid=sender_bsuid,
-                sender_phone=sender_phone,
-                payload_obj={"message": msg, "contacts": value.get("contacts")},
-                payload_sha256=digest,
+                messaging_account_id,
+                phone_number_id,
+                msg,
+                value.get("contacts"),
+                digest,
             )
-            inserted += int(created)
     statuses = value.get("statuses")
     if isinstance(statuses, list):
         for st in statuses:
             if not isinstance(st, dict) or not isinstance(st.get("id"), str):
                 continue
-            status_val = str(st.get("status") or "unknown")
-            ext_id = f"status:{st['id']}:{status_val}"
-            _, created = enqueue_inbox_event(
-                connection,
-                messaging_account_id=messaging_account_id,
-                phone_number_id=phone_number_id,
-                external_event_id=ext_id,
-                event_type="status",
-                message_type=status_val,
-                sender_bsuid=st.get("recipient_user_id")
-                if isinstance(st.get("recipient_user_id"), str)
-                else None,
-                sender_phone=st.get("recipient_id")
-                if isinstance(st.get("recipient_id"), str)
-                else None,
-                payload_obj=st,
-                payload_sha256=digest,
+            inserted += _enqueue_status(
+                connection, messaging_account_id, phone_number_id, st, digest
             )
-            inserted += int(created)
     return inserted
 
 

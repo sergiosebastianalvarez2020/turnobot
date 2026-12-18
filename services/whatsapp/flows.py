@@ -245,6 +245,90 @@ def mark_flow_session_completed(session_id: int, appointment_id: int) -> None:
         connection.close()
 
 
+def _datetime_error_response(
+    business_id: int, date_str: str, service_name: str, message: str
+) -> dict[str, Any]:
+    alternatives = get_available_times(
+        date_str, business_id=business_id, service=service_name or None
+    )
+    return {
+        "screen": "SELECT_DATETIME",
+        "data": {"error_message": message, "times": [{"id": t, "title": t} for t in alternatives]},
+    }
+
+
+def _times_step(business_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    date_str = str(data.get("date", ""))
+    service_name = str(data.get("service", ""))
+    resource_id = data.get("resource_id")
+    if not validate_appointment_date(date_str, business_id):
+        return {
+            "screen": "SELECT_DATETIME",
+            "data": {"error_message": "Fecha no disponible", "times": []},
+        }
+    times = get_available_times(
+        date_str, business_id=business_id, service=service_name or None, resource_id=resource_id
+    )
+    return {"screen": "SELECT_DATETIME", "data": {"times": [{"id": t, "title": t} for t in times]}}
+
+
+def _confirm_step(
+    business_id: int, session: dict[str, Any], data: dict[str, Any]
+) -> dict[str, Any]:
+    date_str = str(data.get("date", ""))
+    time_str = str(data.get("time", ""))
+    service_name = str(data.get("service", ""))
+    customer_name = str(data.get("customer_name", "")).strip()
+    email = data.get("email")
+    resource_id = data.get("resource_id")
+
+    if not validate_appointment_date(date_str, business_id) or not validate_appointment_time(
+        date_str, time_str, business_id=business_id
+    ):
+        return _datetime_error_response(
+            business_id, date_str, service_name, "El horario seleccionado no es válido."
+        )
+
+    result = create_appointment(
+        customer_name=customer_name,
+        phone=session.get("sender_phone"),
+        service=service_name,
+        appointment_date=date_str,
+        appointment_time=time_str,
+        business_id=business_id,
+        email=email,
+        resource_id=resource_id,
+        idempotency_key=session["idempotency_key"],
+        external_customer_id=session.get("sender_bsuid"),
+        authenticated_customer_id=session.get("authenticated_customer_id"),
+    )
+    if not result.get("success"):
+        return _datetime_error_response(
+            business_id, date_str, service_name, "El horario dejó de estar disponible. Elegí otro."
+        )
+    mark_flow_session_completed(session["id"], int(result["appointment_id"]))
+    return {
+        "screen": "SUCCESS",
+        "data": {
+            "appointment_id": result["appointment_id"],
+            "service": service_name,
+            "date": date_str,
+            "time": time_str,
+        },
+    }
+
+
+def _data_exchange_step(
+    business_id: int, session: dict[str, Any], data: dict[str, Any]
+) -> dict[str, Any] | None:
+    step = data.get("step", "")
+    if step == "times":
+        return _times_step(business_id, data)
+    if step == "confirm":
+        return _confirm_step(business_id, session, data)
+    return None
+
+
 def handle_flow_action(business_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     """Procesa acciones INIT, data_exchange, BACK, ping y error_notification."""
     action = payload.get("action")
@@ -270,82 +354,8 @@ def handle_flow_action(business_id: int, payload: dict[str, Any]) -> dict[str, A
         return {"screen": data.get("previous_screen", "SELECT_SERVICE"), "data": {}}
 
     if action == "data_exchange":
-        step = data.get("step", "")
-        if step == "times":
-            date_str = str(data.get("date", ""))
-            service_name = str(data.get("service", ""))
-            resource_id = data.get("resource_id")
-            if not validate_appointment_date(date_str, business_id):
-                return {
-                    "screen": "SELECT_DATETIME",
-                    "data": {"error_message": "Fecha no disponible", "times": []},
-                }
-            times = get_available_times(
-                date_str,
-                business_id=business_id,
-                service=service_name or None,
-                resource_id=resource_id,
-            )
-            return {
-                "screen": "SELECT_DATETIME",
-                "data": {"times": [{"id": t, "title": t} for t in times]},
-            }
-
-        if step == "confirm":
-            date_str = str(data.get("date", ""))
-            time_str = str(data.get("time", ""))
-            service_name = str(data.get("service", ""))
-            customer_name = str(data.get("customer_name", "")).strip()
-            email = data.get("email")
-            resource_id = data.get("resource_id")
-
-            if not validate_appointment_date(
-                date_str, business_id
-            ) or not validate_appointment_time(date_str, time_str, business_id=business_id):
-                alternatives = get_available_times(
-                    date_str, business_id=business_id, service=service_name or None
-                )
-                return {
-                    "screen": "SELECT_DATETIME",
-                    "data": {
-                        "error_message": "El horario seleccionado no es válido.",
-                        "times": [{"id": t, "title": t} for t in alternatives],
-                    },
-                }
-
-            result = create_appointment(
-                customer_name=customer_name,
-                phone=session.get("sender_phone"),
-                service=service_name,
-                appointment_date=date_str,
-                appointment_time=time_str,
-                business_id=business_id,
-                email=email,
-                resource_id=resource_id,
-                idempotency_key=session["idempotency_key"],
-                external_customer_id=session.get("sender_bsuid"),
-                authenticated_customer_id=session.get("authenticated_customer_id"),
-            )
-            if not result.get("success"):
-                alternatives = get_available_times(
-                    date_str, business_id=business_id, service=service_name or None
-                )
-                return {
-                    "screen": "SELECT_DATETIME",
-                    "data": {
-                        "error_message": "El horario dejó de estar disponible. Elegí otro.",
-                        "times": [{"id": t, "title": t} for t in alternatives],
-                    },
-                }
-            mark_flow_session_completed(session["id"], int(result["appointment_id"]))
-            return {
-                "screen": "SUCCESS",
-                "data": {
-                    "appointment_id": result["appointment_id"],
-                    "service": service_name,
-                    "date": date_str,
-                    "time": time_str,
-                },
-            }
+        result = _data_exchange_step(business_id, session, data)
+        if result is not None:
+            return result
 
     return {"screen": "SELECT_SERVICE", "data": {}}

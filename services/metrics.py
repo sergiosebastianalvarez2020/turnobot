@@ -155,45 +155,64 @@ def _resolve_timezone(business_id) -> str:
 # ============================================================
 
 
+def _resolve_tz(tz_name):
+    try:
+        return ZoneInfo(tz_name)
+    except (TypeError, ValueError, ZoneInfoNotFoundError):
+        return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _preset_period_bounds(period, today):
+    if period == "today":
+        return today, today
+    if period == "last7":
+        return today - timedelta(days=6), today
+    if period == "last30":
+        return today - timedelta(days=29), today
+    if period == "month":
+        return today.replace(day=1), today
+    return None
+
+
+def _parse_custom_range(start_raw, end_raw):
+    """Devuelve (start, end, error); start/end son None si hay error."""
+    start_raw = (start_raw or "").strip()
+    end_raw = (end_raw or "").strip()
+    if not (_ISO_DATE_RE.match(start_raw) and _ISO_DATE_RE.match(end_raw)):
+        return None, None, "Usá fechas con formato AAAA-MM-DD para el rango personalizado."
+    try:
+        start = date.fromisoformat(start_raw)
+        end = date.fromisoformat(end_raw)
+    except ValueError:
+        return None, None, "Alguna de las fechas indicadas no existe en el calendario."
+    if start > end:
+        return None, None, "La fecha inicial no puede ser posterior a la final."
+    if (end - start).days + 1 > MAX_RANGE_DAYS:
+        return None, None, f"El rango no puede superar los {MAX_RANGE_DAYS} días naturales."
+    return start, end, None
+
+
 def resolve_period(period, start_raw=None, end_raw=None, today=None, tz_name=None):
     """Valida el filtro de fecha y devuelve el período + su anterior equivalente.
 
     Returns dict con `start`, `end`, `prev_start`, `prev_end` (dates),
     `days`, `period` y `error` (None si es válido).
     """
-    tz_name = tz_name or DEFAULT_TIMEZONE
-    try:
-        tz = ZoneInfo(tz_name)
-    except (TypeError, ValueError, ZoneInfoNotFoundError):
-        tz = ZoneInfo(DEFAULT_TIMEZONE)
+    tz = _resolve_tz(tz_name or DEFAULT_TIMEZONE)
     today = today or datetime.now(tz).date()
 
     period = (period or "last7").strip().lower()
     if period not in VALID_PERIODS:
         return {"error": "El período indicado no es válido."}
 
-    if period == "today":
-        start = end = today
-    elif period == "last7":
-        start, end = today - timedelta(days=6), today
-    elif period == "last30":
-        start, end = today - timedelta(days=29), today
-    elif period == "month":
-        start, end = today.replace(day=1), today
-    else:  # custom
-        start_raw = (start_raw or "").strip()
-        end_raw = (end_raw or "").strip()
-        if not (_ISO_DATE_RE.match(start_raw) and _ISO_DATE_RE.match(end_raw)):
-            return {"error": "Usá fechas con formato AAAA-MM-DD para el rango personalizado."}
-        try:
-            start = date.fromisoformat(start_raw)
-            end = date.fromisoformat(end_raw)
-        except ValueError:
-            return {"error": "Alguna de las fechas indicadas no existe en el calendario."}
-        if start > end:
-            return {"error": "La fecha inicial no puede ser posterior a la final."}
-        if (end - start).days + 1 > MAX_RANGE_DAYS:
-            return {"error": f"El rango no puede superar los {MAX_RANGE_DAYS} días naturales."}
+    bounds = _preset_period_bounds(period, today)
+    if bounds is None:  # custom
+        start, end, error = _parse_custom_range(start_raw, end_raw)
+        if error:
+            return {"error": error}
+        assert start is not None and end is not None
+    else:
+        start, end = bounds
 
     days = (end - start).days + 1
     prev_end = start - timedelta(days=1)
@@ -347,26 +366,8 @@ def _completed_by_phone(business_id, connection=None) -> list:
             connection.close()
 
 
-def _clients(business_id, start, end, today, connection=None) -> dict:
-    """Clientes únicos y recurrencia sobre turnos completed (agregado sin PII).
-
-    En PostgreSQL se ejecuta una función SECURITY DEFINER (propietario dedicado,
-    NOLOGIN/NOBYPASSRLS) que usa internamente la columna phone para agrupar
-    clientes y devuelve únicamente agregados numéricos. El rol de métricas
-    comerciales no tiene SELECT directo sobre columnas PII ni BSUID.
-
-    En SQLite no hay control de privilegios a nivel de columna, por tanto se
-    usa la lógica Python original que lee phone directamente.
-    """
-    if get_backend() == "postgresql":
-        return _clients_via_function(business_id, start, end, today, connection=connection)
-
-    # --- SQLite (default): lógica Python con acceso directo a phone ---
-    rows = _completed_by_phone(business_id, connection=connection)
-    start_iso = start.isoformat()
-    cutoff = (today - timedelta(days=60)).isoformat()
-
-    # Qué teléfonos (normalizados) tienen al menos un completed en el período.
+def _phones_in_period(business_id, start, end, connection) -> set:
+    """Teléfonos (normalizados) con al menos un completed en el período."""
     own = connection is None
     connection = connection or get_connection()
     try:
@@ -386,7 +387,10 @@ def _clients(business_id, start, end, today, connection=None) -> dict:
         phone = normalize_phone(row["phone"] or "")
         if phone:
             in_period.add(phone)
+    return in_period
 
+
+def _merge_client_rows(rows) -> dict[str, dict]:
     # Fusionar variantes del mismo teléfono normalizado (ej. "549 3333333" y
     # "5493333333" son el mismo cliente).
     merged: dict[str, dict] = {}
@@ -406,7 +410,10 @@ def _clients(business_id, start, end, today, connection=None) -> dict:
             m["first_date"] = item["first_date"]
         if item["last_date"] and (not m["last_date"] or item["last_date"] > m["last_date"]):
             m["last_date"] = item["last_date"]
+    return merged
 
+
+def _summarize_clients(merged, in_period, start_iso, cutoff) -> dict:
     uniques = new = recurrent = 0
     inactive = []
     for item in merged.values():
@@ -434,6 +441,32 @@ def _clients(business_id, start, end, today, connection=None) -> dict:
             for item in inactive[:20]
         ],
     }
+
+
+def _clients_sqlite(business_id, start, end, today, connection) -> dict:
+    """Lógica SQLite: lee phone directamente (no hay privilegios por columna)."""
+    rows = _completed_by_phone(business_id, connection=connection)
+    start_iso = start.isoformat()
+    cutoff = (today - timedelta(days=60)).isoformat()
+    in_period = _phones_in_period(business_id, start, end, connection)
+    merged = _merge_client_rows(rows)
+    return _summarize_clients(merged, in_period, start_iso, cutoff)
+
+
+def _clients(business_id, start, end, today, connection=None) -> dict:
+    """Clientes únicos y recurrencia sobre turnos completed (agregado sin PII).
+
+    En PostgreSQL se ejecuta una función SECURITY DEFINER (propietario dedicado,
+    NOLOGIN/NOBYPASSRLS) que usa internamente la columna phone para agrupar
+    clientes y devuelve únicamente agregados numéricos. El rol de métricas
+    comerciales no tiene SELECT directo sobre columnas PII ni BSUID.
+
+    En SQLite no hay control de privilegios a nivel de columna, por tanto se
+    usa la lógica Python original que lee phone directamente.
+    """
+    if get_backend() == "postgresql":
+        return _clients_via_function(business_id, start, end, today, connection=connection)
+    return _clients_sqlite(business_id, start, end, today, connection)
 
 
 def _clients_via_function(business_id, start, end, today, connection=None) -> dict:
@@ -594,7 +627,7 @@ def get_metrics(business_id, start, end, prev_start, prev_end, today=None) -> di
         no_show_base = by_status["completed"] + by_status["no_show"]
         absence_rate = round(by_status["no_show"] / no_show_base * 100, 1) if no_show_base else None
 
-        start_utc, end_utc = _local_day_bounds_utc(start, tz_name)
+        start_utc, _ = _local_day_bounds_utc(start, tz_name)
         _, next_utc = _local_day_bounds_utc(end, tz_name)
         end_bound = next_utc
 

@@ -32,6 +32,77 @@ logger = logging.getLogger("turnobot.loyalty")
 # adjust/redeem). Diferente del namespace de reservas (día ordinal) para que un
 # turno y un movimiento de puntos del mismo negocio NO se bloqueen entre sí.
 _PG_LOYALTY_LOCK_KEY = 2_000_000_000
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+
+
+def _update_account_contact(connection, account, email, name):
+    fields, params = [], []
+    if email and (account["customer_email"] or None) != email:
+        fields.append("customer_email = ?")
+        params.append(email)
+    if name and (account["customer_name"] or None) != name:
+        fields.append("customer_name = ?")
+        params.append(name)
+    if not fields:
+        return
+    params.append(account["id"])
+    connection.execute(
+        "UPDATE loyalty_accounts SET "
+        + ", ".join(fields)
+        + ", updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        params,
+    )
+
+
+def _get_or_create_account(connection, business_id, phone, appointment):
+    account = connection.execute(
+        """SELECT * FROM loyalty_accounts WHERE business_id = ? AND customer_phone = ?""",
+        (business_id, phone),
+    ).fetchone()
+    email = (appointment.get("customer_email") or "").strip().lower() or None
+    name = (appointment.get("customer_name") or "").strip() or None
+    if account is None:
+        connection.execute(
+            """INSERT INTO loyalty_accounts
+               (business_id, customer_phone, customer_email, customer_name, points_balance)
+               VALUES (?, ?, ?, ?, 0)
+               ON CONFLICT (business_id, customer_phone) DO NOTHING""",
+            (business_id, phone, email, name),
+        )
+        return connection.execute(
+            "SELECT * FROM loyalty_accounts WHERE business_id = ? AND customer_phone = ?",
+            (business_id, phone),
+        ).fetchone()
+    _update_account_contact(connection, account, email, name)
+    return account
+
+
+def _award_ledger(connection, business_id, account_id, points, appointment_id):
+    """Inserta el ledger y recalcula el saldo. Devuelve el motivo resultante."""
+    try:
+        connection.execute(
+            """INSERT INTO points_ledger
+               (business_id, account_id, delta, type, reason,
+                appointment_id, points_per_completed)
+               VALUES (?, ?, ?, 'earn', 'turno completado', ?, ?)""",
+            (business_id, account_id, points, appointment_id, points),
+        )
+    except sqlite3.IntegrityError:
+        connection.execute("ROLLBACK")
+        return "already_awarded"
+
+    total = connection.execute(
+        """SELECT COALESCE(SUM(delta), 0) AS t FROM points_ledger
+           WHERE business_id = ? AND account_id = ?""",
+        (business_id, account_id),
+    ).fetchone()
+    connection.execute(
+        """UPDATE loyalty_accounts SET points_balance = ?, updated_at = CURRENT_TIMESTAMP
+           WHERE id = ? AND business_id = ?""",
+        (total["t"], account_id, business_id),
+    )
+    connection.commit()
+    return "awarded"
 
 
 def award_points_for_completed(business_id, appointment_id):
@@ -73,69 +144,13 @@ def award_points_for_completed(business_id, appointment_id):
         if not phone or len(phone) < 7:
             return {"success": True, "reason": "missing_phone"}
 
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         acquire_business_write_lock(connection, business_id, _PG_LOYALTY_LOCK_KEY)
         try:
-            account = connection.execute(
-                """SELECT * FROM loyalty_accounts WHERE business_id = ? AND customer_phone = ?""",
-                (business_id, phone),
-            ).fetchone()
-            if account is None:
-                email = (appointment.get("customer_email") or "").strip().lower() or None
-                name = (appointment.get("customer_name") or "").strip() or None
-                connection.execute(
-                    """INSERT INTO loyalty_accounts
-                       (business_id, customer_phone, customer_email, customer_name, points_balance)
-                       VALUES (?, ?, ?, ?, 0)
-                       ON CONFLICT (business_id, customer_phone) DO NOTHING""",
-                    (business_id, phone, email, name),
-                )
-                account = connection.execute(
-                    "SELECT * FROM loyalty_accounts WHERE business_id = ? AND customer_phone = ?",
-                    (business_id, phone),
-                ).fetchone()
-            else:
-                email = (appointment.get("customer_email") or "").strip().lower() or None
-                name = (appointment.get("customer_name") or "").strip() or None
-                fields, params = [], []
-                if email and (account["customer_email"] or None) != email:
-                    fields.append("customer_email = ?")
-                    params.append(email)
-                if name and (account["customer_name"] or None) != name:
-                    fields.append("customer_name = ?")
-                    params.append(name)
-                if fields:
-                    params.append(account["id"])
-                    connection.execute(
-                        "UPDATE loyalty_accounts SET "
-                        + ", ".join(fields)
-                        + ", updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                        params,
-                    )
-
-            try:
-                connection.execute(
-                    """INSERT INTO points_ledger
-                       (business_id, account_id, delta, type, reason,
-                        appointment_id, points_per_completed)
-                       VALUES (?, ?, ?, 'earn', 'turno completado', ?, ?)""",
-                    (business_id, account["id"], points, appointment_id, points),
-                )
-            except sqlite3.IntegrityError:
-                connection.execute("ROLLBACK")
+            account = _get_or_create_account(connection, business_id, phone, appointment)
+            outcome = _award_ledger(connection, business_id, account["id"], points, appointment_id)
+            if outcome == "already_awarded":
                 return {"success": True, "reason": "already_awarded"}
-
-            total = connection.execute(
-                """SELECT COALESCE(SUM(delta), 0) AS t FROM points_ledger
-                   WHERE business_id = ? AND account_id = ?""",
-                (business_id, account["id"]),
-            ).fetchone()
-            connection.execute(
-                """UPDATE loyalty_accounts SET points_balance = ?, updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ? AND business_id = ?""",
-                (total["t"], account["id"], business_id),
-            )
-            connection.commit()
             return {"success": True, "reason": "awarded", "points": points}
         except Exception:
             connection.execute("ROLLBACK")
@@ -219,7 +234,7 @@ def adjust_points(business_id, account_id, delta, reason, actor_user_id):
 
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         acquire_business_write_lock(connection, business_id, _PG_LOYALTY_LOCK_KEY)
         try:
             connection.execute(
@@ -312,7 +327,7 @@ def redeem(business_id, account_id, reward_id, idempotency_key, actor_user_id=No
         return {"success": False, "reason": "disabled"}
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         acquire_business_write_lock(connection, business_id, _PG_LOYALTY_LOCK_KEY)
         existing = connection.execute(
             "SELECT * FROM redemptions WHERE business_id=? AND idempotency_key=?",

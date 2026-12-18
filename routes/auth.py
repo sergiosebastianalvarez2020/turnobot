@@ -40,6 +40,10 @@ from database.database import (
 )
 from extensions import csrf_token, valid_csrf_token
 
+_TOO_MANY_LOGIN_ATTEMPTS = "Demasiados intentos. Esperá unos minutos."
+_INVALID_CREDENTIALS = "Credenciales inválidas."
+_LOGIN_TEMPLATE = "login.html"
+
 
 def get_current_business_id():
     """Devuelve el negocio asociado al request actual, si existe."""
@@ -135,10 +139,10 @@ def _authenticate_login(business, email, password):
     from services.memberships import ROLE_CUSTOMER, get_membership_scoped
 
     if not is_login_request_allowed(_get_client_ip(), business["id"] if business else None):
-        return None, "Demasiados intentos. Esperá unos minutos."
+        return None, _TOO_MANY_LOGIN_ATTEMPTS
 
     if business is None:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS
 
     email = (email or "").strip().lower()
     user = get_user_by_email_scoped(email) if email else None
@@ -151,14 +155,14 @@ def _authenticate_login(business, email, password):
     password_ok = check_password_hash(candidate_hash, password or "")
 
     if user is None:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS
     if not user["active"]:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS
     membership = get_membership_scoped(user["id"], business["id"])
     if not membership or membership["role_name"] == ROLE_CUSTOMER:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS
     if not password_ok:
-        return None, "Credenciales inválidas."
+        return None, _INVALID_CREDENTIALS
     return user["id"], None
 
 
@@ -200,7 +204,7 @@ def login():
     if request.method == "POST":
         if not valid_csrf_token(request.form.get("csrf_token")):
             return render_template(
-                "login.html",
+                _LOGIN_TEMPLATE,
                 error=True,
                 error_message="La sesión expiró. Intentá nuevamente.",
                 public_frontend_config=_login_frontend_config(),
@@ -210,18 +214,18 @@ def login():
         )
         if user_id is None:
             return render_template(
-                "login.html",
+                _LOGIN_TEMPLATE,
                 error=True,
                 error_message=error,
                 public_frontend_config=_login_frontend_config(),
-            ), (429 if error == "Demasiados intentos. Esperá unos minutos." else 200)
+            ), (429 if error == _TOO_MANY_LOGIN_ATTEMPTS else 200)
         _establish_session(user_id)
         return redirect(url_for("admin"))
 
     if session.get("user_id"):
         return redirect(url_for("admin"))
     return render_template(
-        "login.html", error=False, public_frontend_config=_login_frontend_config()
+        _LOGIN_TEMPLATE, error=False, public_frontend_config=_login_frontend_config()
     )
 
 
@@ -233,7 +237,7 @@ def login_slug(slug):
     if request.method == "POST":
         if not valid_csrf_token(request.form.get("csrf_token")):
             return render_template(
-                "login.html",
+                _LOGIN_TEMPLATE,
                 error=True,
                 error_message="La sesión expiró. Intentá nuevamente.",
                 public_frontend_config=_login_frontend_config(),
@@ -243,18 +247,18 @@ def login_slug(slug):
         )
         if user_id is None:
             return render_template(
-                "login.html",
+                _LOGIN_TEMPLATE,
                 error=True,
                 error_message=error,
                 public_frontend_config=_login_frontend_config(),
-            ), (429 if error == "Demasiados intentos. Esperá unos minutos." else 200)
+            ), (429 if error == _TOO_MANY_LOGIN_ATTEMPTS else 200)
         _establish_session(user_id)
         return redirect(url_for("admin_slug", slug=business["slug"]))
 
     if session.get("user_id"):
         return redirect(url_for("admin_slug", slug=business["slug"]))
     return render_template(
-        "login.html", error=False, public_frontend_config=_login_frontend_config()
+        _LOGIN_TEMPLATE, error=False, public_frontend_config=_login_frontend_config()
     )
 
 
@@ -270,7 +274,8 @@ def logout():
 
 def logout_slug(slug):
     business = g.current_business
-    if business is None or business.get("slug") != slug:
+    business_slug = business.get("slug") if business else None
+    if business_slug != slug:
         abort(404)
     if not valid_csrf_token(request.form.get("csrf_token")):
         return "Solicitud no válida", 400
@@ -278,4 +283,4 @@ def logout_slug(slug):
     if user_id:
         revoke_all_sessions_scoped(user_id)
     _clear_business_session()
-    return redirect(url_for("login_slug", slug=business["slug"]))
+    return redirect(url_for("login_slug", slug=business_slug))

@@ -112,7 +112,7 @@ def grant_consent(
     existing = get_active_consent(conn, customer_id, purpose, business_id)
     if existing is not None:
         # Revocar el anterior antes de crear uno nuevo
-        revoke_consent(conn, existing["id"], reason="superseded")
+        revoke_consent(conn, existing["id"])
 
     if _is_postgres(conn):
         cur = conn.execute(
@@ -184,9 +184,7 @@ def require_consent(
     return consent
 
 
-def revoke_consent(
-    conn: Any, consent_id: int, *, reason: str = "", revoked_at: str | None = None
-) -> bool:
+def revoke_consent(conn: Any, consent_id: int, *, revoked_at: str | None = None) -> bool:
     """Revoca un consentimiento."""
     placeholder = _placeholder(conn)
     rt = revoked_at or _now_ts()
@@ -200,7 +198,7 @@ def revoke_consent(
 
 
 def revoke_consent_by_purpose(
-    conn: Any, customer_id: int, purpose: str, business_id: int | None = None, *, reason: str = ""
+    conn: Any, customer_id: int, purpose: str, business_id: int | None = None
 ) -> int:
     """Revoca todos los consentimientos vigentes para una finalidad."""
     placeholder = _placeholder(conn)

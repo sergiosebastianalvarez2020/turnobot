@@ -29,8 +29,8 @@ from services.whatsapp.accounts import (
 )
 from services.whatsapp.crypto import is_configured as is_whatsapp_encryption_configured
 
-_META_ID = re.compile(r"^[0-9]{1,40}$")
-_GRAPH_VERSION = re.compile(r"^v[0-9]+\.[0-9]+$")
+_META_ID = re.compile(r"^\d{1,40}$")
+_GRAPH_VERSION = re.compile(r"^v\d+\.\d+$")
 _GRAPH_HOST = "graph.facebook.com"
 
 
@@ -162,7 +162,7 @@ def _graph_request(
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
             result = json.loads(response.read(1024 * 1024).decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ValueError, UnicodeDecodeError):
+    except (urllib.error.URLError, TimeoutError, ValueError):
         raise EmbeddedSignupError("Meta no respondió correctamente; podés reintentar") from None
     if not isinstance(result, dict) or result.get("error"):
         raise EmbeddedSignupError("Meta rechazó la operación; revisá permisos y activos")
@@ -238,7 +238,7 @@ def complete_onboarding(
     if primary_waac_id is not None:
         primary_waac_id = _validate_meta_id(primary_waac_id, "primary_waac_id")
     if not is_on_biz_app and (
-        not isinstance(registration_pin, str) or not re.fullmatch(r"[0-9]{6}", registration_pin)
+        not isinstance(registration_pin, str) or not re.fullmatch(r"\d{6}", registration_pin)
     ):
         raise EmbeddedSignupError("Ingresá el PIN de verificación de seis dígitos de Meta")
     if not _consume_attempt(state, business_id, user_id, session_binding, "completed"):

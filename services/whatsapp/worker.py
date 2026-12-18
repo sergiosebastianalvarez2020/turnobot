@@ -27,6 +27,134 @@ from services.whatsapp.outbox import (
 )
 
 
+def _process_status_event(event_id: int, account_id: Any, payload: dict[str, Any]) -> None:
+    meta_msg_id = str(payload.get("id") or "")
+    status_val = str(payload.get("status") or "")
+    if meta_msg_id and status_val:
+        apply_status_webhook(int(account_id), meta_msg_id, status_val)
+    mark_inbox_processed(event_id)
+
+
+def _enqueue_and_send(
+    *,
+    business_id: Any,
+    account_id: Any,
+    sender_bsuid: Any,
+    sender_phone: Any,
+    message_type: str,
+    idempotency_key: str,
+    out_payload: dict[str, Any],
+    http_post: Any,
+) -> None:
+    out_id, created = enqueue_outbox_message(
+        business_id=int(business_id),
+        account_id=int(account_id),
+        recipient_bsuid=sender_bsuid,
+        recipient_phone=sender_phone,
+        message_type=message_type,
+        idempotency_key=idempotency_key,
+        payload=out_payload,
+    )
+    if created:
+        send_outbox_message(out_id, http_post=http_post)
+
+
+def _handle_text_message(
+    *,
+    event_id: int,
+    business_id: Any,
+    account_id: Any,
+    sender_bsuid: Any,
+    sender_phone: Any,
+    msg: dict[str, Any],
+    default_flow_id: str,
+    http_post: Any,
+) -> None:
+    body = str((msg.get("text") or {}).get("body") or "").strip().upper()
+    if body == "RESERVAR":
+        flow_token, _ = create_flow_session(
+            business_id=int(business_id),
+            account_id=int(account_id),
+            sender_bsuid=sender_bsuid,
+            sender_phone=sender_phone,
+            flow_id=default_flow_id,
+        )
+        out_payload = build_flow_message_payload(
+            recipient_bsuid=sender_bsuid,
+            recipient_phone=sender_phone,
+            flow_id=default_flow_id,
+            flow_token=flow_token,
+        )
+        _enqueue_and_send(
+            business_id=business_id,
+            account_id=account_id,
+            sender_bsuid=sender_bsuid,
+            sender_phone=sender_phone,
+            message_type="flow",
+            idempotency_key=f"reply-flow:{msg.get('id') or event_id}",
+            out_payload=out_payload,
+            http_post=http_post,
+        )
+        return
+    out_payload = build_text_confirmation_payload(
+        recipient_bsuid=sender_bsuid,
+        recipient_phone=sender_phone,
+        body_text="Escribí RESERVAR para iniciar tu reserva.",
+    )
+    _enqueue_and_send(
+        business_id=business_id,
+        account_id=account_id,
+        sender_bsuid=sender_bsuid,
+        sender_phone=sender_phone,
+        message_type="text",
+        idempotency_key=f"reply-help:{msg.get('id') or event_id}",
+        out_payload=out_payload,
+        http_post=http_post,
+    )
+
+
+def _process_message_event(
+    *,
+    event_id: int,
+    business_id: Any,
+    account_id: Any,
+    event: dict[str, Any],
+    payload: dict[str, Any],
+    default_flow_id: str,
+    http_post: Any,
+) -> None:
+    msg = payload.get("message") or {}
+    msg_type = msg.get("type")
+    sender_bsuid = event.get("sender_bsuid")
+    sender_phone = event.get("sender_phone")
+
+    if msg_type == "interactive":
+        interactive = msg.get("interactive") or {}
+        nfm = interactive.get("nfm_reply")
+        if isinstance(nfm, dict):
+            _handle_nfm_reply(
+                business_id=int(business_id),
+                account_id=int(account_id),
+                sender_bsuid=sender_bsuid,
+                sender_phone=sender_phone,
+                nfm_reply=nfm,
+                http_post=http_post,
+            )
+            return
+
+    if msg_type == "text":
+        _handle_text_message(
+            event_id=event_id,
+            business_id=business_id,
+            account_id=account_id,
+            sender_bsuid=sender_bsuid,
+            sender_phone=sender_phone,
+            msg=msg,
+            default_flow_id=default_flow_id,
+            http_post=http_post,
+        )
+
+
 def process_one_inbox_event(
     *, http_post: Any = None, default_flow_id: str = "booking_flow"
 ) -> bool:
@@ -46,79 +174,19 @@ def process_one_inbox_event(
             return True
 
         if event["event_type"] == "status":
-            meta_msg_id = str(payload.get("id") or "")
-            status_val = str(payload.get("status") or "")
-            if meta_msg_id and status_val:
-                apply_status_webhook(int(account_id), meta_msg_id, status_val)
-            mark_inbox_processed(event_id)
+            _process_status_event(event_id, account_id, payload)
             return True
 
         if event["event_type"] == "message":
-            msg = payload.get("message") or {}
-            msg_type = msg.get("type")
-            sender_bsuid = event.get("sender_bsuid")
-            sender_phone = event.get("sender_phone")
-
-            if msg_type == "interactive":
-                interactive = msg.get("interactive") or {}
-                nfm = interactive.get("nfm_reply")
-                if isinstance(nfm, dict):
-                    _handle_nfm_reply(
-                        business_id=int(business_id),
-                        account_id=int(account_id),
-                        sender_bsuid=sender_bsuid,
-                        sender_phone=sender_phone,
-                        msg_id=str(msg.get("id") or event_id),
-                        nfm_reply=nfm,
-                        http_post=http_post,
-                    )
-                    mark_inbox_processed(event_id)
-                    return True
-
-            if msg_type == "text":
-                body = str((msg.get("text") or {}).get("body") or "").strip().upper()
-                if body == "RESERVAR":
-                    flow_token, _ = create_flow_session(
-                        business_id=int(business_id),
-                        account_id=int(account_id),
-                        sender_bsuid=sender_bsuid,
-                        sender_phone=sender_phone,
-                        flow_id=default_flow_id,
-                    )
-                    out_payload = build_flow_message_payload(
-                        recipient_bsuid=sender_bsuid,
-                        recipient_phone=sender_phone,
-                        flow_id=default_flow_id,
-                        flow_token=flow_token,
-                    )
-                    out_id, created = enqueue_outbox_message(
-                        business_id=int(business_id),
-                        account_id=int(account_id),
-                        recipient_bsuid=sender_bsuid,
-                        recipient_phone=sender_phone,
-                        message_type="flow",
-                        idempotency_key=f"reply-flow:{msg.get('id') or event_id}",
-                        payload=out_payload,
-                    )
-                    if created:
-                        send_outbox_message(out_id, http_post=http_post)
-                else:
-                    out_payload = build_text_confirmation_payload(
-                        recipient_bsuid=sender_bsuid,
-                        recipient_phone=sender_phone,
-                        body_text="Escribí RESERVAR para iniciar tu reserva.",
-                    )
-                    out_id, created = enqueue_outbox_message(
-                        business_id=int(business_id),
-                        account_id=int(account_id),
-                        recipient_bsuid=sender_bsuid,
-                        recipient_phone=sender_phone,
-                        message_type="text",
-                        idempotency_key=f"reply-help:{msg.get('id') or event_id}",
-                        payload=out_payload,
-                    )
-                    if created:
-                        send_outbox_message(out_id, http_post=http_post)
+            _process_message_event(
+                event_id=event_id,
+                business_id=business_id,
+                account_id=account_id,
+                event=event,
+                payload=payload,
+                default_flow_id=default_flow_id,
+                http_post=http_post,
+            )
 
         mark_inbox_processed(event_id)
         return True
@@ -133,7 +201,6 @@ def _handle_nfm_reply(
     account_id: int,
     sender_bsuid: str | None,
     sender_phone: str | None,
-    msg_id: str,
     nfm_reply: dict[str, Any],
     http_post: Any,
 ) -> None:

@@ -60,9 +60,12 @@ def run_admin_metrics(conn: Any, *, generated_at: _dt.datetime | None = None) ->
             failures += 1
             metrics[label] = {"status": "error", "error": _safe_error(error)}
 
-    status = (
-        "ok" if failures == 0 else ("error" if failures == len(ADMIN_METRICS_VIEWS) else "partial")
-    )
+    if failures == 0:
+        status = "ok"
+    elif failures == len(ADMIN_METRICS_VIEWS):
+        status = "error"
+    else:
+        status = "partial"
     return {
         "status": status,
         "generated_at": generated.isoformat(),

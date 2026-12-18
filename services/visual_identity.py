@@ -62,7 +62,7 @@ def _parse_json(raw, fallback):
         return fallback
     try:
         parsed = json.loads(raw)
-    except (TypeError, ValueError, json.JSONDecodeError):
+    except (TypeError, ValueError):
         return fallback
     return parsed if isinstance(parsed, (dict, list)) else fallback
 
@@ -91,15 +91,7 @@ def _mirror_to_business_settings(business_id, config):
         connection.close()
 
 
-def validate_config(config, *, base=None):
-    """Valida y normaliza una config visual.
-
-    Returns:
-        (normalized_config, errors) — errors vacío si la config es válida.
-    """
-    raw = dict(config or {})
-    errors: list[str] = []
-
+def _validate_colors(raw, errors):
     # 1) Colores: presentes y HEX válidos si vienen definidos.
     for key in COLOR_KEYS:
         value = raw.get(key)
@@ -108,14 +100,19 @@ def validate_config(config, *, base=None):
         if not is_valid_hex(str(value)):
             errors.append(f"{key}: debe ser un HEX #RRGGBB válido")
 
+
+def _validate_font(raw, errors):
     # 2) Fonts allowlist.
     font = raw.get("font_family")
-    if font not in (None, ""):
-        from application.themes import is_allowed_font
+    if font in (None, ""):
+        return
+    from application.themes import is_allowed_font
 
-        if not is_allowed_font(str(font)):
-            errors.append("font_family: tipografía no permitida")
+    if not is_allowed_font(str(font)):
+        errors.append("font_family: tipografía no permitida")
 
+
+def _validate_media(raw, errors):
     # 3) Media: solo rutas locales (/media/...) o http(s) https.
     for key in MEDIA_KEYS:
         value = str(raw.get(key) or "").strip()
@@ -128,15 +125,33 @@ def validate_config(config, *, base=None):
             continue
         errors.append(f"{key}: debe ser una ruta /media/... o una URL http(s)")
 
+
+def _validate_opacity(raw, errors):
     # 4) Opacidad numérica en [0, 1].
     opacity_raw = raw.get("header_overlay_opacity")
-    if opacity_raw not in (None, ""):
-        try:
-            opacity = float(opacity_raw)
-            if not 0.0 <= opacity <= 1.0:
-                errors.append("header_overlay_opacity: debe estar entre 0 y 1")
-        except (TypeError, ValueError):
-            errors.append("header_overlay_opacity: debe ser un número entre 0 y 1")
+    if opacity_raw in (None, ""):
+        return
+    try:
+        opacity = float(opacity_raw)
+        if not 0.0 <= opacity <= 1.0:
+            errors.append("header_overlay_opacity: debe estar entre 0 y 1")
+    except (TypeError, ValueError):
+        errors.append("header_overlay_opacity: debe ser un número entre 0 y 1")
+
+
+def validate_config(config, *, base=None):
+    """Valida y normaliza una config visual.
+
+    Returns:
+        (normalized_config, errors) — errors vacío si la config es válida.
+    """
+    raw = dict(config or {})
+    errors: list[str] = []
+
+    _validate_colors(raw, errors)
+    _validate_font(raw, errors)
+    _validate_media(raw, errors)
+    _validate_opacity(raw, errors)
 
     if errors:
         return None, errors
@@ -169,6 +184,36 @@ def check_contrast(config):
     return violations
 
 
+def _legacy_branding(business_id, settings_row):
+    """Fila de branding legacy de business_settings (pasada o consultada)."""
+    if settings_row is None:
+        connection = get_connection()
+        try:
+            legacy = connection.execute(
+                """
+                SELECT logo_url, primary_color, secondary_color
+                FROM business_settings
+                WHERE business_id = ?
+                """,
+                (business_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+    else:
+        legacy = settings_row
+    return dict(legacy) if legacy is not None else None
+
+
+def _apply_legacy(base, legacy, *, only_missing):
+    for key in ("logo_url", "primary_color", "secondary_color"):
+        value = legacy.get(key)
+        if not value:
+            continue
+        if only_missing and base.get(key):
+            continue
+        base[key] = value
+
+
 def load_identity(business_id, settings_row=None):
     """Carga la config visual efectiva de un negocio.
 
@@ -188,24 +233,7 @@ def load_identity(business_id, settings_row=None):
         locked = []
 
     base = default_config()
-
-    # Legacy: la fila de settings pasada (o una consulta directa si no vino).
-    if settings_row is None:
-        connection = get_connection()
-        try:
-            legacy = connection.execute(
-                """
-                SELECT logo_url, primary_color, secondary_color
-                FROM business_settings
-                WHERE business_id = ?
-                """,
-                (business_id,),
-            ).fetchone()
-        finally:
-            connection.close()
-    else:
-        legacy = settings_row
-    legacy = dict(legacy) if legacy is not None else None
+    legacy = _legacy_branding(business_id, settings_row)
 
     if row:
         stored = _parse_json(row["config"], {})
@@ -213,20 +241,10 @@ def load_identity(business_id, settings_row=None):
             base.update({k: v for k, v in stored.items() if k in CONFIG_KEYS})
         # La identidad guardada es autoridad; el legacy solo completa huecos.
         if legacy:
-            if not base.get("logo_url") and legacy.get("logo_url"):
-                base["logo_url"] = legacy["logo_url"]
-            if not base.get("primary_color") and legacy.get("primary_color"):
-                base["primary_color"] = legacy["primary_color"]
-            if not base.get("secondary_color") and legacy.get("secondary_color"):
-                base["secondary_color"] = legacy["secondary_color"]
+            _apply_legacy(base, legacy, only_missing=True)
     elif legacy:
         # Sin identidad guardada: el branding legacy manda (pre-migración).
-        if legacy.get("primary_color"):
-            base["primary_color"] = legacy["primary_color"]
-        if legacy.get("secondary_color"):
-            base["secondary_color"] = legacy["secondary_color"]
-        if legacy.get("logo_url"):
-            base["logo_url"] = legacy["logo_url"]
+        _apply_legacy(base, legacy, only_missing=False)
 
     normalized = normalize_config(base, base=default_config())
     return normalized, locked
@@ -277,6 +295,14 @@ def _save_identity_locked(business_id, config, *, actor=None, enforce_locks=True
     if contrast_violations:
         return _denied("contrast_below_minimum", violations=contrast_violations)
 
+    if not _persist_identity(business_id, normalized, locked):
+        return _denied("storage_error")
+
+    return {"success": True, "config": normalized, "actor": actor}
+
+
+def _persist_identity(business_id, normalized, locked):
+    """Upsert transaccional de la identidad y espejo a business_settings."""
     connection = get_connection()
     try:
         if get_backend() != "postgresql":
@@ -315,12 +341,11 @@ def _save_identity_locked(business_id, config, *, actor=None, enforce_locks=True
             connection.rollback()
         except Exception:  # noqa: BLE001
             pass
-        logger.error("save_identity falló (business=%s): %s", business_id, exc)
-        return _denied("storage_error")
+        logger.exception("save_identity falló (business=%s): %s", business_id, exc)
+        return False
     finally:
         connection.close()
-
-    return {"success": True, "config": normalized, "actor": actor}
+    return True
 
 
 def save_locked_options(business_id, locked_options):
@@ -336,7 +361,7 @@ def save_locked_options(business_id, locked_options):
     try:
         set_visual_identity_locks_scoped(business_id, json.dumps(sorted(set(requested))))
     except Exception as exc:  # noqa: BLE001
-        logger.error("save_locked_options falló (business=%s): %s", business_id, exc)
+        logger.exception("save_locked_options falló (business=%s): %s", business_id, exc)
         return _denied("storage_error")
     return {"success": True, "locked_options": sorted(set(requested))}
 
