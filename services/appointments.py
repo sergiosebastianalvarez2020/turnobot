@@ -522,11 +522,11 @@ def validate_appointment_date(date, business_id, connection=None):
         else:
             appointment_date = datetime.strptime(date, "%Y-%m-%d").date()
 
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError):
         import logging
 
         logging.getLogger(__name__).error(
-            f"validate_appointment_date error: {e}, date={date}, type={type(date)}"
+            "validate_appointment_date error: no se pudo interpretar la fecha recibida"
         )
         return {"valid": False, "reason": "invalid_date"}
 

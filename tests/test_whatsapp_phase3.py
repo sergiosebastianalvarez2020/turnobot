@@ -149,6 +149,52 @@ class WhatsAppPhase3Tests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_webhook_challenge_valid_and_invalid(self):
+        valid = self.client.get(
+            "/webhooks/whatsapp",
+            query_string={
+                "hub.mode": "subscribe",
+                "hub.verify_token": "verify-phase3",
+                "hub.challenge": "challenge-123",
+            },
+        )
+        self.assertEqual(valid.status_code, 200)
+        self.assertEqual(valid.data, b"challenge-123")
+
+        invalid_queries = (
+            {"hub.mode": "subscribe", "hub.verify_token": "token-incorrecto", "hub.challenge": "x"},
+            {"hub.mode": "unsubscribe", "hub.verify_token": "verify-phase3", "hub.challenge": "x"},
+            {"hub.mode": "subscribe", "hub.challenge": "x"},
+        )
+        for query in invalid_queries:
+            with self.subTest(query=query):
+                invalid = self.client.get("/webhooks/whatsapp", query_string=query)
+                self.assertEqual(invalid.status_code, 403)
+
+    def test_webhook_rejects_invalid_signature_and_invalid_json(self):
+        raw = b'{"object": "whatsapp_business_account"}'
+        bad_signature = self.client.post(
+            "/webhooks/whatsapp", data=raw, headers={"X-Hub-Signature-256": "sha256=deadbeef"}
+        )
+        self.assertEqual(bad_signature.status_code, 403)
+
+        invalid_json = b"esto-no-es-json"
+        bad_json = self.client.post(
+            "/webhooks/whatsapp",
+            data=invalid_json,
+            headers={"X-Hub-Signature-256": _sign(invalid_json, "test-secret-phase3")},
+        )
+        self.assertEqual(bad_json.status_code, 400)
+
+    def test_flow_endpoint_unknown_token_returns_404(self):
+        body = json.dumps({"encrypted_aes_key": "x"}).encode()
+        resp = self.client.post(
+            "/webhooks/whatsapp/flows/token-inexistente",
+            data=body,
+            headers={"X-Hub-Signature-256": _sign(body, "test-secret-phase3")},
+        )
+        self.assertEqual(resp.status_code, 404)
+
     def test_unknown_account_is_quarantined_as_ignored(self):
         payload = {
             "object": "whatsapp_business_account",

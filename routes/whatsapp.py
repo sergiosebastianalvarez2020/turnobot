@@ -166,41 +166,41 @@ def webhook():
             and hmac.compare_digest(token, config["verify_token"])
         ):
             return challenge, 200, {"Content-Type": "text/plain"}
-        return "Forbidden", 403
+        return "Forbidden", 403, {}
     raw_body = request.get_data(cache=False, as_text=False)
     if not valid_meta_signature(raw_body, request.headers.get("X-Hub-Signature-256")):
-        return "Forbidden", 403
+        return "Forbidden", 403, {}
     try:
         payload = json.loads(raw_body)
         if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
-            return "Bad Request", 400
+            return "Bad Request", 400, {}
         process_whatsapp_webhook(payload, raw_body)
     except (ValueError, UnicodeDecodeError):
-        return "Bad Request", 400
-    return "", 200
+        return "Bad Request", 400, {}
+    return "", 200, {}
 
 
 def flow_endpoint(endpoint_token: str):
     raw_body = request.get_data(cache=False, as_text=False)
     if not valid_meta_signature(raw_body, request.headers.get("X-Hub-Signature-256")):
-        return "Forbidden", 403
+        return "Forbidden", 403, {}
     key_record = get_flow_key_by_endpoint_token(endpoint_token)
     if key_record is None:
-        return "Not Found", 404
+        return "Not Found", 404, {}
     try:
         body = json.loads(raw_body)
         if not isinstance(body, dict):
-            return "Bad Request", 400
+            return "Bad Request", 400, {}
     except (ValueError, UnicodeDecodeError):
-        return "Bad Request", 400
+        return "Bad Request", 400, {}
     try:
         private_pem = decrypt_secret(key_record["private_key_encrypted"])
         aes_key, iv, decrypted = decrypt_flow_request(private_pem, body)
     except FlowDecryptionError:
-        return "Decryption Failed", 421
+        return "Decryption Failed", 421, {}
     try:
         response_obj = handle_flow_action(int(key_record["business_id"]), decrypted)
     except FlowTokenError:
-        return "Unauthorized", 401
+        return "Unauthorized", 401, {}
     encrypted_b64 = encrypt_flow_response(aes_key, iv, response_obj)
     return encrypted_b64, 200, {"Content-Type": "text/plain"}
