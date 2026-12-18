@@ -25,6 +25,12 @@ MAX_NOTIFICATION_RETRIES = 5
 
 logger = logging.getLogger("turnobot.db")
 
+_BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
+_SELECT_FIRST_BUSINESS_ID = "SELECT id FROM businesses LIMIT 1"
+_BUSINESS_ID_REQUIRED = "business_id es obligatorio"
+_SELECT_LOYALTY_SETTINGS = "SELECT * FROM loyalty_settings WHERE business_id = ?"
+_ACTIVATE_USER_PASSWORD = "UPDATE users SET password_hash = ?, active = TRUE WHERE id = ?"
+
 
 def get_backend():
     """Devuelve la selección validada en Flask o resuelve el entorno fuera de Flask."""
@@ -371,7 +377,7 @@ def apply_migrations():
                 logger.info("Migración %s aplicada.", migration_file.name)
             except Exception as e:
                 connection.rollback()
-                logger.error("ERROR en migración %s: %s", migration_file.name, e)
+                logger.exception("ERROR en migración %s: %s", migration_file.name, e)
                 raise
 
     finally:
@@ -384,6 +390,41 @@ def init_database(backend=None):
         _init_postgresql()
     else:
         apply_migrations()
+
+
+def _pg_schema_is_complete(connection, expected_tables, expected_indexes):
+    existing_tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+        ).fetchall()
+    }
+    existing_indexes = {
+        row[0]
+        for row in connection.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
+        ).fetchall()
+    }
+
+    present_tables = expected_tables & existing_tables
+    present_indexes = expected_indexes & existing_indexes
+    if not (present_tables or present_indexes):
+        return False
+
+    missing_tables = sorted(expected_tables - existing_tables)
+    missing_indexes = sorted(expected_indexes - existing_indexes)
+    if missing_tables or missing_indexes:
+        details = []
+        if missing_tables:
+            details.append(f"tablas faltantes: {', '.join(missing_tables)}")
+        if missing_indexes:
+            details.append(f"índices faltantes: {', '.join(missing_indexes)}")
+        raise RuntimeError(
+            "Schema PostgreSQL parcial/incompleto; no se ejecuta el bootstrap "
+            "automáticamente (" + "; ".join(details) + ")"
+        )
+    return True
 
 
 def _init_postgresql():
@@ -400,46 +441,15 @@ def _init_postgresql():
         schema_path = BASE_DIR / "migrations_pg" / "001_initial_schema.sql"
         sql = schema_path.read_text(encoding="utf-8")
         expected_tables = set(
-            re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_]\w*)", sql, re.I)
+            re.findall(r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_]\w*)", sql, re.I)
         )
-        expected_indexes = set(
-            re.findall(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-zA-Z_]\w*)", sql, re.I)
-        )
+        expected_indexes = set(re.findall(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-z_]\w*)", sql, re.I))
         statements = split_sql_statements(sql)
 
         # This query starts the transaction that owns the lock. It stays held
         # through catalog inspection and the entire bootstrap.
         connection.execute("SELECT pg_advisory_xact_lock(?)", (_PG_SCHEMA_BOOTSTRAP_LOCK,))
-        existing_tables = {
-            row[0]
-            for row in connection.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
-            ).fetchall()
-        }
-        existing_indexes = {
-            row[0]
-            for row in connection.execute(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
-            ).fetchall()
-        }
-
-        present_tables = expected_tables & existing_tables
-        present_indexes = expected_indexes & existing_indexes
-        if present_tables or present_indexes:
-            missing_tables = sorted(expected_tables - existing_tables)
-            missing_indexes = sorted(expected_indexes - existing_indexes)
-            if missing_tables or missing_indexes:
-                details = []
-                if missing_tables:
-                    details.append(f"tablas faltantes: {', '.join(missing_tables)}")
-                if missing_indexes:
-                    details.append(f"índices faltantes: {', '.join(missing_indexes)}")
-                raise RuntimeError(
-                    "Schema PostgreSQL parcial/incompleto; no se ejecuta el bootstrap "
-                    "automáticamente (" + "; ".join(details) + ")"
-                )
-
+        if _pg_schema_is_complete(connection, expected_tables, expected_indexes):
             logger.info("Schema PostgreSQL completo; se omite bootstrap.")
             connection.rollback()
             return
@@ -458,7 +468,7 @@ def _init_postgresql():
         logger.info("Schema inicial PostgreSQL aplicado.")
     except Exception:
         connection.rollback()
-        logger.error("ERROR aplicando schema inicial PostgreSQL.", exc_info=True)
+        logger.exception("ERROR aplicando schema inicial PostgreSQL.")
         raise
     finally:
         connection.close()
@@ -498,7 +508,7 @@ def create_business_with_owner(name, email, password=None, slug=None):
 
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         if slug is not None:
             if connection.execute("SELECT 1 FROM businesses WHERE slug = ?", (slug,)).fetchone():
                 connection.rollback()
@@ -596,16 +606,16 @@ def get_active_services(business_id=None, connection=None):
         # En producción siempre se debe proveer business_id explícitamente
         fallback_connection = get_connection()
         try:
-            row = fallback_connection.execute("SELECT id FROM businesses LIMIT 1").fetchone()
+            row = fallback_connection.execute(_SELECT_FIRST_BUSINESS_ID).fetchone()
             if row:
                 business_id = row[0]
             else:
-                raise ValueError("business_id es obligatorio")
+                raise ValueError(_BUSINESS_ID_REQUIRED)
         finally:
             fallback_connection.close()
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     owns_connection = connection is None
     if owns_connection:
@@ -671,16 +681,16 @@ def get_business_settings(business_id=None, connection=None):
         # Fallback para compatibilidad con tests existentes
         fallback_connection = get_connection()
         try:
-            row = fallback_connection.execute("SELECT id FROM businesses LIMIT 1").fetchone()
+            row = fallback_connection.execute(_SELECT_FIRST_BUSINESS_ID).fetchone()
             if row:
                 business_id = row[0]
             else:
-                raise ValueError("business_id es obligatorio")
+                raise ValueError(_BUSINESS_ID_REQUIRED)
         finally:
             fallback_connection.close()
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     owns_connection = connection is None
     if owns_connection:
@@ -730,16 +740,16 @@ def get_weekly_schedule(day_of_week, business_id=None, connection=None):
         # Fallback para compatibilidad con tests existentes
         fallback_connection = get_connection()
         try:
-            row = fallback_connection.execute("SELECT id FROM businesses LIMIT 1").fetchone()
+            row = fallback_connection.execute(_SELECT_FIRST_BUSINESS_ID).fetchone()
             if row:
                 business_id = row[0]
             else:
-                raise ValueError("business_id es obligatorio")
+                raise ValueError(_BUSINESS_ID_REQUIRED)
         finally:
             fallback_connection.close()
 
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
 
     owns_connection = connection is None
     if owns_connection:
@@ -1145,6 +1155,19 @@ def update_weekly_schedule_scoped(
         connection.close()
 
 
+def _parse_schedule_time(value):
+    if not value:
+        return None
+    value = str(value).strip()
+    parts = value.split(":")
+    if len(parts) != 2:
+        raise ValueError(f"hora inválida: {value!r}")
+    hh, mm = int(parts[0]), int(parts[1])
+    if not (0 <= hh <= 23) or not (0 <= mm <= 59):
+        raise ValueError(f"hora inválida: {value!r}")
+    return hh * 60 + mm
+
+
 def _validate_weekly_schedule_entry(entry):
     """Valida una entrada de horario semanal antes de persistir.
 
@@ -1157,18 +1180,6 @@ def _validate_weekly_schedule_entry(entry):
         raise ValueError("day_of_week fuera de rango (0-6)")
 
     is_open = bool(entry.get("is_open"))
-
-    def _parse_time(value):
-        if not value:
-            return None
-        value = str(value).strip()
-        parts = value.split(":")
-        if len(parts) != 2:
-            raise ValueError(f"hora inválida: {value!r}")
-        hh, mm = int(parts[0]), int(parts[1])
-        if not (0 <= hh <= 23) or not (0 <= mm <= 59):
-            raise ValueError(f"hora inválida: {value!r}")
-        return hh * 60 + mm
 
     morning_start = entry.get("morning_start")
     morning_end = entry.get("morning_end")
@@ -1190,31 +1201,15 @@ def _validate_weekly_schedule_entry(entry):
             has_any = True
             if not start_val or not end_val:
                 raise ValueError("rango incompleto: falta start o end")
-            s = _parse_time(start_val)
-            e = _parse_time(end_val)
+            s = _parse_schedule_time(start_val)
+            e = _parse_schedule_time(end_val)
             if s >= e:
                 raise ValueError(f"start debe ser < end: {start_val!r} >= {end_val!r}")
     if not has_any:
         raise ValueError("is_open=True requiere al menos un rango horario")
 
 
-def save_weekly_schedules_scoped(business_id, schedules):
-    """Guarda los 7 días de horarios semanales de un negocio de forma atómica.
-
-    `schedules` es una lista de dicts con claves: day_of_week (0-6), is_open,
-    morning_start, morning_end, afternoon_start, afternoon_end.
-
-    ANTES de persistir, se validan todos los días (completo). Si algún día falla
-    la validación, se rechaza TODO el lote (no se persiste parcialmente). Si la
-    validación pasa, se aplica todo en una única transacción: un error de BD en
-    cualquier día revierte todo los demás. Así evita el estado parcial donde
-    algunos días se guardaron y otros no.
-
-    Devuelve True si se guardaron todos los días. Si algún día falla la
-    validación, lanza ValueError y no persiste ningún día.
-    """
-    if schedules is None:
-        raise ValueError("schedules no puede ser None")
+def _collect_validated_weekly_schedules(schedules, business_id):
     validated = []
     seen_days = set()
     for entry in schedules:
@@ -1236,10 +1231,31 @@ def save_weekly_schedules_scoped(business_id, schedules):
                 day,
             )
         )
+    return validated
+
+
+def save_weekly_schedules_scoped(business_id, schedules):
+    """Guarda los 7 días de horarios semanales de un negocio de forma atómica.
+
+    `schedules` es una lista de dicts con claves: day_of_week (0-6), is_open,
+    morning_start, morning_end, afternoon_start, afternoon_end.
+
+    ANTES de persistir, se validan todos los días (completo). Si algún día falla
+    la validación, se rechaza TODO el lote (no se persiste parcialmente). Si la
+    validación pasa, se aplica todo en una única transacción: un error de BD en
+    cualquier día revierte todo los demás. Así evita el estado parcial donde
+    algunos días se guardaron y otros no.
+
+    Devuelve True si se guardaron todos los días. Si algún día falla la
+    validación, lanza ValueError y no persiste ningún día.
+    """
+    if schedules is None:
+        raise ValueError("schedules no puede ser None")
+    validated = _collect_validated_weekly_schedules(schedules, business_id)
 
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         try:
             for is_open, ms, me, as_, ae, bid, day in validated:
                 if not is_open:
@@ -1404,7 +1420,7 @@ def claim_notification_scoped(
     connection = get_connection()
     try:
         now = datetime.datetime.now(datetime.UTC).isoformat(sep=" ", timespec="seconds")
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         connection.execute(
             """INSERT INTO notification_log
                (appointment_id, business_id, type, channel, destination,
@@ -1666,9 +1682,7 @@ def ensure_loyalty_settings_scoped(business_id):
     """
     connection = get_connection()
     try:
-        row = connection.execute(
-            "SELECT * FROM loyalty_settings WHERE business_id = ?", (business_id,)
-        ).fetchone()
+        row = connection.execute(_SELECT_LOYALTY_SETTINGS, (business_id,)).fetchone()
         if row is None:
             connection.execute(
                 """INSERT INTO loyalty_settings
@@ -1677,9 +1691,7 @@ def ensure_loyalty_settings_scoped(business_id):
                 (business_id,),
             )
             connection.commit()
-            row = connection.execute(
-                "SELECT * FROM loyalty_settings WHERE business_id = ?", (business_id,)
-            ).fetchone()
+            row = connection.execute(_SELECT_LOYALTY_SETTINGS, (business_id,)).fetchone()
         return dict(row) if row is not None else None
     finally:
         connection.close()
@@ -1689,9 +1701,7 @@ def get_loyalty_settings_scoped(business_id):
     """Devuelve la configuración de fidelización de un negocio (o None)."""
     connection = get_connection()
     try:
-        row = connection.execute(
-            "SELECT * FROM loyalty_settings WHERE business_id = ?", (business_id,)
-        ).fetchone()
+        row = connection.execute(_SELECT_LOYALTY_SETTINGS, (business_id,)).fetchone()
         return dict(row) if row is not None else None
     finally:
         connection.close()
@@ -1727,6 +1737,26 @@ def update_loyalty_settings_scoped(business_id, enabled, points_per_completed_ap
         connection.close()
 
 
+def _refresh_loyalty_account_aux(connection, row, email, name):
+    # Actualizar auxiliares (email/name) sin tocar la identidad.
+    new_email = (
+        email if (email and (row["customer_email"] or None) != email) else row["customer_email"]
+    )
+    new_name = name if (name and (row["customer_name"] or None) != name) else row["customer_name"]
+    if new_email != row["customer_email"] or new_name != row["customer_name"]:
+        connection.execute(
+            """UPDATE loyalty_accounts
+               SET customer_email = ?, customer_name = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ?""",
+            (new_email, new_name, row["id"]),
+        )
+        connection.commit()
+        row = connection.execute(
+            "SELECT * FROM loyalty_accounts WHERE id = ?", (row["id"],)
+        ).fetchone()
+    return row
+
+
 def get_or_create_loyalty_account_scoped(
     business_id, customer_phone, customer_name=None, customer_email=None
 ):
@@ -1749,26 +1779,7 @@ def get_or_create_loyalty_account_scoped(
             (business_id, phone),
         ).fetchone()
         if row is not None:
-            # Actualizar auxiliares (email/name) sin tocar la identidad.
-            new_email = (
-                email
-                if (email and (row["customer_email"] or None) != email)
-                else row["customer_email"]
-            )
-            new_name = (
-                name if (name and (row["customer_name"] or None) != name) else row["customer_name"]
-            )
-            if new_email != row["customer_email"] or new_name != row["customer_name"]:
-                connection.execute(
-                    """UPDATE loyalty_accounts
-                       SET customer_email = ?, customer_name = ?, updated_at = CURRENT_TIMESTAMP
-                       WHERE id = ?""",
-                    (new_email, new_name, row["id"]),
-                )
-                connection.commit()
-                row = connection.execute(
-                    "SELECT * FROM loyalty_accounts WHERE id = ?", (row["id"],)
-                ).fetchone()
+            row = _refresh_loyalty_account_aux(connection, row, email, name)
             return dict(row), False
 
         inserted = connection.execute(
@@ -2075,7 +2086,7 @@ def update_appointment_status_scoped(appointment_id, status, business_id):
         return False
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         try:
             fila = connection.execute(
                 "SELECT appointment_date, status FROM appointments WHERE id = ? AND business_id = ?",
@@ -2729,7 +2740,7 @@ def consume_invitation_atomically(business_id, token_hash, password_hash):
     """
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         row = connection.execute(
             """SELECT user_id FROM invitations
                WHERE business_id = ? AND token_hash = ?
@@ -2750,10 +2761,7 @@ def consume_invitation_atomically(business_id, token_hash, password_hash):
         if cursor.rowcount != 1:
             connection.rollback()
             return None
-        cursor = connection.execute(
-            "UPDATE users SET password_hash = ?, active = TRUE WHERE id = ?",
-            (password_hash, row["user_id"]),
-        )
+        cursor = connection.execute(_ACTIVATE_USER_PASSWORD, (password_hash, row["user_id"]))
         if cursor.rowcount != 1:
             connection.rollback()
             return None
@@ -2884,7 +2892,7 @@ def consume_password_reset_token(token_hash, password_hash):
     """
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         row = connection.execute(
             """SELECT user_id FROM password_reset_tokens
                WHERE token_hash = ?
@@ -2906,10 +2914,7 @@ def consume_password_reset_token(token_hash, password_hash):
         if cursor.rowcount != 1:
             connection.rollback()
             return None
-        cursor = connection.execute(
-            "UPDATE users SET password_hash = ?, active = TRUE WHERE id = ?",
-            (password_hash, row["user_id"]),
-        )
+        cursor = connection.execute(_ACTIVATE_USER_PASSWORD, (password_hash, row["user_id"]))
         if cursor.rowcount != 1:
             connection.rollback()
             return None
@@ -2944,7 +2949,7 @@ def consume_staff_invitation_atomically(business_id, token_hash, password_hash):
     """
     connection = get_connection()
     try:
-        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(_BEGIN_IMMEDIATE)
         row = connection.execute(
             """SELECT user_id, role_name FROM invitations
                WHERE business_id = ? AND token_hash = ?
@@ -2965,10 +2970,7 @@ def consume_staff_invitation_atomically(business_id, token_hash, password_hash):
         if cursor.rowcount != 1:
             connection.rollback()
             return None
-        connection.execute(
-            "UPDATE users SET password_hash = ?, active = TRUE WHERE id = ?",
-            (password_hash, row["user_id"]),
-        )
+        connection.execute(_ACTIVATE_USER_PASSWORD, (password_hash, row["user_id"]))
         role_id = connection.execute(
             "SELECT id FROM roles WHERE name = ?", (row["role_name"],)
         ).fetchone()
