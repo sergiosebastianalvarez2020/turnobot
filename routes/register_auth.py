@@ -2,7 +2,7 @@
 Registro de rutas de autenticación - login, logout y helpers de sesión.
 """
 
-from routes.auth import login, login_slug, logout, logout_slug
+from routes.auth import login, login_slug, logout, logout_slug, manual_capture_access
 
 
 def register(app):
@@ -23,4 +23,10 @@ def register(app):
     app.add_url_rule("/logout", endpoint="logout", view_func=logout, methods=["POST"])
     app.add_url_rule(
         "/b/<slug>/logout", endpoint="logout_slug", view_func=logout_slug, methods=["POST"]
+    )
+    app.add_url_rule(
+        "/b/<slug>/manual-access",
+        endpoint="manual_capture_access",
+        view_func=manual_capture_access,
+        methods=["GET"],
     )
