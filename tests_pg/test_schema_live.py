@@ -47,7 +47,7 @@ EXPECTED_TABLES = {
     "invitations",
     "loyalty_accounts",
     "loyalty_settings",
-"notification_log",
+    "notification_log",
     "notification_channels",
     "notification_queue",
     "notification_history",
