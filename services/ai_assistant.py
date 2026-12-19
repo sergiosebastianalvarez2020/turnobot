@@ -348,7 +348,10 @@ def execute_ai_assistant_tool(
 
     Rechaza cualquier herramienta mutante o no reconocida.
     """
-    business_id = _positive_business_id(business_id)
+    try:
+        business_id = _positive_business_id(business_id)
+    except ValueError:
+        return {"success": False, "error": "business_id inválido"}
 
     if name in MUTATING_TOOLS:
         return {

@@ -355,7 +355,9 @@ class TestNotificationsQueueService(AgendaModuleBase):
         task = claim_next_queued_task()
         self.assertIsNotNone(task)
         self.assertEqual(task["id"], task_id)
-        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["status"], "processing")
+        self.assertEqual(task["attempts"], 1)
+        self.assertTrue(task["updated_at"])
 
         # Marcar como enviada
         ok = mark_task_sent(task_id)
@@ -1142,11 +1144,24 @@ class TestAIAssistantMore(AgendaModuleBase):
     def test_invalid_business_id(self):
         from services.ai_assistant import execute_ai_assistant_tool
 
-        result = execute_ai_assistant_tool("get_service_popularity", {}, -1)
-        self.assertFalse(result["success"])
+        for invalid_business_id in (-1, 0, "abc", None):
+            result = execute_ai_assistant_tool("get_service_popularity", {}, invalid_business_id)
+            self.assertFalse(result["success"])
+            self.assertEqual(result["error"], "business_id inválido")
 
-        result2 = execute_ai_assistant_tool("get_service_popularity", {}, "abc")
-        self.assertFalse(result2["success"])
+    def test_invalid_business_id_does_not_execute_handler(self):
+        from unittest.mock import Mock, patch
+
+        import services.ai_assistant as ai_assistant
+
+        handler = Mock(return_value={"ok": True})
+        with patch.dict(
+            ai_assistant.AI_ASSISTANT_TOOL_HANDLERS, {"get_service_popularity": handler}
+        ):
+            result = ai_assistant.execute_ai_assistant_tool("get_service_popularity", {}, -1)
+
+        self.assertFalse(result["success"])
+        handler.assert_not_called()
 
 
 if __name__ == "__main__":

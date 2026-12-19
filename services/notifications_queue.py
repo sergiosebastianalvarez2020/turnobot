@@ -149,9 +149,19 @@ def claim_next_queued_task() -> dict[str, Any] | None:
         connection.commit()
         if cursor.rowcount != 1:
             return None
-        data = dict(row)
-        data["attempts"] = int(row["attempts"]) + 1
-        return data
+        updated = connection.execute(
+            """
+            SELECT id, business_id, channel, notification_type, destination,
+                   subject, payload_encrypted, idempotency_key, status, attempts,
+                   scheduled_at, created_at, updated_at
+            FROM notification_queue
+            WHERE id = ?
+            """,
+            (row["id"],),
+        ).fetchone()
+        if updated is None:
+            return None
+        return dict(updated)
     finally:
         connection.close()
 

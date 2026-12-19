@@ -156,5 +156,6 @@ def get_business_notification_email(business_id: int) -> str | None:
     settings = get_business_settings_scoped(business_id)
     if not settings:
         return None
-    email = settings.get("notification_email")
+    settings_dict = dict(settings)
+    email = settings_dict.get("notification_email")
     return email.strip() if email else None
