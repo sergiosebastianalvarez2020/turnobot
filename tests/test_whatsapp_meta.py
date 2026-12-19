@@ -220,6 +220,30 @@ def test_admin_onboarding_start_uses_authenticated_tenant_and_csrf(meta_db, monk
     assert row["session_hash"] == hashlib.sha256(b"admin-session-csrf-token-123456").hexdigest()
 
 
+@pytest.mark.parametrize(
+    "view_name,path",
+    [
+        ("onboarding_complete", "/admin/whatsapp/onboarding/complete"),
+        ("onboarding_cancel", "/admin/whatsapp/onboarding/cancel"),
+        ("onboarding_fail", "/admin/whatsapp/onboarding/fail"),
+        ("toggle_channel", "/admin/whatsapp/enabled"),
+        ("disconnect_channel", "/admin/whatsapp/disconnect"),
+    ],
+)
+def test_admin_whatsapp_routes_reject_bad_csrf(monkeypatch, view_name, path):
+    app = Flask(__name__)
+    app.secret_key = "test-only-secret"
+    app.add_url_rule(path, view_func=getattr(whatsapp_routes, view_name), methods=["POST"])
+    monkeypatch.setattr(whatsapp_routes, "_require_admin_membership", lambda: None)
+    monkeypatch.setattr(whatsapp_routes, "get_current_business_id", lambda: 1)
+    with app.test_client() as client:
+        with client.session_transaction() as browser_session:
+            browser_session["user_id"] = 1
+            browser_session["csrf_token"] = "admin-session-csrf-token-123456"
+        response = client.post(path, json={}, headers={"X-CSRF-Token": "wrong"})
+    assert response.status_code == 400
+
+
 def test_webhook_hmac_and_account_update_deduplicate_and_keep_unknown_tenant_null(
     meta_db, monkeypatch
 ):

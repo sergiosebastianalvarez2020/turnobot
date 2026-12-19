@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -365,6 +366,185 @@ class TestAdminInteligenciaPages(_AdminLoginBase):
         response = self.client.get("/admin/inteligencia/oportunidades")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("¿Cuánto cuesta el corte?", response.text)
+
+
+class TestAdminSlugRoutes(_AdminLoginBase):
+    """Rutas ``/b/<slug>/admin/...`` ejecutan ``_check_route_slug(slug)``."""
+
+    def test_slug_pages_cover_route_slug_check(self):
+        for path in (
+            "/b/el-corte/admin/recursos",
+            "/b/el-corte/admin/conocimiento",
+            "/b/el-corte/admin/conversaciones",
+            "/b/el-corte/admin/conversaciones/1",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertIn(response.status_code, (200, 302), path)
+
+    def test_slug_mismatch_aborts_404(self):
+        """Si el negocio resuelto no coincide con el slug de la URL, 404."""
+        import app as application
+
+        fake_business = {"id": 1, "name": "El Corte", "slug": "otro-slug"}
+        with mock.patch.object(application, "resolve_business", lambda slug=None: fake_business):
+            response = self.client.get("/b/el-corte/admin/recursos")
+        self.assertEqual(response.status_code, 404)
+
+    def test_slug_settings_requires_login(self):
+        """Sin sesión, la ruta con slug redirige al login (no filtra datos)."""
+        anonymous = self.app.test_client()
+        response = anonymous.post("/b/el-corte/admin/configuracion", data={})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+
+
+class TestAdminCsrfRejections(_AdminLoginBase):
+    """Cada acción admin rechaza un POST sin CSRF antes de tocar datos."""
+
+    def _post_without_csrf(self, path, *, json_request=False):
+        headers = {"Accept": "application/json"} if json_request else {}
+        return self.client.post(path, data={}, headers=headers)
+
+    def test_post_endpoints_reject_missing_csrf(self):
+        cases = [
+            ("/admin/servicios/guardar", False),
+            ("/admin/servicios/1/estado", False),
+            ("/admin/horarios/guardar", False),
+            ("/b/el-corte/admin/turnos/1/cancelar", True),
+            ("/admin/turnos/1/estado", True),
+            ("/admin/turnos/1/reprogramar", True),
+            ("/admin/turnos/1/reprogramar", False),
+            ("/admin/turnos/1/reprogramar/con-recurso", True),
+            ("/admin/turnos/1/reprogramar/con-recurso", False),
+            ("/admin/turnos/crear", False),
+            ("/admin/usuarios/1/rol", False),
+            ("/admin/usuarios/1/revocar", False),
+            ("/admin/usuarios/invitar-enlace", False),
+            ("/admin/fidelizacion/configuracion", False),
+            ("/b/el-corte/admin/fidelizacion/1/ajustar", False),
+            ("/admin/fidelizacion/recalcular", False),
+            ("/admin/fidelizacion/recompensas/1/estado", False),
+            ("/admin/recursos/crear", False),
+            ("/admin/recursos/1/estado", False),
+            ("/admin/conocimiento/crear", False),
+            ("/admin/conocimiento/1/editar", False),
+            ("/admin/conocimiento/1/eliminar", False),
+            ("/admin/conversaciones/1/resolver", False),
+            ("/admin/conversaciones/1/estado", False),
+            ("/admin/dominios/agregar", False),
+            ("/admin/dominios/1/rotar-token", False),
+            ("/admin/dominios/1/verificar", False),
+            ("/admin/dominios/1/tls", False),
+            ("/admin/dominios/1/activar", False),
+            ("/admin/dominios/1/desactivar", False),
+            ("/admin/dominios/1/revocar", False),
+            ("/admin/dominios/1/principal", False),
+        ]
+        for path, json_request in cases:
+            with self.subTest(path=path, json=json_request):
+                response = self._post_without_csrf(path, json_request=json_request)
+                self.assertEqual(response.status_code, 400, path)
+
+    def test_domain_actions_rate_limited(self):
+        """Con CSRF válido pero límite agotado, las acciones devuelven 429."""
+        csrf = self._admin_csrf()
+        with mock.patch("routes.business_domains._is_request_allowed", return_value=False):
+            for path in (
+                "/admin/dominios/1/rotar-token",
+                "/admin/dominios/1/verificar",
+                "/admin/dominios/1/tls",
+            ):
+                with self.subTest(path=path):
+                    response = self.client.post(path, data={"csrf_token": csrf})
+                    self.assertEqual(response.status_code, 429, path)
+
+
+class TestAdminBusinessSettingsValidation(_AdminLoginBase):
+    """Validaciones numéricas del formulario de configuración general."""
+
+    def _post_settings(self, **overrides):
+        data = {
+            "csrf_token": self._admin_csrf(),
+            "business_name": "El Corte",
+            "business_type": "Peluquería",
+            "business_initials": "EC",
+            "timezone": "UTC",
+            "slot_duration": "30",
+            "break_between_slots": "0",
+        }
+        data.update(overrides)
+        return self.client.post("/admin/configuracion", data=data)
+
+    def _assert_config_error(self, response):
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("config_error", response.headers["Location"])
+
+    def test_slot_duration_non_numeric_reports_error(self):
+        self._assert_config_error(self._post_settings(slot_duration="abc"))
+
+    def test_slot_duration_below_minimum_reports_error(self):
+        self._assert_config_error(self._post_settings(slot_duration="0"))
+
+    def test_break_between_slots_non_numeric_reports_error(self):
+        self._assert_config_error(self._post_settings(break_between_slots="x"))
+
+
+class TestAdminManualAppointmentValidation(_AdminLoginBase):
+    """Validaciones del alta manual de turnos desde el panel."""
+
+    def _create(self, *, json_request=False, **overrides):
+        data = {
+            "csrf_token": self._admin_csrf(),
+            "customer_name": "Cliente Manual",
+            "phone": "3838439001",
+            "service_name": "Corte",
+            "appointment_date": _next_open_day(),
+            "appointment_time": "09:00",
+        }
+        data.update(overrides)
+        headers = {"Accept": "application/json"} if json_request else {}
+        return self.client.post("/admin/turnos/crear", data=data, headers=headers)
+
+    def test_missing_required_fields_are_rejected(self):
+        for field in (
+            "customer_name",
+            "phone",
+            "service_name",
+            "appointment_date",
+            "appointment_time",
+        ):
+            with self.subTest(field=field):
+                response = self._create(json_request=True, **{field: ""})
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(response.get_json()["success"])
+
+    def test_html_error_redirects_with_message(self):
+        response = self._create(customer_name="")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("error_message", response.headers["Location"])
+
+    def test_unknown_service_is_rejected(self):
+        response = self._create(service_name="Servicio inexistente")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("error_message", response.headers["Location"])
+
+    def test_unknown_resource_is_rejected(self):
+        response = self._create(resource_id="999999")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("error_message", response.headers["Location"])
+
+    def test_inactive_resource_is_rejected(self):
+        resource_id = database.create_resource_scoped(1, "Silla inactiva")
+        database.set_resource_active_scoped(resource_id, 1, False)
+        response = self._create(resource_id=str(resource_id))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("error_message", response.headers["Location"])
+
+    def test_non_numeric_resource_id_is_ignored(self):
+        response = self._create(resource_id="no-es-un-id")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["success"])
 
 
 if __name__ == "__main__":

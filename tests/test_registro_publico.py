@@ -238,5 +238,47 @@ class TestRegistroPublico(RegistroPublicoBase):
         self.assertIn("sent=1", response.headers["Location"])
 
 
+class TestAuthPublicaRecuperacion(RegistroPublicoBase):
+    def test_forgot_post_csrf_invalido_devuelve_400(self):
+        response = self.client.post(
+            "/forgot", data={"email": "x@y.com", "csrf_token": "token-invalido"}
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_reset_post_csrf_invalido_devuelve_400(self):
+        with mock.patch(
+            "services.platform.get_reset_token", return_value={"user_email": "x@y.com"}
+        ):
+            response = self.client.post(
+                "/reset/token-de-prueba",
+                data={
+                    "csrf_token": "token-invalido",
+                    "password": "clave-segura-123",
+                    "password2": "clave-segura-123",
+                },
+            )
+        self.assertEqual(response.status_code, 400)
+
+    def test_reset_post_falla_de_servicio_muestra_error(self):
+        with (
+            mock.patch("services.platform.get_reset_token", return_value={"user_email": "x@y.com"}),
+            mock.patch(
+                "services.platform.reset_password",
+                return_value={"success": False, "reason": "expired"},
+            ),
+        ):
+            csrf = self._csrf_from(self._get_registro_form())
+            response = self.client.post(
+                "/reset/token-de-prueba",
+                data={
+                    "csrf_token": csrf,
+                    "password": "clave-segura-123",
+                    "password2": "clave-segura-123",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Enlace no válido o vencido.", response.text)
+
+
 if __name__ == "__main__":
     unittest.main()
