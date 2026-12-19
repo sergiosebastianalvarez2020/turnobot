@@ -20,6 +20,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import flask
 import pytest
@@ -132,6 +133,25 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
             "business_public_current_conversation_messages",
         ):
             self.assertIn(endpoint, endpoints)
+
+    def test_create_app_initializes_metrics_business_pool_once_for_postgresql(self):
+        env = {
+            "DATABASE_URL": "postgresql://app:secret@localhost:5432/turnobot",
+            "DB_BACKEND": "postgresql",
+            "FLASK_ENV": "development",
+            "PUBLIC_BASE_URL": "http://localhost",
+            "SECRET_KEY": "test-secret",
+        }
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("database.pg_pool.init_pg_pool", return_value=object()),
+            patch("database.pg_pool.register_pg_pool_teardown"),
+            patch("database.database.init_database"),
+            patch("application._init_metrics_business_pool_if_configured") as init_metrics,
+        ):
+            new_app = create_app()
+
+        init_metrics.assert_called_once_with(new_app)
 
     # C3 — Hooks + CSRF
     def test_create_app_registers_hooks_and_csrf(self):

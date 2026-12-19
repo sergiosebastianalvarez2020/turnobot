@@ -93,7 +93,7 @@ def get_metrics_business_connection():
     SQLite, por tanto se reutiliza la conexión directa.
     """
     if get_backend() == "postgresql":
-        from database.pg_pool import get_metrics_business_pg_pool
+        from database.pg_pool import PgConnectionProxy, get_metrics_business_pg_pool
 
         pool = get_metrics_business_pg_pool()
         if pool is None:
@@ -103,9 +103,10 @@ def get_metrics_business_connection():
                 "TURNOBOT_METRICS_BUSINESS_PG_URL no está configurada; "
                 "el pool de métricas comerciales permanece deshabilitado"
             )
-        # PgConnectionProxy traduce connection.close() -> pool.putconn()
+        # PgConnectionProxy adapta placeholders SQLite (?) a PostgreSQL (%s),
+        # expone filas por nombre y traduce connection.close() -> pool.putconn()
         # (ciclo de vida: checkout -> uso -> close -> devolución). Idempotente.
-        return pool.getconn()
+        return PgConnectionProxy(pool.getconn(), pool)
 
     # --- SQLite (default) ---
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
