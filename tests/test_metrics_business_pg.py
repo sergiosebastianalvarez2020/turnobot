@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import psycopg
 import pytest
@@ -685,14 +687,16 @@ def test_database_metrics_business_connection_fails_closed_or_checks_out(monkeyp
     with pytest.raises(pg_pool.MetricsBusinessPoolConfigError, match="permanece deshabilitado"):
         database.get_metrics_business_connection()
 
-    connection = object()
+    connection = MagicMock()
+    connection.autocommit = True
+    pool = MagicMock()
+    pool.getconn.return_value = connection
 
-    class Pool:
-        def getconn(self):
-            return connection
-
-    monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: Pool())
-    assert database.get_metrics_business_connection() is connection
+    monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: pool)
+    proxy = database.get_metrics_business_connection()
+    assert isinstance(proxy, pg_pool.PgConnectionProxy)
+    proxy.close()
+    pool.putconn.assert_called_once_with(connection)
 
 
 def test_metrics_postgres_client_aggregation_delegates_and_returns_only_counts(monkeypatch):
@@ -777,3 +781,90 @@ def test_metrics_business_connection_sqlite_path_and_pool_error(monkeypatch, tmp
     monkeypatch.setattr(pg_pool, "get_metrics_business_pg_pool", lambda: None)
     with pytest.raises(pg_pool.MetricsBusinessPoolConfigError):
         database.get_metrics_business_connection()
+
+
+def _metrics_app(app_url="postgresql://app:secret@localhost:5432/app"):
+    return SimpleNamespace(config={"DATABASE_URL": app_url})
+
+
+def test_startup_metrics_pool_skipped_without_dsn(monkeypatch):
+    from application import _init_metrics_business_pool_if_configured
+    from database import pg_pool
+
+    monkeypatch.delenv(pg_pool.METRICS_BUSINESS_PG_URL_ENV, raising=False)
+    monkeypatch.setattr(
+        pg_pool,
+        "init_metrics_business_pg_pool",
+        lambda **kwargs: pytest.fail("no debe inicializar métricas sin DSN"),
+    )
+
+    assert _init_metrics_business_pool_if_configured(_metrics_app()) is None
+
+
+def test_startup_metrics_pool_uses_existing_initializer_and_teardown(monkeypatch):
+    from application import _init_metrics_business_pool_if_configured
+    from database import pg_pool
+
+    app_url = "postgresql://app:secret@localhost:5432/app"
+    pool = MagicMock()
+    initialized = []
+    registered = []
+    monkeypatch.setenv(
+        pg_pool.METRICS_BUSINESS_PG_URL_ENV, "postgresql://metrics:secret@localhost:5432/metrics"
+    )
+    monkeypatch.setattr(
+        pg_pool,
+        "init_metrics_business_pg_pool",
+        lambda **kwargs: initialized.append(kwargs) or pool,
+    )
+    monkeypatch.setattr(
+        pg_pool, "register_metrics_business_pg_pool_teardown", lambda: registered.append(True)
+    )
+
+    assert _init_metrics_business_pool_if_configured(_metrics_app(app_url)) is pool
+    assert initialized == [{"app_url": app_url}]
+    pool.connection.return_value.__enter__.return_value.execute.assert_called_once_with("SELECT 1")
+    assert registered == [True]
+
+
+def test_startup_metrics_pool_config_error_is_logged_without_password(monkeypatch, caplog):
+    from application import _init_metrics_business_pool_if_configured
+    from database import pg_pool
+
+    error = pg_pool.MetricsBusinessPoolConfigError(
+        "DSN inválido: postgresql://metrics:supersecret@localhost/db"
+    )
+    monkeypatch.setenv(pg_pool.METRICS_BUSINESS_PG_URL_ENV, "postgresql://invalid")
+    monkeypatch.setattr(
+        pg_pool, "init_metrics_business_pg_pool", lambda **kwargs: (_ for _ in ()).throw(error)
+    )
+
+    with caplog.at_level("ERROR"):
+        assert _init_metrics_business_pool_if_configured(_metrics_app()) is None
+
+    assert "Métricas comerciales deshabilitadas" in caplog.text
+    assert "supersecret" not in caplog.text
+
+
+def test_startup_metrics_pool_probe_failure_closes_pool(monkeypatch):
+    from application import _init_metrics_business_pool_if_configured
+    from database import pg_pool
+
+    pool = MagicMock()
+    pool.connection.side_effect = RuntimeError("connection failed")
+    closed = []
+    monkeypatch.setenv(
+        pg_pool.METRICS_BUSINESS_PG_URL_ENV, "postgresql://metrics:secret@localhost:5432/metrics"
+    )
+    monkeypatch.setattr(pg_pool, "init_metrics_business_pg_pool", lambda **kwargs: pool)
+    monkeypatch.setattr(
+        pg_pool, "close_metrics_business_pg_pool", lambda target=None: closed.append(target)
+    )
+    monkeypatch.setattr(
+        pg_pool,
+        "register_metrics_business_pg_pool_teardown",
+        lambda: pytest.fail("no debe registrar teardown si falla la conexión"),
+    )
+
+    assert _init_metrics_business_pool_if_configured(_metrics_app()) is None
+    assert closed == [pool]

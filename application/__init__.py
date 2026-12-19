@@ -49,6 +49,52 @@ def fmt_datetime(value):
     return str(value)[:16].replace("T", " ")
 
 
+def _init_metrics_business_pool_if_configured(app):
+    """Inicializa el pool opcional de métricas comerciales sin bloquear el arranque.
+
+    El pool es independiente del pool principal y de los pools de métricas
+    globales/administrativas. Si el DSN no está configurado, las métricas quedan
+    deshabilitadas. Si la configuración o la conexión fallan, se registra el
+    error sin incluir credenciales y no se conserva un pool parcialmente usable.
+    El cierre se delega al mecanismo existente basado en atexit.
+    """
+    from database.pg_pool import (
+        METRICS_BUSINESS_PG_URL_ENV,
+        MetricsBusinessPoolConfigError,
+        close_metrics_business_pg_pool,
+        init_metrics_business_pg_pool,
+        register_metrics_business_pg_pool_teardown,
+        sanitize_database_url,
+    )
+
+    if not os.getenv(METRICS_BUSINESS_PG_URL_ENV):
+        return None
+
+    pool = None
+    try:
+        pool = init_metrics_business_pg_pool(app_url=app.config.get("DATABASE_URL"))
+        # Falla cerrada si el DSN es estructuralmente válido pero inutilizable.
+        with pool.connection() as connection:
+            connection.execute("SELECT 1")
+    except MetricsBusinessPoolConfigError as error:
+        if pool is not None:
+            close_metrics_business_pg_pool(pool)
+        logger.error(
+            "Métricas comerciales deshabilitadas por configuración: %s",
+            sanitize_database_url(str(error)),
+        )
+        return None
+    except Exception as error:
+        close_metrics_business_pg_pool(pool)
+        logger.error(
+            "No se pudo inicializar el pool de métricas comerciales (%s)", type(error).__name__
+        )
+        return None
+
+    register_metrics_business_pg_pool_teardown()
+    return pool
+
+
 def create_app():
     """Crea y configura la instancia Flask de la aplicación."""
     app = Flask(
@@ -77,6 +123,7 @@ def create_app():
             )
         # Cierre del pool al terminar el proceso (waitress + systemd/SIGTERM).
         register_pg_pool_teardown(app)
+        _init_metrics_business_pool_if_configured(app)
 
     from database.database import init_database
 
