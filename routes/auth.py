@@ -22,8 +22,11 @@ La migración es estructural: la lógica de negocio permanece idéntica;
 """
 
 import datetime
+import ipaddress
+import os
 import secrets
 from functools import wraps
+from urllib.parse import urlsplit
 
 from flask import abort, current_app, g, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -33,6 +36,7 @@ from application.requests import get_client_ip
 from application.session_crypto import _hash_session_token, _now_iso
 from database.database import (
     create_session_scoped,
+    get_membership_scoped,
     get_user_by_email_scoped,
     get_user_by_id_scoped,
     is_session_valid_scoped,
@@ -284,3 +288,100 @@ def logout_slug(slug):
         revoke_all_sessions_scoped(user_id)
     _clear_business_session()
     return redirect(url_for("login_slug", slug=business_slug))
+
+
+MANUAL_CAPTURE_ENV_VAR = "TURNOBOT_MANUAL_CAPTURE_LOGIN"
+MANUAL_CAPTURE_SLUG = "peluqueria-demo"
+MANUAL_CAPTURE_EMAIL = "demo@turnobot.local"
+_MANUAL_CAPTURE_DB_HOST = "127.0.0.1"
+_MANUAL_CAPTURE_DB_PORT = 55432
+_MANUAL_CAPTURE_DB_NAME = "turnobot_manual_test"
+
+
+def _is_loopback_address(value):
+    """Indica si ``value`` es una IP de loopback (IPv4 o IPv6)."""
+    try:
+        address = ipaddress.ip_address((value or "").strip())
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    return address.is_loopback
+
+
+def _is_loopback_hostname(value):
+    """Acepta localhost o una IP de loopback como nombre de host."""
+    if not value:
+        return False
+    hostname = value.strip().lower()
+    if hostname.startswith("[") and hostname.endswith("]"):
+        hostname = hostname[1:-1]
+    if hostname == "localhost":
+        return True
+    return _is_loopback_address(hostname)
+
+
+def _manual_capture_database_is_authorized():
+    """Exige la base manual, su host/puerto y un origen público de loopback."""
+    try:
+        database_url = urlsplit(current_app.config.get("DATABASE_URL") or "")
+        if (
+            database_url.hostname != _MANUAL_CAPTURE_DB_HOST
+            or database_url.port != _MANUAL_CAPTURE_DB_PORT
+            or database_url.path.strip("/") != _MANUAL_CAPTURE_DB_NAME
+        ):
+            return False
+        public_base_url = urlsplit(current_app.config.get("PUBLIC_BASE_URL") or "")
+    except ValueError:
+        return False
+    return _is_loopback_hostname(public_base_url.hostname)
+
+
+def _manual_capture_access_allowed():
+    """Habilita el acceso solo en el entorno local autorizado del manual.
+
+    Requiere activación explícita por entorno, modo desarrollo, PostgreSQL en
+    la base ``turnobot_manual_test`` de ``127.0.0.1:55432``, un origen público
+    de loopback y que la conexión entrante provenga de loopback. Cualquier
+    condición faltante deniega el acceso. En producción ``FLASK_ENV`` es
+    ``production`` y ``PUBLIC_BASE_URL`` no es loopback, por lo que la variable
+    de entorno por sí sola no habilita el mecanismo.
+    """
+    if os.getenv(MANUAL_CAPTURE_ENV_VAR) != MANUAL_CAPTURE_SLUG:
+        return False
+    if os.getenv("FLASK_ENV") != "development":
+        return False
+    if current_app.config.get("DB_BACKEND") != "postgresql":
+        return False
+    if not _manual_capture_database_is_authorized():
+        return False
+    if not _is_loopback_address(request.remote_addr):
+        return False
+    try:
+        request_hostname = urlsplit(request.host_url).hostname
+    except ValueError:
+        return False
+    return _is_loopback_hostname(request_hostname)
+
+
+def manual_capture_access(slug):
+    """Acceso temporal sin contraseña para capturas del manual local.
+
+    Solo funciona para el comercio y el owner exactos, y usa el mecanismo normal
+    de sesión (``_establish_session``). La ruta responde 404 si el entorno no
+    está autorizado, sin revelar si el comercio o el usuario existen.
+    """
+    if slug != MANUAL_CAPTURE_SLUG or not _manual_capture_access_allowed():
+        abort(404)
+    business = getattr(g, "current_business", None)
+    if not business or business.get("slug") != MANUAL_CAPTURE_SLUG:
+        abort(404)
+    user = get_user_by_email_scoped(MANUAL_CAPTURE_EMAIL)
+    if not user or not user["active"]:
+        abort(404)
+    membership = get_membership_scoped(user["id"], business["id"])
+    if not membership or membership["role_name"] != "owner":
+        abort(404)
+    _establish_session(user["id"])
+    return redirect(url_for("admin_slug", slug=business["slug"]))
