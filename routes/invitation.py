@@ -18,6 +18,10 @@ from services import platform as platform_service
 from services import visual_identity
 from services.notifications import send_staff_invitation_email
 
+_INVALID_REQUEST = "Solicitud no válida"
+_STAFF_INVITATION_TEMPLATE = "staff_invitation.html"
+_PUBLIC_INVITATION_TEMPLATE = "invitacion.html"
+
 
 def _invitation_frontend_config(business_id):
     """Config pública (branding + identidad visual) para las páginas de invitación."""
@@ -39,7 +43,7 @@ def staff_invitation(slug, token):
     invitation = platform_service.get_staff_invitation_for_business(business["id"], token)
     if invitation is None:
         return render_template(
-            "staff_invitation.html",
+            _STAFF_INVITATION_TEMPLATE,
             business_name=business["name"],
             invalid=True,
             public_frontend_config=_invitation_frontend_config(business["id"]),
@@ -47,7 +51,7 @@ def staff_invitation(slug, token):
 
     if request.method == "GET":
         return render_template(
-            "staff_invitation.html",
+            _STAFF_INVITATION_TEMPLATE,
             business_name=business["name"],
             invitation=invitation,
             error=None,
@@ -56,13 +60,13 @@ def staff_invitation(slug, token):
         )
 
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     password = request.form.get("password", "")
     password2 = request.form.get("password2", "")
     if password != password2:
         return render_template(
-            "staff_invitation.html",
+            _STAFF_INVITATION_TEMPLATE,
             business_name=business["name"],
             invitation=invitation,
             error="Las contraseñas no coinciden.",
@@ -77,7 +81,7 @@ def staff_invitation(slug, token):
         else:
             error = "Enlace no válido o vencido."
         return render_template(
-            "staff_invitation.html",
+            _STAFF_INVITATION_TEMPLATE,
             business_name=business["name"],
             invitation=invitation,
             error=error,
@@ -97,7 +101,7 @@ def public_invitation(slug, token):
     invitation = platform_service.get_invitation_for_business(business_id, token)
     if invitation is None:
         return render_template(
-            "invitacion.html",
+            _PUBLIC_INVITATION_TEMPLATE,
             business=business,
             invalid=True,
             public_frontend_config=_invitation_frontend_config(business_id),
@@ -105,7 +109,7 @@ def public_invitation(slug, token):
 
     if request.method == "GET":
         return render_template(
-            "invitacion.html",
+            _PUBLIC_INVITATION_TEMPLATE,
             business=business,
             invitation=invitation,
             error=None,
@@ -115,14 +119,14 @@ def public_invitation(slug, token):
 
     # POST: validar token antes que CSRF para que token vencido/usado devuelva 404
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     password = request.form.get("password", "")
     password2 = request.form.get("password2", "")
 
     if password != password2:
         return render_template(
-            "invitacion.html",
+            _PUBLIC_INVITATION_TEMPLATE,
             business=business,
             invitation=invitation,
             error="Las contraseñas no coinciden.",
@@ -138,7 +142,7 @@ def public_invitation(slug, token):
         else:
             error = "No se pudo aceptar la invitación."
         return render_template(
-            "invitacion.html",
+            _PUBLIC_INVITATION_TEMPLATE,
             business=business,
             invitation=invitation,
             error=error,
@@ -157,7 +161,7 @@ def admin_usuarios_invitar_enlace(slug=None):
     if denied:
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
-        return "Solicitud no válida", 400
+        return _INVALID_REQUEST, 400
 
     actor_user_id = session.get("user_id")
     business_id = get_current_business_id()

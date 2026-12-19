@@ -80,12 +80,10 @@ def test_d15_statement_timeout_triggers_rollback_and_reexecution(
 
         monkeypatch.setattr(pg_pool, "PG_STATEMENT_TIMEOUT", "1s")
 
-        try:
+        with pytest.raises(psycopg.errors.QueryCanceled) as exc_info:
             pgm.run_migrations(conninfo, migrations_dir=tmp_migrations, allow_external=True)
-            pytest.fail("Expected QueryCanceled due to statement timeout")
-        except psycopg.errors.QueryCanceled as e:
-            if "statement timeout" not in str(e) and "canceling statement" not in str(e):
-                raise
+        message = str(exc_info.value)
+        assert "statement timeout" in message or "canceling statement" in message
 
         # Verificar: tabla de la migración 002 NO existe
         tables = _public_tables(conninfo)

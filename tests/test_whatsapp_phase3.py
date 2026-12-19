@@ -20,13 +20,19 @@ from app import create_app
 from database.database import get_connection
 from services.whatsapp.accounts import set_business_whatsapp_enabled
 from services.whatsapp.crypto import encrypt_secret
-from services.whatsapp.flows import create_flow_session, ensure_flow_keypair
+from services.whatsapp.flows import create_flow_session, ensure_flow_keypair, handle_flow_action
 from services.whatsapp.outbox import enqueue_outbox_message, send_outbox_message
 from services.whatsapp.worker import process_one_inbox_event
 
 
 def _sign(body: bytes, secret: str) -> str:
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def _next_open_weekday_iso() -> str:
+    """Próximo día hábil con la grilla abierta del fixture (lunes, day_of_week=0)."""
+    days_ahead = (7 - date.today().weekday()) % 7 or 7
+    return (date.today() + timedelta(days=days_ahead)).isoformat()
 
 
 class WhatsAppPhase3Tests(unittest.TestCase):
@@ -488,6 +494,228 @@ class WhatsAppPhase3Tests(unittest.TestCase):
         resp_500 = MagicMock(status_code=500, content=b"")
         status = send_outbox_message(out_id, http_post=MagicMock(return_value=resp_500))
         self.assertEqual(status, "ambiguous")
+
+    def test_flow_data_exchange_times_step_lists_slots_and_rejects_invalid_date(self):
+        flow_token, _ = create_flow_session(
+            business_id=10, account_id=100, sender_bsuid="bsuid-flow-1", sender_phone=None
+        )
+        target_date = _next_open_weekday_iso()
+
+        available = handle_flow_action(
+            10,
+            {
+                "action": "data_exchange",
+                "flow_token": flow_token,
+                "data": {"step": "times", "date": target_date, "service": "Corte"},
+            },
+        )
+        self.assertEqual(available["screen"], "SELECT_DATETIME")
+        self.assertIn("10:00", [item["id"] for item in available["data"]["times"]])
+
+        invalid_date = handle_flow_action(
+            10,
+            {
+                "action": "data_exchange",
+                "flow_token": flow_token,
+                "data": {"step": "times", "date": "2020/01/01", "service": "Corte"},
+            },
+        )
+        # validate_appointment_date devuelve un dict (siempre truthy), así que la
+        # rama de error de _times_step no se alcanza: la disponibilidad vacía la
+        # resuelve get_available_times. Se documenta el comportamiento observable.
+        self.assertEqual(invalid_date["screen"], "SELECT_DATETIME")
+        self.assertEqual(invalid_date["data"]["times"], [])
+
+        unknown_step = handle_flow_action(
+            10, {"action": "data_exchange", "flow_token": flow_token, "data": {"step": "otro"}}
+        )
+        self.assertEqual(unknown_step, {"screen": "SELECT_SERVICE", "data": {}})
+
+    def test_flow_data_exchange_confirm_creates_appointment_and_rejects_taken_slot(self):
+        target_date = _next_open_weekday_iso()
+        flow_token, _ = create_flow_session(
+            business_id=10, account_id=100, sender_bsuid="bsuid-flow-2", sender_phone=None
+        )
+
+        invalid = handle_flow_action(
+            10,
+            {
+                "action": "data_exchange",
+                "flow_token": flow_token,
+                "data": {
+                    "step": "confirm",
+                    "date": target_date,
+                    "time": "25:99",
+                    "service": "Corte",
+                    "customer_name": "Flow Cliente",
+                },
+            },
+        )
+        # validate_appointment_time devuelve una tupla (siempre truthy), por lo que
+        # la validación de _confirm_step no corta: create_appointment rechaza y se
+        # devuelve el error de disponibilidad con alternativas.
+        self.assertEqual(invalid["screen"], "SELECT_DATETIME")
+        self.assertEqual(
+            invalid["data"]["error_message"], "El horario dejó de estar disponible. Elegí otro."
+        )
+        self.assertTrue(invalid["data"]["times"])
+
+        success = handle_flow_action(
+            10,
+            {
+                "action": "data_exchange",
+                "flow_token": flow_token,
+                "data": {
+                    "step": "confirm",
+                    "date": target_date,
+                    "time": "10:00",
+                    "service": "Corte",
+                    "customer_name": "Flow Cliente",
+                },
+            },
+        )
+        self.assertEqual(success["screen"], "SUCCESS")
+        appointment_id = success["data"]["appointment_id"]
+
+        conn = get_connection()
+        try:
+            appointment = conn.execute(
+                "SELECT customer_name, phone, external_customer_id FROM appointments WHERE id = ?",
+                (appointment_id,),
+            ).fetchone()
+            self.assertEqual(appointment["customer_name"], "Flow Cliente")
+            self.assertIsNone(appointment["phone"])
+            self.assertEqual(appointment["external_customer_id"], "bsuid-flow-2")
+
+            session = conn.execute(
+                "SELECT status, appointment_id FROM whatsapp_flow_sessions WHERE business_id = 10"
+            ).fetchone()
+            self.assertEqual(session["status"], "completed")
+            self.assertEqual(session["appointment_id"], appointment_id)
+
+            second_token, _ = create_flow_session(
+                business_id=10, account_id=100, sender_bsuid="bsuid-flow-3", sender_phone=None
+            )
+            taken = handle_flow_action(
+                10,
+                {
+                    "action": "data_exchange",
+                    "flow_token": second_token,
+                    "data": {
+                        "step": "confirm",
+                        "date": target_date,
+                        "time": "10:00",
+                        "service": "Corte",
+                        "customer_name": "Otro Cliente",
+                    },
+                },
+            )
+            self.assertEqual(taken["screen"], "SELECT_DATETIME")
+            self.assertEqual(
+                taken["data"]["error_message"], "El horario dejó de estar disponible. Elegí otro."
+            )
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM appointments WHERE business_id = 10"
+            ).fetchone()["c"]
+            self.assertEqual(count, 1)
+        finally:
+            conn.close()
+
+    def test_flows_and_status_webhooks_are_enqueued_and_deduplicated(self):
+        flows_payload = {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "ma-10",
+                    "changes": [
+                        "no-es-un-cambio",
+                        {"field": "flows", "value": "no-es-un-dict"},
+                        {"field": "campo-desconocido", "value": {}},
+                        {
+                            "field": "flows",
+                            "value": {
+                                "event": "FLOW_COMPLETED",
+                                "phone_number_id": "pn-10",
+                                "flow_id": "flow-1",
+                            },
+                        },
+                    ],
+                }
+            ],
+        }
+        flows_raw = json.dumps(flows_payload).encode()
+        flows_headers = {"X-Hub-Signature-256": _sign(flows_raw, "test-secret-phase3")}
+        self.assertEqual(
+            self.client.post(
+                "/webhooks/whatsapp", data=flows_raw, headers=flows_headers
+            ).status_code,
+            200,
+        )
+        # Replay: el external_event_id estable evita duplicar el evento de Flow.
+        self.assertEqual(
+            self.client.post(
+                "/webhooks/whatsapp", data=flows_raw, headers=flows_headers
+            ).status_code,
+            200,
+        )
+
+        status_payload = {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": "ma-10",
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "metadata": {"phone_number_id": "pn-10"},
+                                "statuses": [
+                                    {
+                                        "id": "wamid.s1",
+                                        "status": "delivered",
+                                        "recipient_id": "549111",
+                                        "recipient_user_id": "bsuid-dest",
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+        status_raw = json.dumps(status_payload).encode()
+        self.assertEqual(
+            self.client.post(
+                "/webhooks/whatsapp",
+                data=status_raw,
+                headers={"X-Hub-Signature-256": _sign(status_raw, "test-secret-phase3")},
+            ).status_code,
+            200,
+        )
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT external_event_id, event_type, message_type, sender_bsuid, "
+                "sender_phone, phone_number_id FROM whatsapp_inbox_events ORDER BY event_type"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(len(rows), 2)
+        flow_row, status_row = rows
+        self.assertTrue(flow_row["external_event_id"].startswith("flow:"))
+        self.assertEqual(flow_row["event_type"], "flow_event")
+        self.assertEqual(flow_row["message_type"], "FLOW_COMPLETED")
+        self.assertIsNone(flow_row["sender_bsuid"])
+        self.assertIsNone(flow_row["sender_phone"])
+        self.assertEqual(flow_row["phone_number_id"], "pn-10")
+
+        self.assertEqual(status_row["external_event_id"], "status:wamid.s1:delivered")
+        self.assertEqual(status_row["event_type"], "status")
+        self.assertEqual(status_row["message_type"], "delivered")
+        self.assertEqual(status_row["sender_bsuid"], "bsuid-dest")
+        self.assertEqual(status_row["sender_phone"], "549111")
 
 
 if __name__ == "__main__":

@@ -14,31 +14,74 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from database.pg_pool import resolve_database_backend, sanitize_database_url
 
 
-def build_config(app, logger=None):
-    """Configura la instancia Flask: secret, política de cookies, límites,
-    ProxyFix, lifetime de sesión y configuración de base de datos. Devuelve los
-    valores re-exportados por app."""
-    if os.getenv("FLASK_ENV") == "production" and not os.getenv("SECRET_KEY"):
-        raise RuntimeError("SECRET_KEY es obligatoria en producción")
-
-    app.secret_key = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
-    admin_password_hash = os.getenv("ADMIN_PASSWORD_HASH")
-    admin_password = os.getenv("ADMIN_PASSWORD")
-    if os.getenv("FLASK_ENV") == "production" and admin_password:
+def _check_admin_credentials(logger, admin_password_hash, admin_password):
+    production = os.getenv("FLASK_ENV") == "production"
+    if production and admin_password:
         raise RuntimeError("ADMIN_PASSWORD fue eliminado; use ADMIN_PASSWORD_HASH")
     if not admin_password_hash and logger is not None:
         logger.warning(
             "ADMIN_PASSWORD_HASH no está configurada: acceso administrativo deshabilitado"
         )
-    if os.getenv("FLASK_ENV") == "production" and (
-        not admin_password_hash or os.getenv("COOKIE_SECURE") != "1"
-    ):
+    if production and (not admin_password_hash or os.getenv("COOKIE_SECURE") != "1"):
         raise RuntimeError("ADMIN_PASSWORD_HASH es obligatoria en producción")
-    if os.getenv("FLASK_ENV") == "production" and not os.getenv("SMTP_HOST") and logger is not None:
+    if production and not os.getenv("SMTP_HOST") and logger is not None:
         logger.warning(
             "SMTP_HOST no está configurada: las notificaciones de turnos no se enviarán por email. "
             "Configure SMTP_HOST/SMTP_USER/SMTP_PASSWORD e incree el servidor."
         )
+
+
+def _public_base_url(production: bool) -> str:
+    public_base_url = (os.getenv("PUBLIC_BASE_URL") or "").strip()
+    if production and not public_base_url:
+        raise RuntimeError("PUBLIC_BASE_URL es obligatoria en producción")
+    if not public_base_url:
+        public_base_url = "http://localhost"
+    parsed = urlsplit(public_base_url)
+    try:
+        invalid_port = parsed.port == 0
+    except ValueError:
+        invalid_port = True
+    if invalid_port:
+        raise RuntimeError("PUBLIC_BASE_URL debe ser un origen HTTP(S) válido")
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or any(char.isspace() for char in public_base_url)
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or (production and parsed.scheme != "https")
+    ):
+        raise RuntimeError("PUBLIC_BASE_URL debe ser un origen HTTP(S) válido; HTTPS en producción")
+    return public_base_url.rstrip("/")
+
+
+def _trusted_proxy_count() -> int:
+    try:
+        count = int(os.getenv("TRUSTED_PROXY_COUNT", "0"))
+    except ValueError as error:
+        raise RuntimeError("TRUSTED_PROXY_COUNT debe ser un entero >= 0") from error
+    if count < 0:
+        raise RuntimeError("TRUSTED_PROXY_COUNT debe ser un entero >= 0")
+    return count
+
+
+def build_config(app, logger=None):
+    """Configura la instancia Flask: secret, política de cookies, límites,
+    ProxyFix, lifetime de sesión y configuración de base de datos. Devuelve los
+    valores re-exportados por app."""
+    production = os.getenv("FLASK_ENV") == "production"
+    if production and not os.getenv("SECRET_KEY"):
+        raise RuntimeError("SECRET_KEY es obligatoria en producción")
+
+    app.secret_key = os.getenv("SECRET_KEY") or secrets.token_urlsafe(32)
+    admin_password_hash = os.getenv("ADMIN_PASSWORD_HASH")
+    admin_password = os.getenv("ADMIN_PASSWORD")
+    _check_admin_credentials(logger, admin_password_hash, admin_password)
 
     # Configuración del backend de Base de Datos (Fase 4C)
     raw_db_url = os.getenv("DATABASE_URL")
@@ -49,33 +92,7 @@ def build_config(app, logger=None):
     app.config["DATABASE_URL_SANITIZED"] = sanitized_db_url
     app.config["DB_BACKEND"] = db_backend
 
-    public_base_url = (os.getenv("PUBLIC_BASE_URL") or "").strip()
-    production = os.getenv("FLASK_ENV") == "production"
-    if production and not public_base_url:
-        raise RuntimeError("PUBLIC_BASE_URL es obligatoria en producción")
-    if not public_base_url:
-        public_base_url = "http://localhost"
-    parsed_public_url = urlsplit(public_base_url)
-    try:
-        invalid_port = parsed_public_url.port == 0
-    except ValueError:
-        invalid_port = True
-    if invalid_port:
-        raise RuntimeError("PUBLIC_BASE_URL debe ser un origen HTTP(S) válido")
-    if (
-        parsed_public_url.scheme not in {"http", "https"}
-        or not parsed_public_url.netloc
-        or not parsed_public_url.hostname
-        or parsed_public_url.username
-        or parsed_public_url.password
-        or any(char.isspace() for char in public_base_url)
-        or parsed_public_url.path not in {"", "/"}
-        or parsed_public_url.query
-        or parsed_public_url.fragment
-        or (production and parsed_public_url.scheme != "https")
-    ):
-        raise RuntimeError("PUBLIC_BASE_URL debe ser un origen HTTP(S) válido; HTTPS en producción")
-    app.config["PUBLIC_BASE_URL"] = public_base_url.rstrip("/")
+    app.config["PUBLIC_BASE_URL"] = _public_base_url(production)
 
     if db_backend == "postgresql" and logger is not None:
         logger.info("Configurado backend PostgreSQL con URL %s", sanitized_db_url)
@@ -90,12 +107,7 @@ def build_config(app, logger=None):
     # X-Forwarded-* is trusted only when an explicitly configured reverse proxy is
     # in front of the application.  With the default of zero, request.remote_addr
     # remains the peer address and client-supplied forwarding headers are ignored.
-    try:
-        trusted_proxy_count = int(os.getenv("TRUSTED_PROXY_COUNT", "0"))
-    except ValueError as error:
-        raise RuntimeError("TRUSTED_PROXY_COUNT debe ser un entero >= 0") from error
-    if trusted_proxy_count < 0:
-        raise RuntimeError("TRUSTED_PROXY_COUNT debe ser un entero >= 0")
+    trusted_proxy_count = _trusted_proxy_count()
     if trusted_proxy_count:
         app.wsgi_app = ProxyFix(
             app.wsgi_app,

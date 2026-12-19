@@ -26,14 +26,16 @@ def test_domain_lifecycle_and_constraints(pg_pool, pg_seed, monkeypatch):
     domain = get_business_domain(business_id, domain_id)
     assert domain["verification_status"] == "pending"
 
+    uppercase_hostname = hostname.upper()
     with pytest.raises(sqlite3.IntegrityError):
-        create_business_domain(business_id, hostname.upper(), "another-token")
+        create_business_domain(business_id, uppercase_hostname, "another-token")
 
-    with pytest.raises(psycopg.errors.CheckViolation):
-        with psycopg.connect(pg_seed["url"]) as connection:
+    with psycopg.connect(pg_seed["url"]) as connection:
+        with pytest.raises(psycopg.errors.CheckViolation):
             connection.execute(
                 "UPDATE business_domains SET is_active = TRUE WHERE id = %s", (domain_id,)
             )
+        connection.rollback()
 
     assert verify_business_domain(business_id, domain_id, "hash-token")
     assert set_business_domain_tls_status(business_id, domain_id, "verified")
@@ -48,11 +50,12 @@ def test_domain_lifecycle_and_constraints(pg_pool, pg_seed, monkeypatch):
     assert set_business_domain_tls_status(business_id, second_domain_id, "verified")
     assert set_business_domain_active(business_id, second_domain_id, True)
 
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        with psycopg.connect(pg_seed["url"]) as connection:
+    with psycopg.connect(pg_seed["url"]) as connection:
+        with pytest.raises(psycopg.errors.UniqueViolation):
             connection.execute(
                 "UPDATE business_domains SET is_primary = TRUE WHERE id = %s", (second_domain_id,)
             )
+        connection.rollback()
 
     assert set_primary_business_domain(business_id, second_domain_id)
     assert get_primary_business_domain(business_id) == second_hostname

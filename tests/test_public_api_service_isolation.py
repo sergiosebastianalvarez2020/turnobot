@@ -1342,6 +1342,329 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
         nombres = [item["nombre"] for item in data["servicios"]]
         self.assertEqual(nombres, ["Corte", "Corte + barba", "Barba"])
 
+    # ------------------------------------------------------------------
+    # Cobertura de ramas verificables de routes/public_api.py
+    # ------------------------------------------------------------------
+
+    def _chat_post(self, payload):
+        return self.client.post("/b/business-a/chat", json=payload)
+
+    def test_chat_rechaza_mensaje_no_texto(self):
+        response = self._chat_post({"message": 123})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El mensaje debe ser texto.")
+
+    def test_chat_rechaza_historial_que_no_es_lista(self):
+        response = self._chat_post({"message": "hola", "conversation": "no-es-lista"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El historial no es válido.")
+
+    def test_chat_rechaza_item_de_historial_invalido(self):
+        response = self._chat_post(
+            {"message": "hola", "conversation": [{"role": "system", "content": "x"}]}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El historial no es válido.")
+
+    def test_chat_rechaza_mensaje_vacio(self):
+        response = self._chat_post({"message": "   "})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "No se recibió ningún mensaje.")
+
+    def test_chat_rechaza_mensaje_demasiado_largo(self):
+        response = self._chat_post({"message": "x" * (application.MAX_MESSAGE_LENGTH + 1)})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El mensaje es demasiado largo.")
+
+    def test_chat_rechaza_json_invalido(self):
+        response = self.client.post(
+            "/b/business-a/chat", data="{no es json", content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El cuerpo JSON no es válido.")
+
+    def test_chat_rate_limit_responde_429(self):
+        with patch.object(application, "is_chat_request_allowed", return_value=False):
+            response = self._chat_post({"message": "hola"})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_chat_phone_rate_limit_responde_429(self):
+        with (
+            patch.object(application, "is_chat_request_allowed", return_value=True),
+            patch.object(application, "is_chat_phone_request_allowed", return_value=False),
+        ):
+            response = self._chat_post({"message": "hola", "customer_phone": "123456789"})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_api_reservar_rechaza_nombre_o_telefono_no_texto(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar",
+            json={
+                "nombre": 123,
+                "telefono": "123456789",
+                "servicio": "Corte",
+                "fecha": self.valid_date,
+                "hora": "09:00",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "Nombre y teléfono deben ser texto.")
+
+    def test_api_reservar_email_no_texto_se_ignora_y_reserva(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar", json=self._reservation_payload("Corte", email=123)
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+
+    def test_api_reservar_rechaza_nombre_vacio(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar", json=self._reservation_payload("Corte", name="   ")
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El nombre y apellido son obligatorios.")
+
+    def test_api_reservar_rechaza_telefono_vacio(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar", json=self._reservation_payload("Corte", phone="   ")
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El teléfono es obligatorio.")
+
+    def test_api_reservar_rechaza_email_invalido(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar",
+            json=self._reservation_payload("Corte", email="no-es-email"),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El email no es válido.")
+
+    def test_api_reservar_rechaza_fecha_u_hora_faltante(self):
+        payload = self._reservation_payload("Corte")
+        payload.pop("fecha")
+        response = self.client.post("/b/business-a/api/reservar", json=payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "La fecha y el horario son obligatorios.")
+
+    def test_api_reservar_resource_id_no_positivo_se_ignora(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar", json=self._reservation_payload("Corte", resource_id=0)
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+        self.assertNotIn("resource_id", response.get_json())
+
+    def test_api_reservar_idempotency_key_no_texto_se_ignora(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar",
+            json=self._reservation_payload("Corte", idempotency_key=123),
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+
+    def test_api_reservar_rechaza_json_invalido(self):
+        response = self.client.post(
+            "/b/business-a/api/reservar", data="{no es json", content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El cuerpo JSON no es válido.")
+
+    def test_api_reservar_rate_limit_responde_429(self):
+        with patch.object(application, "is_api_request_allowed", return_value=False):
+            response = self.client.post(
+                "/b/business-a/api/reservar", json=self._reservation_payload("Corte")
+            )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_api_reservar_error_interno_desconocido_responde_500(self):
+        with patch(
+            "routes.public_api.create_appointment",
+            return_value={"success": False, "reason": "reason-desconocido"},
+        ):
+            response = self.client.post(
+                "/b/business-a/api/reservar", json=self._reservation_payload("Corte")
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.get_json()["code"], "INTERNAL_ERROR")
+
+    def test_api_reservar_falla_de_email_no_rompe_la_reserva(self):
+        with patch.object(
+            application, "send_confirmation_email", side_effect=RuntimeError("smtp caído")
+        ):
+            response = self.client.post(
+                "/b/business-a/api/reservar", json=self._reservation_payload("Corte")
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+
+    def test_api_cancelar_rate_limit_responde_429(self):
+        with patch.object(application, "is_api_request_allowed", return_value=False):
+            response = self.client.post("/b/business-a/api/cancelar", json={})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_api_cancelar_rechaza_json_invalido(self):
+        response = self.client.post(
+            "/b/business-a/api/cancelar", data="{no es json", content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El cuerpo JSON no es válido.")
+
+    def test_api_cancelar_rechaza_telefono_faltante(self):
+        response = self.client.post(
+            "/b/business-a/api/cancelar",
+            json={"appointment_id": 1, "management_token": "tok", "customer_name": "A"},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El teléfono es obligatorio.")
+
+    def test_api_reprogramar_rechaza_appointment_id_faltante(self):
+        response = self.client.post("/b/business-a/api/reprogramar", json={})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "Falta el ID del turno.")
+
+    def test_api_reprogramar_rechaza_fecha_u_hora_faltante(self):
+        response = self.client.post(
+            "/b/business-a/api/reprogramar",
+            json={
+                "appointment_id": 1,
+                "telefono": "111111111",
+                "customer_name": "A",
+                "management_token": "tok",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "La nueva fecha y hora son obligatorias.")
+
+    def test_api_reprogramar_rechaza_telefono_faltante(self):
+        response = self.client.post(
+            "/b/business-a/api/reprogramar",
+            json={
+                "appointment_id": 1,
+                "nueva_fecha": self.valid_date,
+                "nueva_hora": "10:00",
+                "customer_name": "A",
+                "management_token": "tok",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El teléfono es obligatorio.")
+
+    def test_api_reprogramar_rechaza_nombre_cliente_faltante(self):
+        response = self.client.post(
+            "/b/business-a/api/reprogramar",
+            json={
+                "appointment_id": 1,
+                "nueva_fecha": self.valid_date,
+                "nueva_hora": "10:00",
+                "telefono": "111111111",
+                "management_token": "tok",
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El nombre del cliente es obligatorio.")
+
+    def test_api_reprogramar_rate_limit_responde_429(self):
+        with patch.object(application, "is_api_request_allowed", return_value=False):
+            response = self.client.post("/b/business-a/api/reprogramar", json={})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_api_reprogramar_rechaza_json_invalido(self):
+        response = self.client.post(
+            "/b/business-a/api/reprogramar", data="{no es json", content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El cuerpo JSON no es válido.")
+
+    def test_api_puntos_rate_limit_responde_429(self):
+        with patch.object(application, "is_api_request_allowed", return_value=False):
+            response = self.client.get("/b/business-a/api/puntos")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def test_api_disponibilidad_rate_limit_responde_429(self):
+        with patch.object(application, "is_api_request_allowed", return_value=False):
+            response = self.client.get(f"/b/business-a/api/disponibilidad/{self.valid_date}")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "RATE_LIMITED")
+
+    def _manage_url(self, appointment_id):
+        return f"/b/business-a/turno/{self._token(appointment_id)}?id={appointment_id}"
+
+    def test_manage_turno_get_renderiza_turno(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        response = self.client.get(self._manage_url(appointment_id))
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertIn("Cliente A", body)
+        self.assertIn('value="cancelar"', body)
+
+    def test_manage_turno_post_cancela_el_turno(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        response = self.client.post(
+            self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("cancelado correctamente", response.get_data(as_text=True))
+        self.assertEqual(
+            self._query("SELECT status FROM appointments WHERE id = %s", (appointment_id,))[0][
+                "status"
+            ],
+            "cancelled",
+        )
+
+    def test_manage_turno_post_cancelar_dos_veces_reporta_error(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        self.client.post(
+            self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
+        )
+        second = self.client.post(
+            self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertIn("No se pudo cancelar el turno", second.get_data(as_text=True))
+
+    def test_manage_turno_post_reprograma_el_turno(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        response = self.client.post(
+            self._manage_url(appointment_id),
+            data={
+                "action": "reprogramar",
+                "id": appointment_id,
+                "fecha": self.valid_date,
+                "hora": "10:00",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("reprogramado correctamente", response.get_data(as_text=True))
+        self.assertEqual(
+            fmt_time(
+                self._query(
+                    "SELECT appointment_time FROM appointments WHERE id = %s", (appointment_id,)
+                )[0]["appointment_time"]
+            ),
+            "10:00",
+        )
+
+    def test_manage_turno_post_canje_sin_fidelizacion_informa_error(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        response = self.client.post(
+            self._manage_url(appointment_id), data={"action": "canjear", "id": appointment_id}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("No se pudo realizar el canje", response.get_data(as_text=True))
+
+    def test_manage_turno_post_accion_desconocida_no_falla(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        response = self.client.post(
+            self._manage_url(appointment_id), data={"action": "otra", "id": appointment_id}
+        )
+        self.assertEqual(response.status_code, 200)
+
 
 class TestPublicApiAvailabilityIsolation(unittest.TestCase, PostgreSQLTestCase):
     def setUp(self):

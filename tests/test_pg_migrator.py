@@ -17,7 +17,6 @@ import database.pg_migrator as pgm
 @pytest.fixture(autouse=True)
 def pg_test_env():
     """Tests puros con mocks: sin PostgreSQL real, sin skip funcional del conftest."""
-    yield
 
 
 BASELINE_SQL = (
@@ -250,15 +249,17 @@ def test_plan_complete_baseline_is_adopted(tmp_path):
 def test_plan_partial_baseline_raises(tmp_path):
     conn = _FakeConnection(tables={"businesses"}, indexes=set())
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationError, match="parcial"):
-        pgm.plan_migrations(conn, _baseline_dir(tmp_path), allow_external=True)
+        pgm.plan_migrations(conn, migrations_dir, allow_external=True)
 
 
 def test_plan_partial_when_only_index_present_raises(tmp_path):
     conn = _FakeConnection(tables=set(), indexes={"idx_businesses"})
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationError, match="parcial"):
-        pgm.plan_migrations(conn, _baseline_dir(tmp_path), allow_external=True)
+        pgm.plan_migrations(conn, migrations_dir, allow_external=True)
 
 
 def test_plan_pending_only_new_versions(tmp_path):
@@ -277,8 +278,9 @@ def test_plan_pending_only_new_versions(tmp_path):
 def test_plan_detects_checksum_change(tmp_path):
     conn = _FakeConnection(has_metadata=True, applied=[(1, "001_initial_schema.sql", "0" * 64)])
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationError, match="Checksum"):
-        pgm.plan_migrations(conn, _baseline_dir(tmp_path), allow_external=True)
+        pgm.plan_migrations(conn, migrations_dir, allow_external=True)
 
 
 def test_plan_detects_renamed_migration_with_same_checksum(tmp_path):
@@ -291,8 +293,9 @@ def test_plan_detects_renamed_migration_with_same_checksum(tmp_path):
         has_metadata=True, applied=[(1, "001_otro_nombre.sql", _sha256(BASELINE_SQL))]
     )
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationError, match="Nombre"):
-        pgm.plan_migrations(conn, _baseline_dir(tmp_path), allow_external=True)
+        pgm.plan_migrations(conn, migrations_dir, allow_external=True)
 
 
 def test_plan_accepts_matching_name_and_checksum(tmp_path):
@@ -316,8 +319,9 @@ def test_plan_detects_unknown_applied_version(tmp_path):
         ],
     )
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationError, match="no conoce"):
-        pgm.plan_migrations(conn, _baseline_dir(tmp_path), allow_external=True)
+        pgm.plan_migrations(conn, migrations_dir, allow_external=True)
 
 
 def test_plan_detects_non_contiguous_registry(tmp_path):
@@ -411,9 +415,10 @@ def test_migration_lock_timeout_is_migration_error():
 def test_acquire_lock_timeout_raises_without_touching_schema(tmp_path):
     conn = _FakeConnection(lock_available=False)
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationLockTimeout, match="advisory lock"):
         pgm.apply_pending_migrations(
-            conn, migrations_dir=_baseline_dir(tmp_path), lock_timeout=0.05, allow_external=True
+            conn, migrations_dir=migrations_dir, lock_timeout=0.05, allow_external=True
         )
 
     assert any("PG_TRY_ADVISORY_LOCK" in sql.upper() for sql, _ in conn.calls)
@@ -426,10 +431,9 @@ def test_acquire_lock_uses_default_timeout_when_not_specified(monkeypatch, tmp_p
     monkeypatch.setattr(pgm.time, "sleep", lambda _s: None)
     conn = _FakeConnection(lock_available=False)
 
+    migrations_dir = _baseline_dir(tmp_path)
     with pytest.raises(pgm.MigrationLockTimeout):
-        pgm.apply_pending_migrations(
-            conn, migrations_dir=_baseline_dir(tmp_path), allow_external=True
-        )
+        pgm.apply_pending_migrations(conn, migrations_dir=migrations_dir, allow_external=True)
 
 
 def test_acquire_lock_success_uses_shared_session_key(tmp_path):

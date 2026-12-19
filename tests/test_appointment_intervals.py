@@ -99,45 +99,32 @@ class BaseIntervalTest(unittest.TestCase, PostgreSQLTestCase):
 
 
 class TestDurationAndEnd(BaseIntervalTest):
-    def test_duracion_20(self):
-        result = self._book("S20", "09:00")
-        assert result["success"] is True
-        row = self._query(
-            "SELECT duration, appointment_end FROM appointments WHERE id = %s",
-            (result["appointment_id"],),
-        )[0]
-        assert row["duration"] == 20
-        assert _fmt_time(row["appointment_end"]) == "09:20"
-
-    def test_duracion_30(self):
-        result = self._book("S30", "09:00")
-        assert result["success"] is True
-        row = self._query(
-            "SELECT duration, appointment_end FROM appointments WHERE id = %s",
-            (result["appointment_id"],),
-        )[0]
-        assert row["duration"] == 30
-        assert _fmt_time(row["appointment_end"]) == "09:30"
-
-    def test_duracion_50(self):
-        result = self._book("S50", "09:00")
-        assert result["success"] is True
-        row = self._query(
-            "SELECT duration, appointment_end FROM appointments WHERE id = %s",
-            (result["appointment_id"],),
-        )[0]
-        assert row["duration"] == 50
-        assert _fmt_time(row["appointment_end"]) == "09:50"
-
-    def test_duracion_60(self):
-        result = self._book("S60", "09:00")
-        assert result["success"] is True
-        row = self._query(
-            "SELECT duration, appointment_end FROM appointments WHERE id = %s",
-            (result["appointment_id"],),
-        )[0]
-        assert row["duration"] == 60
-        assert _fmt_time(row["appointment_end"]) == "10:00"
+    def test_duracion_y_fin(self):
+        for service, duration, end in (
+            ("S20", 20, "09:20"),
+            ("S30", 30, "09:30"),
+            ("S50", 50, "09:50"),
+            ("S60", 60, "10:00"),
+        ):
+            with self.subTest(service=service):
+                result = self._book(service, "09:00")
+                try:
+                    assert result["success"] is True
+                    row = self._query(
+                        "SELECT duration, appointment_end FROM appointments WHERE id = %s",
+                        (result["appointment_id"],),
+                    )[0]
+                    assert row["duration"] == duration
+                    assert _fmt_time(row["appointment_end"]) == end
+                finally:
+                    if result.get("appointment_id"):
+                        appointments.cancel_appointment(
+                            result["appointment_id"],
+                            "123456789",
+                            1,
+                            management_token=result.get("management_token"),
+                            customer_name="Cliente",
+                        )
 
 
 class TestOverlap(BaseIntervalTest):

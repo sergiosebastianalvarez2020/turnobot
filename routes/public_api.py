@@ -59,6 +59,12 @@ from services.notifications import notifications_enabled
 
 logger = logging.getLogger(__name__)
 _ANONYMOUS_CHAT_TOKENS_KEY = "anonymous_chat_tokens"
+_MANAGE_TURNO_TEMPLATE = "gestionar_turno.html"
+_INVALID_JSON_BODY = "El cuerpo JSON no es válido."
+_RATE_LIMIT_ERROR = "Demasiadas solicitudes. Esperá un momento."
+_NO_ACTIVE_BUSINESS_ERROR = "No hay un negocio activo para esta solicitud."
+_CONVERSATION_NOT_FOUND = "Conversación no encontrada."
+_PHONE_REQUIRED = "El teléfono es obligatorio."
 
 
 def _anonymous_chat_tokens():
@@ -68,6 +74,63 @@ def _anonymous_chat_tokens():
         tokens = {}
         session[_ANONYMOUS_CHAT_TOKENS_KEY] = tokens
     return tokens
+
+
+def _chat_rate_limited_response():
+    return jsonify(
+        {
+            "success": False,
+            "code": "RATE_LIMITED",
+            "error": "Esperá un momento antes de enviar otro mensaje.",
+        }
+    ), 429
+
+
+def _parse_chat_content(data, max_message_length, max_history_messages, max_history_content_length):
+    """Valida mensaje e historial; devuelve ((mensaje, conversación), error)."""
+    raw_message = data.get("message", "")
+    if not isinstance(raw_message, str):
+        return None, (jsonify({"success": False, "error": "El mensaje debe ser texto."}), 400)
+
+    message = raw_message.strip()
+
+    conversation = data.get("conversation", [])
+
+    if not isinstance(conversation, list) or len(conversation) > max_history_messages:
+        return None, (jsonify({"success": False, "error": "El historial no es válido."}), 400)
+
+    if any(
+        not isinstance(item, dict)
+        or item.get("role") not in ("user", "assistant")
+        or not isinstance(item.get("content"), str)
+        or len(item["content"]) > max_history_content_length
+        for item in conversation
+    ):
+        return None, (jsonify({"success": False, "error": "El historial no es válido."}), 400)
+
+    if not message:
+        return None, (jsonify({"success": False, "error": "No se recibió ningún mensaje."}), 400)
+
+    if len(message) > max_message_length:
+        return None, (jsonify({"success": False, "error": "El mensaje es demasiado largo."}), 400)
+
+    return (message, conversation), None
+
+
+def _chat_customer_identity(data):
+    customer_phone_raw = data.get("customer_phone", "")
+    customer_phone = (
+        normalize_phone(customer_phone_raw) if isinstance(customer_phone_raw, str) else ""
+    )
+    customer_name = (
+        data.get("customer_name", "").strip() if isinstance(data.get("customer_name"), str) else ""
+    )
+    customer_email = (
+        data.get("customer_email", "").strip()
+        if isinstance(data.get("customer_email"), str)
+        else ""
+    )
+    return customer_phone, customer_name, customer_email
 
 
 def chat():
@@ -86,60 +149,22 @@ def chat():
     try:
         data = json_object()
         if data is None:
-            return jsonify({"success": False, "error": "El cuerpo JSON no es válido."}), 400
+            return jsonify({"success": False, "error": _INVALID_JSON_BODY}), 400
 
         if not isinstance(data, dict):
             return jsonify({"success": False, "error": "El formato enviado no es válido."}), 400
 
         if not is_chat_request_allowed(get_client_ip(), get_current_business_id()):
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "RATE_LIMITED",
-                    "error": "Esperá un momento antes de enviar otro mensaje.",
-                }
-            ), 429
+            return _chat_rate_limited_response()
 
-        raw_message = data.get("message", "")
-        if not isinstance(raw_message, str):
-            return jsonify({"success": False, "error": "El mensaje debe ser texto."}), 400
-
-        message = raw_message.strip()
-
-        conversation = data.get("conversation", [])
-
-        if not isinstance(conversation, list) or len(conversation) > MAX_HISTORY_MESSAGES:
-            return jsonify({"success": False, "error": "El historial no es válido."}), 400
-
-        if any(
-            not isinstance(item, dict)
-            or item.get("role") not in ("user", "assistant")
-            or not isinstance(item.get("content"), str)
-            or len(item["content"]) > MAX_HISTORY_CONTENT_LENGTH
-            for item in conversation
-        ):
-            return jsonify({"success": False, "error": "El historial no es válido."}), 400
-
-        if not message:
-            return jsonify({"success": False, "error": "No se recibió ningún mensaje."}), 400
-
-        if len(message) > MAX_MESSAGE_LENGTH:
-            return jsonify({"success": False, "error": "El mensaje es demasiado largo."}), 400
-
-        customer_phone_raw = data.get("customer_phone", "")
-        customer_phone = (
-            normalize_phone(customer_phone_raw) if isinstance(customer_phone_raw, str) else ""
+        parsed, error = _parse_chat_content(
+            data, MAX_MESSAGE_LENGTH, MAX_HISTORY_MESSAGES, MAX_HISTORY_CONTENT_LENGTH
         )
-        customer_name = (
-            data.get("customer_name", "").strip()
-            if isinstance(data.get("customer_name"), str)
-            else ""
-        )
-        customer_email = (
-            data.get("customer_email", "").strip()
-            if isinstance(data.get("customer_email"), str)
-            else ""
-        )
+        if error:
+            return error
+        message, conversation = parsed
+
+        customer_phone, customer_name, customer_email = _chat_customer_identity(data)
         business_id = get_current_business_id()
         business_key = str(business_id) if business_id is not None else None
         visitor_tokens = _anonymous_chat_tokens() if not customer_phone else {}
@@ -148,15 +173,9 @@ def chat():
         if customer_phone and not is_chat_phone_request_allowed(
             customer_phone, get_current_business_id()
         ):
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "RATE_LIMITED",
-                    "error": "Esperá un momento antes de enviar otro mensaje.",
-                }
-            ), 429
+            return _chat_rate_limited_response()
 
-        response, session_id, public_token = ask_ai(
+        response, _, public_token = ask_ai(
             message,
             conversation,
             business_id=business_id,
@@ -208,11 +227,11 @@ def public_conversation_messages(public_token):
     if not isinstance(visitor_token, str) or not secrets.compare_digest(
         visitor_token, public_token
     ):
-        return jsonify({"success": False, "error": "Conversación no encontrada."}), 404
+        return jsonify({"success": False, "error": _CONVERSATION_NOT_FOUND}), 404
 
     messages = get_conversation_messages_by_public_token_scoped(public_token, business_id)
     if messages is None:
-        return jsonify({"success": False, "error": "Conversación no encontrada."}), 404
+        return jsonify({"success": False, "error": _CONVERSATION_NOT_FOUND}), 404
 
     return jsonify({"success": True, "messages": messages})
 
@@ -223,7 +242,7 @@ def public_current_conversation_messages():
 
     business_id = get_current_business_id()
     if business_id is None:
-        return jsonify({"success": False, "error": "Conversación no encontrada."}), 404
+        return jsonify({"success": False, "error": _CONVERSATION_NOT_FOUND}), 404
     public_token = _anonymous_chat_tokens().get(str(business_id))
     if not isinstance(public_token, str):
         return jsonify({"success": True, "messages": []})
@@ -245,20 +264,10 @@ def _get_public_services_response(business_id):
     from app import get_client_ip, is_api_request_allowed
 
     if not is_api_request_allowed(get_client_ip(), "api:servicios", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
     if business_id is None:
         return jsonify(
-            {
-                "success": False,
-                "code": "NOT_FOUND",
-                "error": "No hay un negocio activo para esta solicitud.",
-            }
+            {"success": False, "code": "NOT_FOUND", "error": _NO_ACTIVE_BUSINESS_ERROR}
         ), 404
 
     services = get_active_services_scoped(business_id)
@@ -296,20 +305,10 @@ def _get_public_resources_response(business_id):
 
     """Devuelve los recursos activos del negocio actual."""
     if not is_api_request_allowed(get_client_ip(), "api:recursos", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
     if business_id is None:
         return jsonify(
-            {
-                "success": False,
-                "code": "NOT_FOUND",
-                "error": "No hay un negocio activo para esta solicitud.",
-            }
+            {"success": False, "code": "NOT_FOUND", "error": _NO_ACTIVE_BUSINESS_ERROR}
         ), 404
 
     resources = get_resources_scoped(business_id, only_active=True)
@@ -350,20 +349,10 @@ def _get_public_points_response(business_id):
     el historial detallado queda para el panel admin).
     """
     if not is_api_request_allowed(get_client_ip(), "api:puntos", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
     if business_id is None:
         return jsonify(
-            {
-                "success": False,
-                "code": "NOT_FOUND",
-                "error": "No hay un negocio activo para esta solicitud.",
-            }
+            {"success": False, "code": "NOT_FOUND", "error": _NO_ACTIVE_BUSINESS_ERROR}
         ), 404
 
     settings = ensure_loyalty_settings_scoped(business_id)
@@ -407,13 +396,7 @@ def _get_public_availability_response(fecha, business_id):
     from app import get_client_ip, is_api_request_allowed
 
     if not is_api_request_allowed(get_client_ip(), "api:disponibilidad", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
 
     # resource_id opcional: permite filtrar disponibilidad por recurso
     resource_id_raw = request.args.get("resource_id")
@@ -532,13 +515,7 @@ def _get_public_appointments_response(business_id):
     from app import get_client_ip, is_api_request_allowed
 
     if not is_api_request_allowed(get_client_ip(), "api:turnos", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
 
     nombre = _request_value("nombre")
 
@@ -599,122 +576,197 @@ def business_api_turnos(slug):
 # ============================================================
 
 
-def _create_public_appointment_response(business_id):
-    from app import (
-        get_client_ip,
-        is_api_request_allowed,
-        json_object,
-        send_business_confirmation_email,
-        send_confirmation_email,
-    )
+_BOOKING_REASON_ERRORS = {
+    "past_date": ("past_date", "No podés reservar una fecha que ya pasó."),
+    "closed_day": ("closed_day", "Ese día estamos cerrados."),
+    "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
+    "invalid_time": ("invalid_time", "El horario seleccionado no es válido."),
+    "occupied": ("occupied", "Ese horario ya está ocupado."),
+    "invalid_name": ("invalid_name", "El nombre y apellido deben tener al menos 2 caracteres."),
+    "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
+    "past_time": ("past_time", "Ese horario ya pasó."),
+    "invalid_service": ("invalid_service", "El servicio seleccionado no está disponible."),
+    "invalid_resource": (
+        "invalid_resource",
+        "El recurso seleccionado no es válido o no está disponible.",
+    ),
+}
 
-    if not is_api_request_allowed(get_client_ip(), "api:reservar", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
 
-    try:
-        data = json_object()
-        if data is None:
-            return jsonify({"success": False, "error": "El cuerpo JSON no es válido."}), 400
+def _validate_booking_payload(data, business_id):
+    """Valida el cuerpo de /api/reservar; devuelve (valores, error)."""
+    nombre = data.get("nombre", "")
+    telefono = data.get("telefono", "")
+    if not isinstance(nombre, str) or not isinstance(telefono, str):
+        return None, (
+            jsonify({"success": False, "error": "Nombre y teléfono deben ser texto."}),
+            400,
+        )
+    nombre = nombre.strip()
+    telefono = telefono.strip()
 
-        nombre = data.get("nombre", "")
-        telefono = data.get("telefono", "")
-        if not isinstance(nombre, str) or not isinstance(telefono, str):
-            return jsonify({"success": False, "error": "Nombre y teléfono deben ser texto."}), 400
-        nombre = nombre.strip()
+    email = data.get("email", "")
+    if not isinstance(email, str):
+        email = ""
+    email = email.strip()
 
-        telefono = telefono.strip()
+    servicio = data.get("servicio")
+    fecha = data.get("fecha")
+    hora = data.get("hora")
 
-        email = data.get("email", "")
-        if not isinstance(email, str):
-            email = ""
-        email = email.strip()
-
-        servicio = data.get("servicio")
-
-        fecha = data.get("fecha")
-
-        hora = data.get("hora")
-
-        # ----------------------------------------------------
-        # VALIDACIONES
-        # ----------------------------------------------------
-
-        if not nombre:
-            return jsonify(
-                {"success": False, "error": "El nombre y apellido son obligatorios."}
-            ), 400
-
-        if not telefono:
-            return jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400
-
-        if email and not validate_email(email):
-            return jsonify({"success": False, "error": "El email no es válido."}), 400
-
-        if not email and notifications_enabled(business_id):
-            return jsonify(
+    if not nombre:
+        return None, (
+            jsonify({"success": False, "error": "El nombre y apellido son obligatorios."}),
+            400,
+        )
+    if not telefono:
+        return None, (jsonify({"success": False, "error": _PHONE_REQUIRED}), 400)
+    if email and not validate_email(email):
+        return None, (jsonify({"success": False, "error": "El email no es válido."}), 400)
+    if not email and notifications_enabled(business_id):
+        return None, (
+            jsonify(
                 {
                     "success": False,
                     "code": "email_required",
                     "reason": "email_required",
                     "error": "El email es obligatorio para poder enviarte la confirmación del turno.",
                 }
-            ), 400
+            ),
+            400,
+        )
 
-        # ----------------------------------------------------
-        # PROTECCIÓN ANTI-ABUSO (Fase 1)
-        #
-        # Se evalúa ANTES de cualquier consulta a la base y de crear la
-        # reserva: una solicitud bloqueada nunca inserta un turno.
-        # ----------------------------------------------------
-        abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
-        if abuse_check is not None:
-            return abuse_check
+    abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
+    if abuse_check is not None:
+        return None, abuse_check
 
-        services = get_active_services_scoped(business_id) if business_id is not None else []
-        allowed_services = {row["name"] for row in services}
+    services = get_active_services_scoped(business_id) if business_id is not None else []
+    if servicio not in {row["name"] for row in services}:
+        return None, (
+            jsonify({"success": False, "error": "El servicio seleccionado no es válido."}),
+            400,
+        )
+    if not fecha or not hora:
+        return None, (
+            jsonify({"success": False, "error": "La fecha y el horario son obligatorios."}),
+            400,
+        )
 
-        if servicio not in allowed_services:
-            return jsonify(
-                {"success": False, "error": "El servicio seleccionado no es válido."}
-            ), 400
+    resource_id_raw = data.get("resource_id")
+    resource_id = None
+    if resource_id_raw is not None:
+        try:
+            resource_id = int(resource_id_raw)
+            if resource_id <= 0:
+                resource_id = None
+        except (ValueError, TypeError):
+            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
 
-        if not fecha or not hora:
-            return jsonify(
-                {"success": False, "error": "La fecha y el horario son obligatorios."}
-            ), 400
+    idempotency_key = data.get("idempotency_key")
+    if idempotency_key is not None and (
+        not isinstance(idempotency_key, str) or not idempotency_key
+    ):
+        idempotency_key = None
 
-        # ----------------------------------------------------
-        # VALIDAR RECURSO (opcional)
-        # ----------------------------------------------------
+    return (
+        {
+            "nombre": nombre,
+            "telefono": telefono,
+            "email": email,
+            "servicio": servicio,
+            "fecha": fecha,
+            "hora": hora,
+            "resource_id": resource_id,
+            "idempotency_key": idempotency_key,
+        },
+        None,
+    )
 
-        resource_id_raw = data.get("resource_id")
-        resource_id = None
-        if resource_id_raw is not None:
-            try:
-                resource_id = int(resource_id_raw)
-                if resource_id <= 0:
-                    resource_id = None
-            except (ValueError, TypeError):
-                return jsonify({"success": False, "error": "resource_id inválido."}), 400
 
-        # Clave de idempotencia OPCIONAL: mismo patron que el canje de
-        # fidelizacion. Si el cliente la reenvia, un reintento devuelve el turno
-        # original en lugar de 'occupied'. Sin ella el flujo es el historico.
-        idempotency_key = data.get("idempotency_key")
-        if idempotency_key is not None and (
-            not isinstance(idempotency_key, str) or not idempotency_key
-        ):
-            idempotency_key = None
+def _send_booking_confirmation_emails(resultado, business_id):
+    from app import send_business_confirmation_email, send_confirmation_email
 
-        # ----------------------------------------------------
-        # CREAR TURNO
-        # ----------------------------------------------------
+    try:
+        current = getattr(g, "current_business", None) or {}
+        slug = current.get("slug") or None
+        from application.public_urls import public_url
+
+        base_url = public_url("").rstrip("/")
+        appointment_data = {
+            "id": resultado.get("appointment_id"),
+            "customer_name": resultado.get("customer_name"),
+            "customer_email": resultado.get("customer_email"),
+            "service": resultado.get("service"),
+            "appointment_date": resultado.get("appointment_date"),
+            "appointment_time": resultado.get("appointment_time"),
+            "appointment_end": resultado.get("appointment_end"),
+        }
+        send_confirmation_email(
+            business_id,
+            appointment_data,
+            management_token=resultado.get("management_token"),
+            slug=slug,
+            public_base_url=base_url,
+        )
+        send_business_confirmation_email(business_id, appointment_data)
+    except Exception:
+        logger.exception("Error enviando confirmación de turno")
+
+
+def _booking_success_response(resultado, business_id):
+    if resultado.get("idempotent_replay"):
+        return (
+            jsonify(
+                {
+                    "success": True,
+                    "appointment_id": resultado.get("appointment_id"),
+                    "idempotent_replay": True,
+                    "message": "Este turno ya estaba reservado.",
+                }
+            ),
+            200,
+        )
+
+    _send_booking_confirmation_emails(resultado, business_id)
+
+    response_data = {
+        "success": True,
+        "appointment_id": resultado.get("appointment_id"),
+        "management_token": resultado.get("management_token"),
+        "message": "El turno fue reservado correctamente.",
+    }
+    if resultado.get("resource_id"):
+        response_data["resource_id"] = resultado["resource_id"]
+        resource = get_resource_scoped(resultado["resource_id"], business_id)
+        if resource:
+            response_data["resource_nombre"] = resource["name"]
+
+    return jsonify(response_data), 201
+
+
+def _create_public_appointment_response(business_id):
+    from app import get_client_ip, is_api_request_allowed, json_object
+
+    if not is_api_request_allowed(get_client_ip(), "api:reservar", business_id):
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
+
+    try:
+        data = json_object()
+        if data is None:
+            return jsonify({"success": False, "error": _INVALID_JSON_BODY}), 400
+
+        values, error = _validate_booking_payload(data, business_id)
+        if error:
+            return error
+
+        nombre = values["nombre"]
+        telefono = values["telefono"]
+        email = values["email"]
+        servicio = values["servicio"]
+        fecha = values["fecha"]
+        hora = values["hora"]
+        resource_id = values["resource_id"]
+        idempotency_key = values["idempotency_key"]
 
         resultado = create_appointment(
             customer_name=nombre,
@@ -739,213 +791,16 @@ def _create_public_appointment_response(business_id):
         if resultado.get("reason") == "contact_limit":
             return contact_limit_response(resultado.get("contact_limit_kind"))
 
-        # ----------------------------------------------------
-        # FECHA PASADA
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "past_date":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "past_date",
-                    "reason": "past_date",
-                    "error": "No podés reservar una fecha que ya pasó.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # DÍA CERRADO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "closed_day":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "closed_day",
-                    "reason": "closed_day",
-                    "error": "Ese día estamos cerrados.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # FECHA INVÁLIDA
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_date":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_date",
-                    "reason": "invalid_date",
-                    "error": "La fecha seleccionada no es válida.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # HORARIO INVÁLIDO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_time":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_time",
-                    "reason": "invalid_time",
-                    "error": "El horario seleccionado no es válido.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # HORARIO OCUPADO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "occupied":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "occupied",
-                    "reason": "occupied",
-                    "error": "Ese horario ya está ocupado.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # NOMBRE INVÁLIDO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_name":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_name",
-                    "reason": "invalid_name",
-                    "error": "El nombre y apellido deben tener al menos 2 caracteres.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # TELÉFONO INVÁLIDO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_phone":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_phone",
-                    "reason": "invalid_phone",
-                    "error": "El teléfono debe tener al menos 7 dígitos.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # RESERVA CORRECTA
-        # ----------------------------------------------------
-
         if resultado.get("success"):
-            # ----------------------------------------------------
-            # REPLAY IDEMPOTENTE
-            #
-            # El turno ya existe (misma idempotency_key): se responde 200 con el
-            # mismo appointment_id y NO se reenvian los emails de confirmacion
-            # (el cliente ya los recibio en el intento original).
-            # ----------------------------------------------------
+            return _booking_success_response(resultado, business_id)
 
-            if resultado.get("idempotent_replay"):
-                return (
-                    jsonify(
-                        {
-                            "success": True,
-                            "appointment_id": resultado.get("appointment_id"),
-                            "idempotent_replay": True,
-                            "message": "Este turno ya estaba reservado.",
-                        }
-                    ),
-                    200,
-                )
-
-            # ----------------------------------------------------
-            # CONFIRMACIÓN POR EMAIL (no bloqueante para la reserva)
-            # ----------------------------------------------------
-
-            try:
-                current = getattr(g, "current_business", None) or {}
-                slug = current.get("slug") or None
-                from application.public_urls import public_url
-
-                base_url = public_url("").rstrip("/")
-                appointment_data = {
-                    "id": resultado.get("appointment_id"),
-                    "customer_name": resultado.get("customer_name"),
-                    "customer_email": resultado.get("customer_email"),
-                    "service": resultado.get("service"),
-                    "appointment_date": resultado.get("appointment_date"),
-                    "appointment_time": resultado.get("appointment_time"),
-                    "appointment_end": resultado.get("appointment_end"),
-                }
-                send_confirmation_email(
-                    business_id,
-                    appointment_data,
-                    management_token=resultado.get("management_token"),
-                    slug=slug,
-                    public_base_url=base_url,
-                )
-                # EMAIL 5: aviso al negocio (scoped, no bloqueante)
-                send_business_confirmation_email(business_id, appointment_data)
-            except Exception:
-                logger.exception("Error enviando confirmación de turno")
-
-            response_data = {
-                "success": True,
-                "appointment_id": resultado.get("appointment_id"),
-                "management_token": resultado.get("management_token"),
-                "message": "El turno fue reservado correctamente.",
-            }
-            if resultado.get("resource_id"):
-                response_data["resource_id"] = resultado["resource_id"]
-                # Obtener el nombre del recurso para la respuesta
-                resource = get_resource_scoped(resultado["resource_id"], business_id)
-                if resource:
-                    response_data["resource_nombre"] = resource["name"]
-
-            return jsonify(response_data), 201
-
-        if resultado.get("reason") == "past_time":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "past_time",
-                    "reason": "past_time",
-                    "error": "Ese horario ya pasó.",
-                }
-            ), 400
-
-        if resultado.get("reason") == "invalid_service":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_service",
-                    "reason": "invalid_service",
-                    "error": "El servicio seleccionado no está disponible.",
-                }
-            ), 400
-
-        if resultado.get("reason") == "invalid_resource":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_resource",
-                    "reason": "invalid_resource",
-                    "error": "El recurso seleccionado no es válido o no está disponible.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # ERROR DESCONOCIDO
-        # ----------------------------------------------------
-
-        return jsonify(
-            {"success": False, "code": "INTERNAL_ERROR", "error": "No se pudo realizar la reserva."}
-        ), 500
+        reason = resultado.get("reason")
+        code, message = _BOOKING_REASON_ERRORS.get(
+            reason, ("INTERNAL_ERROR", "No se pudo realizar la reserva.")
+        )
+        if code == "INTERNAL_ERROR":
+            return jsonify({"success": False, "code": code, "error": message}), 500
+        return jsonify({"success": False, "code": code, "reason": reason, "error": message}), 400
 
     except Exception:
         logger.exception("Error reservando turno")
@@ -979,8 +834,90 @@ def business_api_reservar(slug):
 # ============================================================
 
 
+def _parse_manage_appointment_id():
+    raw = request.args.get("id") or (request.form.get("id") or request.view_args.get("id"))
+    try:
+        appointment_id = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return appointment_id if appointment_id > 0 else None
+
+
+def _reload_appointment(appointment_id, business_id, token):
+    appointment = get_appointment_by_token(appointment_id, business_id, token)
+    return dict(appointment) if appointment is not None else None
+
+
+def _handle_cancel_action(appointment_id, appointment, business_id, token):
+    if not cancel_appointment(
+        appointment_id, appointment.get("phone") or "", business_id, management_token=token
+    ):
+        return None, "No se pudo cancelar el turno. Puede que ya haya sido cancelado.", appointment
+    return (
+        "Tu turno fue cancelado correctamente.",
+        None,
+        _reload_appointment(appointment_id, business_id, token),
+    )
+
+
+def _handle_reschedule_action(appointment_id, appointment, business_id, token):
+    from app import _human_reschedule_error
+
+    nueva_fecha = (request.form.get("fecha") or "").strip()
+    nueva_hora = (request.form.get("hora") or "").strip()
+    res = reschedule_appointment(
+        appointment_id,
+        nueva_fecha,
+        nueva_hora,
+        appointment.get("phone") or "",
+        business_id,
+        management_token=token,
+    )
+    if not res.get("success"):
+        return (
+            None,
+            "No se pudo reprogramar el turno: " + _human_reschedule_error(res.get("reason")),
+            appointment,
+        )
+    return (
+        "Tu turno fue reprogramado correctamente.",
+        None,
+        _reload_appointment(appointment_id, business_id, token),
+    )
+
+
+def _redeem_reward(business_id, appointment):
+    settings = ensure_loyalty_settings_scoped(business_id)
+    account = None
+    if settings and settings.get("enabled"):
+        account = loyalty.get_account(business_id, appointment.get("phone") or "")
+    if not account:
+        return {"success": False, "reason": "disabled"}
+    return loyalty.redeem(
+        business_id,
+        account["id"],
+        request.form.get("reward_id"),
+        request.form.get("idempotency_key"),
+    )
+
+
+def _handle_manage_action(appointment_id, appointment, business_id, token):
+    """Devuelve (message, error, appointment) tras procesar la acción POST."""
+    action = request.form.get("action", "")
+    if action == "cancelar":
+        return _handle_cancel_action(appointment_id, appointment, business_id, token)
+    if action == "reprogramar":
+        return _handle_reschedule_action(appointment_id, appointment, business_id, token)
+    if action == "canjear":
+        result = _redeem_reward(business_id, appointment)
+        if result["success"]:
+            return "Canje realizado correctamente.", None, appointment
+        return None, "No se pudo realizar el canje: " + result["reason"], appointment
+    return None, None, appointment
+
+
 def public_manage_turno(slug, token):
-    from app import _human_reschedule_error, get_current_business_id, resolve_business
+    from app import get_current_business_id, resolve_business
 
     business = resolve_business(slug)
     if business is None or business.get("slug") != slug:
@@ -996,30 +933,15 @@ def public_manage_turno(slug, token):
         visual_identity.effective_public_settings(business_id, settings)
     )
 
-    appointment_id = request.args.get("id") or (
-        request.form.get("id") or request.view_args.get("id")
+    appointment_id = _parse_manage_appointment_id()
+    appointment = (
+        _reload_appointment(appointment_id, business_id, token)
+        if appointment_id is not None
+        else None
     )
-    try:
-        appointment_id = int(appointment_id)
-    except (TypeError, ValueError):
-        appointment_id = None
-
-    if appointment_id is None or appointment_id <= 0:
-        return render_template(
-            "gestionar_turno.html",
-            business=business,
-            appointment=None,
-            error="El enlace no es válido o el turno no existe.",
-            message=None,
-            public_frontend_config=frontend_config,
-        ), 404
-
-    appointment = get_appointment_by_token(appointment_id, business_id, token)
-    if appointment is not None:
-        appointment = dict(appointment)
     if appointment is None:
         return render_template(
-            "gestionar_turno.html",
+            _MANAGE_TURNO_TEMPLATE,
             business=business,
             appointment=None,
             error="El enlace no es válido o el turno no existe.",
@@ -1031,64 +953,12 @@ def public_manage_turno(slug, token):
     message = None
 
     if request.method == "POST":
-        action = request.form.get("action", "")
-
-        if action == "cancelar":
-            if cancel_appointment(
-                appointment_id, appointment.get("phone") or "", business_id, management_token=token
-            ):
-                message = "Tu turno fue cancelado correctamente."
-                appointment = get_appointment_by_token(appointment_id, business_id, token)
-                if appointment is not None:
-                    appointment = dict(appointment)
-            else:
-                error = "No se pudo cancelar el turno. Puede que ya haya sido cancelado."
-
-        elif action == "reprogramar":
-            nueva_fecha = (request.form.get("fecha") or "").strip()
-            nueva_hora = (request.form.get("hora") or "").strip()
-            res = reschedule_appointment(
-                appointment_id,
-                nueva_fecha,
-                nueva_hora,
-                appointment.get("phone") or "",
-                business_id,
-                management_token=token,
-            )
-            if res.get("success"):
-                message = "Tu turno fue reprogramado correctamente."
-                appointment = get_appointment_by_token(appointment_id, business_id, token)
-                if appointment is not None:
-                    appointment = dict(appointment)
-            else:
-                error = "No se pudo reprogramar el turno: " + _human_reschedule_error(
-                    res.get("reason")
-                )
-
-        elif action == "canjear":
-            settings = ensure_loyalty_settings_scoped(business_id)
-            result = (
-                loyalty.redeem(
-                    business_id,
-                    loyalty.get_account(business_id, appointment.get("phone") or "")["id"],
-                    request.form.get("reward_id"),
-                    request.form.get("idempotency_key"),
-                )
-                if settings
-                and settings.get("enabled")
-                and loyalty.get_account(business_id, appointment.get("phone") or "")
-                else {"success": False, "reason": "disabled"}
-            )
-            message = (
-                "Canje realizado correctamente."
-                if result["success"]
-                else "No se pudo realizar el canje: " + result["reason"]
-            )
-            if not result["success"]:
-                error, message = message, None
+        message, error, appointment = _handle_manage_action(
+            appointment_id, appointment, business_id, token
+        )
 
     return render_template(
-        "gestionar_turno.html",
+        _MANAGE_TURNO_TEMPLATE,
         business=business,
         appointment=appointment,
         error=error,
@@ -1129,18 +999,12 @@ def _cancel_public_appointment_response(business_id):
     from app import get_client_ip, is_api_request_allowed, json_object
 
     if not is_api_request_allowed(get_client_ip(), "api:cancelar", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
 
     try:
         data = json_object()
         if data is None:
-            return jsonify({"success": False, "error": "El cuerpo JSON no es válido."}), 400
+            return jsonify({"success": False, "error": _INVALID_JSON_BODY}), 400
 
         appointment_id = data.get("appointment_id")
 
@@ -1155,7 +1019,7 @@ def _cancel_public_appointment_response(business_id):
         customer_name = data.get("customer_name", "").strip()
 
         if not telefono:
-            return jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400
+            return jsonify({"success": False, "error": _PHONE_REQUIRED}), 400
 
         if not management_token:
             return jsonify(
@@ -1226,68 +1090,87 @@ def business_api_cancelar(slug):
 # ============================================================
 
 
-def _get_public_reschedule_response(business_id):
-    from app import get_client_ip, is_api_request_allowed, json_object
+_RESCHEDULE_REASON_ERRORS = {
+    "occupied": ("occupied", "El nuevo horario ya está ocupado.", None),
+    "not_found": (
+        "not_found",
+        "No pudimos encontrar ese turno con el token de gestión indicado. "
+        "Verificá el enlace de gestión e intentá nuevamente.",
+        None,
+    ),
+    "invalid_appointment_id": ("invalid_appointment_id", "El ID del turno no es válido.", 400),
+    "invalid_time": ("invalid_time", "El horario seleccionado no es válido.", 400),
+    "past_time": ("past_time", "Ese horario ya pasó.", 400),
+    "past_date": ("past_date", "No podés reprogramar el turno para una fecha que ya pasó.", 400),
+    "closed_day": ("closed_day", "Ese día estamos cerrados.", 400),
+    "invalid_date": ("invalid_date", "La fecha seleccionada no es válida.", 400),
+}
 
-    if not is_api_request_allowed(get_client_ip(), "api:reprogramar", business_id):
-        return jsonify(
-            {
-                "success": False,
-                "code": "RATE_LIMITED",
-                "error": "Demasiadas solicitudes. Esperá un momento.",
-            }
-        ), 429
 
-    try:
-        data = json_object()
-        if data is None:
-            return jsonify({"success": False, "error": "El cuerpo JSON no es válido."}), 400
-
-        appointment_id = data.get("appointment_id")
-
-        nueva_fecha = data.get("nueva_fecha")
-
-        nueva_hora = data.get("nueva_hora")
-
-        telefono = data.get("telefono", "").strip()
-
-        if not appointment_id:
-            return jsonify({"success": False, "error": "Falta el ID del turno."}), 400
-
-        management_token = _management_token()
-
-        telefono = data.get("telefono", "").strip()
-        customer_name = data.get("customer_name", "").strip()
-
-        if not nueva_fecha or not nueva_hora:
-            return jsonify(
-                {"success": False, "error": "La nueva fecha y hora son obligatorias."}
-            ), 400
-
-        if not telefono:
-            return jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400
-
-        if not management_token:
-            return jsonify(
+def _validate_reschedule_payload(data):
+    appointment_id = data.get("appointment_id")
+    nueva_fecha = data.get("nueva_fecha")
+    nueva_hora = data.get("nueva_hora")
+    if not appointment_id:
+        return None, (jsonify({"success": False, "error": "Falta el ID del turno."}), 400)
+    management_token = _management_token()
+    telefono = data.get("telefono", "").strip()
+    customer_name = data.get("customer_name", "").strip()
+    if not nueva_fecha or not nueva_hora:
+        return None, (
+            jsonify({"success": False, "error": "La nueva fecha y hora son obligatorias."}),
+            400,
+        )
+    if not telefono:
+        return None, (jsonify({"success": False, "error": _PHONE_REQUIRED}), 400)
+    if not management_token:
+        return None, (
+            jsonify(
                 {
                     "success": False,
                     "error": "El token de gestión es obligatorio para reprogramar un turno.",
                 }
-            ), 400
+            ),
+            400,
+        )
+    if not customer_name:
+        return None, (
+            jsonify({"success": False, "error": "El nombre del cliente es obligatorio."}),
+            400,
+        )
+    return {
+        "appointment_id": appointment_id,
+        "nueva_fecha": nueva_fecha,
+        "nueva_hora": nueva_hora,
+        "telefono": telefono,
+        "customer_name": customer_name,
+        "management_token": management_token,
+    }, None
 
-        if not customer_name:
-            return jsonify(
-                {"success": False, "error": "El nombre del cliente es obligatorio."}
-            ), 400
+
+def _get_public_reschedule_response(business_id):
+    from app import get_client_ip, is_api_request_allowed, json_object
+
+    if not is_api_request_allowed(get_client_ip(), "api:reprogramar", business_id):
+        return jsonify({"success": False, "code": "RATE_LIMITED", "error": _RATE_LIMIT_ERROR}), 429
+
+    try:
+        data = json_object()
+        if data is None:
+            return jsonify({"success": False, "error": _INVALID_JSON_BODY}), 400
+
+        values, error = _validate_reschedule_payload(data)
+        if error:
+            return error
 
         resultado = reschedule_appointment(
-            appointment_id,
-            nueva_fecha,
-            nueva_hora,
-            telefono,
+            values["appointment_id"],
+            values["nueva_fecha"],
+            values["nueva_hora"],
+            values["telefono"],
             business_id,
-            management_token,
-            customer_name if customer_name else None,
+            values["management_token"],
+            values["customer_name"] if values["customer_name"] else None,
         )
 
         # ----------------------------------------------------
@@ -1303,112 +1186,11 @@ def _get_public_reschedule_response(business_id):
         if resultado.get("reason") == "contact_limit":
             return contact_limit_response(resultado.get("contact_limit_kind"))
 
-        # ----------------------------------------------------
-        # HORARIO OCUPADO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "occupied":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "occupied",
-                    "reason": "occupied",
-                    "error": "El nuevo horario ya está ocupado.",
-                }
-            )
-
-        # ----------------------------------------------------
-        # TURNO NO ENCONTRADO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "not_found":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "not_found",
-                    "reason": "not_found",
-                    "error": "No pudimos encontrar ese turno con el token de gestión indicado. Verificá el enlace de gestión e intentá nuevamente.",
-                }
-            )
-
-        # ----------------------------------------------------
-        # ID DE TURNO INVÁLIDO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_appointment_id":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_appointment_id",
-                    "reason": "invalid_appointment_id",
-                    "error": "El ID del turno no es válido.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # HORARIO INVÁLIDO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_time":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_time",
-                    "reason": "invalid_time",
-                    "error": "El horario seleccionado no es válido.",
-                }
-            ), 400
-
-        if resultado.get("reason") == "past_time":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "past_time",
-                    "reason": "past_time",
-                    "error": "Ese horario ya pasó.",
-                }
-            ), 400
-            # ----------------------------------------------------
-        # FECHA PASADA
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "past_date":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "past_date",
-                    "reason": "past_date",
-                    "error": "No podés reprogramar el turno para una fecha que ya pasó.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # DÍA CERRADO
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "closed_day":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "closed_day",
-                    "reason": "closed_day",
-                    "error": "Ese día estamos cerrados.",
-                }
-            ), 400
-
-        # ----------------------------------------------------
-        # FECHA INVÁLIDA
-        # ----------------------------------------------------
-
-        if resultado.get("reason") == "invalid_date":
-            return jsonify(
-                {
-                    "success": False,
-                    "code": "invalid_date",
-                    "reason": "invalid_date",
-                    "error": "La fecha seleccionada no es válida.",
-                }
-            ), 400
+        reason = resultado.get("reason")
+        if reason in _RESCHEDULE_REASON_ERRORS:
+            code, message, status = _RESCHEDULE_REASON_ERRORS[reason]
+            body = jsonify({"success": False, "code": code, "reason": reason, "error": message})
+            return (body, status) if status is not None else body
 
         # ----------------------------------------------------
         # CORRECTO
@@ -1417,7 +1199,7 @@ def _get_public_reschedule_response(business_id):
         return jsonify(
             {
                 "success": True,
-                "appointment_id": appointment_id,
+                "appointment_id": values["appointment_id"],
                 "message": "El turno fue reprogramado correctamente.",
             }
         )

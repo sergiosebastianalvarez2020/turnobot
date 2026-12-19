@@ -49,8 +49,9 @@ class TestPgAwareJSONProvider(unittest.TestCase):
         class Unknown:
             pass
 
+        unknown = Unknown()
         with self.assertRaises(TypeError):
-            self.provider.default(Unknown())
+            self.provider.default(unknown)
 
     def test_dumps_via_flask_json_provider(self):
         """json.dumps con el provider serializa date/time correctamente."""

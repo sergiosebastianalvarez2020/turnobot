@@ -18,15 +18,18 @@ class WhatsAppConfigurationError(ValueError):
     """Configuración WhatsApp ausente, insegura o inválida."""
 
 
+_INVALID_BUSINESS_ID = "business_id debe ser un entero positivo"
+
+
 def _positive_business_id(value: int) -> int:
     if isinstance(value, bool):
-        raise WhatsAppConfigurationError("business_id debe ser un entero positivo")
+        raise WhatsAppConfigurationError(_INVALID_BUSINESS_ID)
     try:
         business_id = int(value)
     except (TypeError, ValueError):
-        raise WhatsAppConfigurationError("business_id debe ser un entero positivo") from None
+        raise WhatsAppConfigurationError(_INVALID_BUSINESS_ID) from None
     if business_id <= 0:
-        raise WhatsAppConfigurationError("business_id debe ser un entero positivo")
+        raise WhatsAppConfigurationError(_INVALID_BUSINESS_ID)
     return business_id
 
 

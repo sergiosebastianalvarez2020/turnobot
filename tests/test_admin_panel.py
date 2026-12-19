@@ -353,10 +353,10 @@ class TestAdminPanelIsolation(unittest.TestCase):
         self.assertFalse(changed)
         self.assertEqual(self._status(apt_b), "confirmed")
 
+    @mock.patch.object(application, "ADMIN_PASSWORD", None)
+    @mock.patch.object(application, "ADMIN_PASSWORD_HASH", generate_password_hash("correcta"))
     def test_admin_de_a_no_toca_turno_de_b_por_http(self):
         apt_b = _insert_confirmed_appointment(2, self.date_, "09:00")
-        application.ADMIN_PASSWORD_HASH = generate_password_hash("correcta")
-        application.ADMIN_PASSWORD = None
         client = application.app.test_client()
         application.rate_limit_state.clear()
         login_page = client.get("/login")
@@ -936,6 +936,41 @@ class TestAdminNoReportaCambiosInexistentes(unittest.TestCase):
         cuenta = database.get_loyalty_account_scoped(1, "3838439222")
         saldo_despues = cuenta["points_balance"] if cuenta else 0
         self.assertEqual(saldo_despues, saldo_antes, "un no-op no puede sumar puntos")
+
+
+def test_superadmin_state_changing_routes_reject_missing_csrf(client):
+    """Las acciones de plataforma exigen CSRF y el logout anónimo redirige."""
+    from services import platform as platform_service
+
+    application.rate_limit_state.clear()
+    email = "sa-cov@test.local"
+    password = "s3cr3t-strong-pass"
+    platform_service.create_superadmin(email, password, email)
+    page = client.get("/superadmin/login")
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    login = client.post(
+        "/superadmin/login", data={"email": email, "password": password, "csrf_token": csrf}
+    )
+    assert login.status_code == 302
+
+    anonymous = client.application.test_client()
+    assert anonymous.post("/superadmin/logout").status_code == 302
+
+    for path in (
+        "/superadmin/logout",
+        "/superadmin/negocios/crear",
+        "/superadmin/negocios/1/aprobar",
+        "/superadmin/negocios/1/desactivar",
+        "/superadmin/negocios/1/activar",
+        "/superadmin/negocios/1/reinviar",
+        "/superadmin/ia/guardar",
+        "/superadmin/ia/1/activar",
+        "/superadmin/ia/1/prioridad",
+        "/superadmin/ia/1/eliminar",
+        "/superadmin/ia/1/probar",
+    ):
+        response = client.post(path, data={})
+        assert response.status_code == 400, path
 
 
 if __name__ == "__main__":

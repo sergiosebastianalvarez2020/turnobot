@@ -13,7 +13,7 @@ from routes.public import public_verify_confirm, public_verify_request
 pytestmark = pytest.mark.no_pg
 
 
-@pytest.fixture()
+@pytest.fixture
 def otp_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("TURNOBOT_OTP_SECRET", "test-a1172-otp-secret")
     db_path = tmp_path / "a1172_public_otp.db"

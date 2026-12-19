@@ -5,6 +5,7 @@ real de configuración del negocio, derivado de las tablas existentes.
 """
 
 import unittest
+from unittest import mock
 
 import app as application
 import database.database as database
@@ -163,14 +164,11 @@ class TestOnboardingState(OnboardingBase):
 
         import os
 
-        os.environ["SMTP_HOST"] = "smtp.test.com"
-        try:
+        with mock.patch.dict(os.environ, {"SMTP_HOST": "smtp.test.com"}):
             settings = database.get_business_settings_scoped(business_id)
             services = database.get_all_services_scoped(business_id)
             state = product.get_onboarding_state(business_id, settings, services)
             self.assertTrue(state["all_completed"])
-        finally:
-            del os.environ["SMTP_HOST"]
 
     def test_onboarding_checklist_visible_in_admin(self):
         self._provision_and_login()

@@ -272,6 +272,181 @@ class TestWizardConfirmation(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 400)
 
+    # ------------------------------------------------------------------
+    # Cobertura de ramas verificables de routes/public.py
+    # ------------------------------------------------------------------
+
+    def _csrf(self, client):
+        page = client.get("/b/" + self.BUSINESS_SLUG + "/reservar")
+        match = re.search(r'name="csrf_token"\s+value="([^"]+)"', page.text)
+        return match.group(1) if match else None
+
+    def _valid_payload(self, csrf_token, **overrides):
+        payload = {
+            "csrf_token": csrf_token,
+            "nombre": "Juan Perez",
+            "telefono": "12345678",
+            "email": "juan@test.com",
+            "servicio": "Corte",
+            "fecha": "2025-12-31",
+            "hora": "10:00",
+        }
+        payload.update(overrides)
+        return payload
+
+    def _post_confirm(self, client, payload):
+        return client.post("/b/" + self.BUSINESS_SLUG + "/reservar/confirmar", json=payload)
+
+    def test_wizard_step4_post_missing_phone_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), telefono="")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El teléfono es obligatorio.")
+
+    def test_wizard_step4_post_invalid_phone_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), telefono="abc")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El teléfono debe tener al menos 7 dígitos.")
+
+    def test_wizard_step4_post_invalid_email_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), email="no-es-email")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El email no es válido.")
+
+    def test_wizard_step4_post_missing_service_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), servicio="")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El servicio es obligatorio.")
+
+    def test_wizard_step4_post_missing_date_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(client, self._valid_payload(self._csrf(client), fecha=""))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "La fecha es obligatoria.")
+
+    def test_wizard_step4_post_missing_time_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(client, self._valid_payload(self._csrf(client), hora=""))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "La hora es obligatoria.")
+
+    def test_wizard_step4_post_unknown_service_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), servicio="NoExiste")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "El servicio seleccionado no es válido.")
+
+    def test_wizard_step4_post_requires_email_when_notifications_enabled(self):
+        with patch("services.notifications.notifications_enabled", return_value=True):
+            with application.app.test_client() as client:
+                response = self._post_confirm(
+                    client, self._valid_payload(self._csrf(client), email="")
+                )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["code"], "email_required")
+
+    def test_wizard_step4_post_resource_id_no_positivo_se_ignora(self):
+        with patch(
+            "services.appointments.create_appointment",
+            return_value={"success": True, "appointment_id": 99},
+        ):
+            with application.app.test_client() as client:
+                response = self._post_confirm(
+                    client, self._valid_payload(self._csrf(client), resource_id=0)
+                )
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+
+    def test_wizard_step4_post_resource_id_invalido_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(
+                client, self._valid_payload(self._csrf(client), resource_id="abc")
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "resource_id inválido.")
+
+    def test_wizard_step4_post_invalid_csrf_returns_400(self):
+        with application.app.test_client() as client:
+            response = self._post_confirm(client, self._valid_payload("token-invalido"))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "Solicitud no válida")
+
+    def test_wizard_step4_post_reenvia_verification_id_de_sesion(self):
+        mock_create = MagicMock(return_value={"success": True, "appointment_id": 99})
+        with patch("services.appointments.create_appointment", mock_create):
+            with application.app.test_client() as client:
+                with client.session_transaction() as sess:
+                    sess["verified_identity"] = {"business_id": 1, "verification_id": 4242}
+                response = self._post_confirm(client, self._valid_payload(self._csrf(client)))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(mock_create.call_args.kwargs["verification_id"], 4242)
+
+    def test_wizard_step4_falla_de_email_no_rompe_la_reserva(self):
+        with (
+            patch(
+                "services.appointments.create_appointment",
+                return_value={"success": True, "appointment_id": 99},
+            ),
+            patch(
+                "services.notifications.send_confirmation_email",
+                side_effect=RuntimeError("smtp caído"),
+            ),
+        ):
+            with application.app.test_client() as client:
+                response = self._post_confirm(client, self._valid_payload(self._csrf(client)))
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.get_json()["success"])
+
+    def test_wizard_step4_post_idempotent_replay_returns_200(self):
+        with patch(
+            "services.appointments.create_appointment",
+            return_value={"success": True, "appointment_id": 99, "idempotent_replay": True},
+        ):
+            with application.app.test_client() as client:
+                response = self._post_confirm(client, self._valid_payload(self._csrf(client)))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["idempotent_replay"])
+
+    def test_wizard_step4_post_expone_nombre_del_recurso(self):
+        with (
+            patch(
+                "services.appointments.create_appointment",
+                return_value={"success": True, "appointment_id": 99, "resource_id": 7},
+            ),
+            patch("database.database.get_resource_scoped", return_value={"name": "Sala 1"}),
+        ):
+            with application.app.test_client() as client:
+                response = self._post_confirm(client, self._valid_payload(self._csrf(client)))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["resource_nombre"], "Sala 1")
+
+    def test_wizard_step4_post_contact_limit_returns_429(self):
+        with patch(
+            "services.appointments.create_appointment",
+            return_value={
+                "success": False,
+                "reason": "contact_limit",
+                "contact_limit_kind": "phone",
+            },
+        ):
+            with application.app.test_client() as client:
+                response = self._post_confirm(client, self._valid_payload(self._csrf(client)))
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.get_json()["code"], "CONTACT_LIMIT")
+
 
 class TestWizardEndpointsConsistency(unittest.TestCase):
     def test_all_wizard_endpoints_exist(self):

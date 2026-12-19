@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 import requests
 import urllib3
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
@@ -35,14 +35,22 @@ logger = logging.getLogger(__name__)
 # Número de puerto por defecto por esquema.
 _DEFAULT_PORTS: dict[str, int] = {"http": 80, "https": 443}
 
+# Content-types reutilizados en varios mapas y helpers.
+_IMAGE_PNG = "image/png"
+_IMAGE_JPEG = "image/jpeg"
+_IMAGE_WEBP = "image/webp"
+_IMAGE_X_ICON = "image/x-icon"
+_IMAGE_GIF = "image/gif"
+_OCTET_STREAM = "application/octet-stream"
+
 # Extensiones permitidas → content-type esperado.
 _ALLOWED_IMAGE_TYPES = {
-    "png": "image/png",
-    "jpg": "image/jpeg",
-    "jpeg": "image/jpeg",
-    "webp": "image/webp",
-    "ico": "image/x-icon",
-    "gif": "image/gif",
+    "png": _IMAGE_PNG,
+    "jpg": _IMAGE_JPEG,
+    "jpeg": _IMAGE_JPEG,
+    "webp": _IMAGE_WEBP,
+    "ico": _IMAGE_X_ICON,
+    "gif": _IMAGE_GIF,
 }
 
 # Magic bytes mínimos por formato (validación sin Pillow).
@@ -63,12 +71,12 @@ _PIL_FORMATS = {
     "gif": {"GIF"},
 }
 _MIME_TYPES = {
-    "png": {"image/png"},
-    "jpg": {"image/jpeg"},
-    "jpeg": {"image/jpeg"},
-    "webp": {"image/webp"},
-    "ico": {"image/x-icon", "image/vnd.microsoft.icon"},
-    "gif": {"image/gif"},
+    "png": {_IMAGE_PNG},
+    "jpg": {_IMAGE_JPEG},
+    "jpeg": {_IMAGE_JPEG},
+    "webp": {_IMAGE_WEBP},
+    "ico": {_IMAGE_X_ICON, "image/vnd.microsoft.icon"},
+    "gif": {_IMAGE_GIF},
 }
 
 # Límites por tipo de archivo (bytes). El límite global de la app NO se amplía.
@@ -114,6 +122,18 @@ def allowed_extensions() -> set[str]:
     return set(_ALLOWED_IMAGE_TYPES)
 
 
+def _upload_size_error(file_storage, limit: int) -> str | None:
+    """Devuelve un mensaje si el tamaño del upload no es válido, o None."""
+    file_storage.stream.seek(0, os.SEEK_END)
+    size = file_storage.tell()
+    file_storage.stream.seek(0)
+    if size <= 0:
+        return "El archivo está vacío."
+    if size > limit:
+        return f"El archivo supera el máximo de {limit // 1024} KB."
+    return None
+
+
 def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str | None]:
     """Valida un FileStorage de upload.
 
@@ -131,19 +151,13 @@ def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str 
         return None, f"Formato no permitido. Usá: {', '.join(sorted(allowed_extensions()))}."
 
     mimetype = (getattr(file_storage, "mimetype", "") or "").lower()
-    if mimetype and mimetype != "application/octet-stream" and mimetype not in _MIME_TYPES[ext]:
+    if mimetype and mimetype != _OCTET_STREAM and mimetype not in _MIME_TYPES[ext]:
         return None, "El tipo MIME del archivo no coincide con su extensión."
 
     # Límite de tamaño específico por tipo (no se amplía el global de la app).
-    limit = UPLOAD_LIMITS[field_name]
-    file_storage.stream.seek(0, os.SEEK_END)
-    size = file_storage.tell()
-    file_storage.stream.seek(0)
-    if size <= 0:
-        return None, "El archivo está vacío."
-    if size > limit:
-        max_kb = limit // 1024
-        return None, f"El archivo supera el máximo de {max_kb} KB."
+    size_error = _upload_size_error(file_storage, UPLOAD_LIMITS[field_name])
+    if size_error:
+        return None, size_error
 
     # Magic bytes.
     header = file_storage.stream.read(16)
@@ -166,12 +180,7 @@ def validate_image_file(file_storage, field_name: str) -> tuple[str | None, str 
             file_storage.stream.seek(0)
             with Image.open(file_storage.stream) as image:
                 image.load()
-    except (
-        Image.DecompressionBombError,
-        Image.DecompressionBombWarning,
-        OSError,
-        UnidentifiedImageError,
-    ):
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError):
         return None, "La imagen está dañada o no se puede procesar."
     finally:
         file_storage.stream.seek(0)
@@ -493,6 +502,32 @@ class _SSRFSafeAdapter(HTTPAdapter):
         return path
 
 
+def _read_external_image_response(response) -> tuple[bytes | None, str | None]:
+    """Valida la respuesta remota y devuelve sus bytes acotados al máximo."""
+    # Redirecciones (3xx) se rechazan explícitamente para evitar SSRF via
+    # open redirect hacia direcciones internas (127.0.0.1, 169.254.169.254, etc.).
+    if response.is_redirect or response.status_code in {301, 302, 303, 307, 308}:
+        return None, "Redirección no permitida."
+    if response.status_code != 200:
+        return None, "La imagen remota no está disponible."
+    content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if not content_type.startswith("image/"):
+        return None, "La URL no devuelve una imagen."
+
+    # Acotar tamaño leyendo a lo sumo el máximo + 1.
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_content(8192):
+        total += len(chunk)
+        if total > _EXTERNAL_PROXY_MAX_BYTES:
+            return None, "La imagen remota supera el tamaño máximo."
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        return None, "La imagen remota está vacía."
+    return data, None
+
+
 def fetch_external_image(url: str) -> tuple[bytes | None, str | None]:
     """Descarga una imagen externa con protección SSRF completa.
 
@@ -556,28 +591,7 @@ def fetch_external_image(url: str) -> tuple[bytes | None, str | None]:
         return None, "No se pudo descargar la imagen."
 
     try:
-        # Redirecciones (3xx) se rechazan explícitamente para evitar SSRF via
-        # open redirect hacia direcciones internas (127.0.0.1, 169.254.169.254, etc.).
-        if response.is_redirect or response.status_code in {301, 302, 303, 307, 308}:
-            return None, "Redirección no permitida."
-        if response.status_code != 200:
-            return None, "La imagen remota no está disponible."
-        content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if not content_type.startswith("image/"):
-            return None, "La URL no devuelve una imagen."
-
-        # Acotar tamaño leyendo a lo sumo el máximo + 1.
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in response.iter_content(8192):
-            total += len(chunk)
-            if total > _EXTERNAL_PROXY_MAX_BYTES:
-                return None, "La imagen remota supera el tamaño máximo."
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        if not data:
-            return None, "La imagen remota está vacía."
-        return data, None
+        return _read_external_image_response(response)
     finally:
         response.close()
 
@@ -706,21 +720,21 @@ def read_external_image_cache(url: str) -> bytes | None:
 def content_type_for_path(path: Path) -> str:
     ext = path.suffix.lower().lstrip(".")
     # Archivos cacheados del proxy usan .img → sniff por firma.
-    return _ALLOWED_IMAGE_TYPES.get(ext, "application/octet-stream")
+    return _ALLOWED_IMAGE_TYPES.get(ext, _OCTET_STREAM)
 
 
 def sniff_image_content_type(data: bytes) -> str:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
+        return _IMAGE_PNG
     if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
+        return _IMAGE_JPEG
     if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
+        return _IMAGE_GIF
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
+        return _IMAGE_WEBP
     if data.startswith(b"\x00\x00\x01\x00"):
-        return "image/x-icon"
-    return "application/octet-stream"
+        return _IMAGE_X_ICON
+    return _OCTET_STREAM
 
 
 def rewrite_external_logo_url(logo_url: str | None) -> str | None:

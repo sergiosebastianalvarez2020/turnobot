@@ -52,6 +52,9 @@ _CONTACT_LIMIT_MESSAGE = (
     "Cancelá una reserva existente o contactá al negocio para seguir reservando."
 )
 
+_BUSINESS_ID_REQUIRED = "business_id es obligatorio"
+_PHONE_REGISTERED_DESC = "Teléfono con el que se registró el turno."
+
 
 # ============================================================
 # CONFIGURACIÓN
@@ -145,7 +148,7 @@ _MUTATING_TOOLS = frozenset({"reservar_turno", "cancelar_turno", "reprogramar_tu
 
 def get_business_identity(business_id):
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     settings = get_business_settings_scoped(business_id)
     return settings or {
         "business_name": "Mi negocio",
@@ -832,7 +835,7 @@ IMPORTANTE
 def get_services_prompt(business_id):
     """Genera la lista actual de servicios desde la base de datos."""
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     services = get_active_services_scoped(business_id)
     if not services:
         return "No hay servicios habilitados en este momento."
@@ -847,7 +850,7 @@ def get_services_prompt(business_id):
 def get_resources_prompt(business_id=None):
     """Genera la lista actual de recursos desde la base de datos."""
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     resources = get_resources_scoped(business_id, only_active=True)
     if not resources:
         return "No hay recursos reservables en este momento."
@@ -858,7 +861,7 @@ def get_resources_prompt(business_id=None):
 def get_business_hours_prompt(business_id):
     """Genera los horarios semanales actuales desde la base de datos."""
     if business_id is None:
-        raise ValueError("business_id es obligatorio")
+        raise ValueError(_BUSINESS_ID_REQUIRED)
     day_names = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
     lines = []
     for day, name in enumerate(day_names):
@@ -1002,10 +1005,7 @@ buscar_turnos_declaration = types.FunctionDeclaration(
         "type": "object",
         "properties": {
             "nombre": {"type": "string", "description": ("Nombre del cliente.")},
-            "telefono": {
-                "type": "string",
-                "description": "Teléfono con el que se registró el turno.",
-            },
+            "telefono": {"type": "string", "description": _PHONE_REGISTERED_DESC},
             "management_token": {
                 "type": "string",
                 "description": "management_token de uno de los turnos del cliente (se devuelve al reservar y llega en el enlace de gestión). Sin ello la herramienta no devuelve turnos.",
@@ -1036,10 +1036,7 @@ cancelar_turno_declaration = types.FunctionDeclaration(
                 "type": "integer",
                 "description": ("ID exacto del turno que el cliente quiere cancelar."),
             },
-            "telefono": {
-                "type": "string",
-                "description": "Teléfono con el que se registró el turno.",
-            },
+            "telefono": {"type": "string", "description": _PHONE_REGISTERED_DESC},
             "nombre": {
                 "type": "string",
                 "description": (
@@ -1079,10 +1076,7 @@ reprogramar_turno_declaration = types.FunctionDeclaration(
                 "type": "integer",
                 "description": ("ID exacto del turno que se quiere reprogramar."),
             },
-            "telefono": {
-                "type": "string",
-                "description": "Teléfono con el que se registró el turno.",
-            },
+            "telefono": {"type": "string", "description": _PHONE_REGISTERED_DESC},
             "nombre": {
                 "type": "string",
                 "description": (
