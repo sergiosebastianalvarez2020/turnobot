@@ -1135,9 +1135,7 @@ class TestAIAssistantMore(AgendaModuleBase):
         from services.ai_assistant import execute_ai_assistant_tool
 
         result = execute_ai_assistant_tool(
-            "get_appointment_summary",
-            {"start_date": "fecha-invalida"},
-            1,
+            "get_appointment_summary", {"start_date": "fecha-invalida"}, 1
         )
         self.assertIn("success", result)
 
