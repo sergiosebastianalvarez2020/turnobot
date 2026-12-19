@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>{{ business_name }} - Mi agenda y avisos</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='admin.css') }}">
+
+</head>
+
+<body>
+
+    <a class="skip-link" href="#main-content">Saltar al contenido</a>
+
+    <div class="admin-container">
+
+
+        <!-- =====================================================
+             SIDEBAR
+             ===================================================== -->
+
+        <aside class="sidebar" id="sidebar">
+
+            <div class="brand">
+
+                <div class="brand-logo">
+                    {{ business_initials }}
+                </div>
+
+                <div>
+                    <h1>{{ business_name }}</h1>
+                    <span>Administración</span>
+                </div>
+
+            </div>
+
+
+            <nav>
+
+                <a href="{{ admin_prefix or '' }}/admin" class="nav-item">
+                    <span aria-hidden="true">📅</span>
+                    Turnos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/agenda" class="nav-item active">
+                    <span aria-hidden="true">📋</span>
+                    Mi agenda y avisos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/recursos" class="nav-item">
+                    <span aria-hidden="true">🏟️</span>
+                    Recursos
+                </a>
+
+                {% if can_manage_memberships %}
+                <a href="{{ admin_prefix or '' }}/admin/usuarios" class="nav-item">
+                    <span aria-hidden="true">👥</span>
+                    Usuarios
+                </a>
+                {% endif %}
+
+                <a href="{{ admin_prefix or '' }}/admin/fidelizacion" class="nav-item">
+                    <span aria-hidden="true">⭐</span>
+                    Fidelización
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conocimiento" class="nav-item">
+                    <span aria-hidden="true">📚</span>
+                    Conocimiento
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conversaciones" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Conversaciones
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/inteligencia" class="nav-item">
+                    <span aria-hidden="true">🤖</span>
+                    Inteligencia
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Recepcionista
+                </a>
+
+                <form method="POST" action="{{ admin_prefix or '' }}/logout" class="nav-item-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-item">
+                    <span aria-hidden="true">🚪</span>
+                    Cerrar sesión
+                    </button>
+                </form>
+
+            </nav>
+
+
+            <div class="sidebar-footer">
+
+                <div class="status-dot"></div>
+
+                Sistema online
+
+            </div>
+
+        </aside>
+
+        <div class="sidebar-overlay" id="sidebar-overlay" aria-hidden="true"></div>
+
+
+        <!-- =====================================================
+             CONTENIDO PRINCIPAL
+             ===================================================== -->
+
+        <main class="main-content" id="main-content">
+
+
+            <!-- HEADER -->
+
+            <header class="topbar">
+
+                <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Abrir menú" aria-expanded="false" aria-controls="sidebar">
+                    <span class="hamburger" aria-hidden="true"></span>
+                </button>
+
+                <div>
+
+                    <h2>Mi agenda y avisos</h2>
+
+                    <p>
+                        Resumen de citas de hoy, canales de notificación y acceso rápido al asistente IA.
+                    </p>
+
+                </div>
+
+            </header>
+
+
+            <!-- =====================================================
+                 RESUMEN DEL DÍA
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Resumen del día">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Citas de hoy</h3>
+                    </div>
+                </div>
+
+                <div class="stats metrics-grid">
+                    <div class="stat-card">
+                        <div class="stat-value">{{ summary.total_appointments_today }}</div>
+                        <div class="stat-label">Total de citas</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ summary.confirmed_today }}</div>
+                        <div class="stat-label">Confirmadas</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ summary.pending_today }}</div>
+                        <div class="stat-label">Pendientes</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ summary.cancelled_today }}</div>
+                        <div class="stat-label">Canceladas</div>
+                    </div>
+                </div>
+
+                {% if summary.next_appointment %}
+                <div class="next-appointment-card">
+                    <h4>Próxima cita</h4>
+                    <p><strong>{{ summary.next_appointment.customer_name }}</strong> - {{ summary.next_appointment.service }}</p>
+                    <p>{{ summary.next_appointment.appointment_date }} a las {{ summary.next_appointment.appointment_time }}</p>
+                    {% if summary.next_appointment.professional %}
+                    <p>Profesional: {{ summary.next_appointment.professional }}</p>
+                    {% endif %}
+                    <span class="badge status-{{ summary.next_appointment.status }}">{{ summary.next_appointment.status }}</span>
+                </div>
+                {% else %}
+                <p class="empty-services">No hay citas programadas para los próximos días.</p>
+                {% endif %}
+
+            </section>
+
+
+            <!-- =====================================================
+                 CITAS DE HOY
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Citas de hoy">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Detalle de citas de hoy</h3>
+                    </div>
+                </div>
+
+                {% if summary.appointments_today %}
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Hora</th>
+                                <th scope="col">Cliente</th>
+                                <th scope="col">Servicio</th>
+                                <th scope="col">Profesional</th>
+                                <th scope="col">Estado</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for a in summary.appointments_today %}
+                            <tr>
+                                <td>{{ a.appointment_time }}</td>
+                                <td>{{ a.customer_name or '—' }}</td>
+                                <td>{{ a.service or '—' }}</td>
+                                <td>{{ a.professional or '—' }}</td>
+                                <td><span class="badge status-{{ a.status }}">{{ a.status }}</span></td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% else %}
+                <p class="empty-services">No hay citas registradas para hoy.</p>
+                {% endif %}
+
+            </section>
+
+
+            <!-- =====================================================
+                 CANALES DE NOTIFICACIÓN
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Canales de notificación">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Estado de canales</h3>
+                    </div>
+                </div>
+
+                <div class="channels-grid">
+                    {% for ch in summary.channels %}
+                    <div class="channel-card {% if ch.enabled %}channel-enabled{% else %}channel-disabled{% endif %}">
+                        <div class="channel-info">
+                            <span class="channel-icon">{% if ch.channel == 'email' %}📧{% elif ch.channel == 'whatsapp' %}💬{% elif ch.channel == 'google_calendar' %}📅{% elif ch.channel == 'ai_assistant' %}🤖{% endif %}</span>
+                            <span class="channel-name">{{ ch.channel|replace('_', ' ')|title }}</span>
+                        </div>
+                        <div class="channel-actions">
+                            <span class="badge {% if ch.enabled %}status-active{% else %}status-inactive{% endif %}">
+                                {% if ch.enabled %}Activo{% else %}Inactivo{% endif %}
+                            </span>
+                            <button class="btn-toggle-channel" data-channel="{{ ch.channel }}" data-enabled="{{ '1' if ch.enabled else '0' }}">
+                                {% if ch.enabled %}Desactivar{% else %}Activar{% endif %}
+                            </button>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+
+            </section>
+
+
+            <!-- =====================================================
+                 ACCESO RÁPIDO
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Acceso rápido">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Acciones rápidas</h3>
+                    </div>
+                </div>
+
+                <div class="quick-actions">
+                    <a href="{{ admin_prefix or '' }}/admin/agenda/reportes/descargar?type=pdf" class="quick-action">
+                        <span aria-hidden="true">📄</span>
+                        Descargar reporte PDF
+                    </a>
+                    <a href="{{ admin_prefix or '' }}/admin/agenda/reportes/descargar?type=excel" class="quick-action">
+                        <span aria-hidden="true">📊</span>
+                        Descargar reporte Excel
+                    </a>
+                    {% if summary.ai_assistant_enabled %}
+                    <a href="{{ admin_prefix or '' }}/" class="quick-action">
+                        <span aria-hidden="true">🤖</span>
+                        Asistente IA
+                    </a>
+                    {% endif %}
+                    <a href="{{ admin_prefix or '' }}/admin/agenda/notificaciones" class="quick-action">
+                        <span aria-hidden="true">📜</span>
+                        Historial de notificaciones
+                    </a>
+                </div>
+
+            </section>
+
+
+        </main>
+
+    </div>
+
+    <script>
+        // Sidebar toggle
+        (function() {
+            var sidebar = document.getElementById('sidebar');
+            var toggleBtn = document.getElementById('sidebar-toggle');
+            var overlay = document.getElementById('sidebar-overlay');
+
+            if (!sidebar || !toggleBtn || !overlay) return;
+
+            function openSidebar() {
+                sidebar.classList.add('sidebar-open');
+                overlay.classList.add('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Cerrar menú');
+                toggleBtn.setAttribute('aria-expanded', 'true');
+                document.body.style.overflow = 'hidden';
+            }
+
+            function closeSidebar() {
+                sidebar.classList.remove('sidebar-open');
+                overlay.classList.remove('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Abrir menú');
+                toggleBtn.setAttribute('aria-expanded', 'false');
+                document.body.style.overflow = '';
+            }
+
+            function toggleSidebar() {
+                if (sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                } else {
+                    openSidebar();
+                }
+            }
+
+            toggleBtn.addEventListener('click', toggleSidebar);
+            overlay.addEventListener('click', closeSidebar);
+
+            var navItems = sidebar.querySelectorAll('.nav-item');
+            navItems.forEach(function(item) {
+                item.addEventListener('click', function() {
+                    if (window.innerWidth <= 850) {
+                        closeSidebar();
+                    }
+                });
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                }
+            });
+
+            // Toggle channel
+            document.querySelectorAll('.btn-toggle-channel').forEach(function(btn) {
+                btn.addEventListener('click', function() {
+                    var channel = btn.getAttribute('data-channel');
+                    var enabled = btn.getAttribute('data-enabled') === '1';
+                    fetch('{{ admin_prefix or '' }}/admin/agenda/canales/toggle', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-Token': '{{ csrf_token() }}'
+                        },
+                        body: JSON.stringify({ channel: channel, enabled: !enabled })
+                    }).then(function(r) { return r.json(); }).then(function(data) {
+                        if (data.enabled !== undefined) {
+                            btn.setAttribute('data-enabled', data.enabled ? '1' : '0');
+                            btn.textContent = data.enabled ? 'Desactivar' : 'Activar';
+                            btn.parentElement.parentElement.classList.toggle('channel-enabled', data.enabled);
+                            btn.parentElement.parentElement.classList.toggle('channel-disabled', !data.enabled);
+                            var badge = btn.parentElement.querySelector('.badge');
+                            badge.textContent = data.enabled ? 'Activo' : 'Inactivo';
+                            badge.classList.toggle('status-active', data.enabled);
+                            badge.classList.toggle('status-inactive', !data.enabled);
+                        }
+                    });
+                });
+            });
+
+        })();
+
+    </script>
+</body>
+
+</html>
