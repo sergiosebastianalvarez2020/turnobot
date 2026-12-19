@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>{{ business_name }} - Configuración - Mi agenda y avisos</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='admin.css') }}">
+
+</head>
+
+<body>
+
+    <a class="skip-link" href="#main-content">Saltar al contenido</a>
+
+    <div class="admin-container">
+
+
+        <!-- =====================================================
+             SIDEBAR
+             ===================================================== -->
+
+        <aside class="sidebar" id="sidebar">
+
+            <div class="brand">
+
+                <div class="brand-logo">
+                    {{ business_initials }}
+                </div>
+
+                <div>
+                    <h1>{{ business_name }}</h1>
+                    <span>Administración</span>
+                </div>
+
+            </div>
+
+
+            <nav>
+
+                <a href="{{ admin_prefix or '' }}/admin" class="nav-item">
+                    <span aria-hidden="true">📅</span>
+                    Turnos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/agenda" class="nav-item">
+                    <span aria-hidden="true">📋</span>
+                    Mi agenda y avisos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/agenda" class="nav-item active">
+                    <span aria-hidden="true">⚙️</span>
+                    Configuración
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/recursos" class="nav-item">
+                    <span aria-hidden="true">🏟️</span>
+                    Recursos
+                </a>
+
+                {% if can_manage_memberships %}
+                <a href="{{ admin_prefix or '' }}/admin/usuarios" class="nav-item">
+                    <span aria-hidden="true">👥</span>
+                    Usuarios
+                </a>
+                {% endif %}
+
+                <a href="{{ admin_prefix or '' }}/admin/fidelizacion" class="nav-item">
+                    <span aria-hidden="true">⭐</span>
+                    Fidelización
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conocimiento" class="nav-item">
+                    <span aria-hidden="true">📚</span>
+                    Conocimiento
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conversaciones" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Conversaciones
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/inteligencia" class="nav-item">
+                    <span aria-hidden="true">🤖</span>
+                    Inteligencia
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Recepcionista
+                </a>
+
+                <form method="POST" action="{{ admin_prefix or '' }}/logout" class="nav-item-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-item">
+                    <span aria-hidden="true">🚪</span>
+                    Cerrar sesión
+                    </button>
+                </form>
+
+            </nav>
+
+
+            <div class="sidebar-footer">
+
+                <div class="status-dot"></div>
+
+                Sistema online
+
+            </div>
+
+        </aside>
+
+        <div class="sidebar-overlay" id="sidebar-overlay" aria-hidden="true"></div>
+
+
+        <!-- =====================================================
+             CONTENIDO PRINCIPAL
+             ===================================================== -->
+
+        <main class="main-content" id="main-content">
+
+
+            <!-- HEADER -->
+
+            <header class="topbar">
+
+                <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Abrir menú" aria-expanded="false" aria-controls="sidebar">
+                    <span class="hamburger" aria-hidden="true"></span>
+                </button>
+
+                <div>
+
+                    <h2>Configuración - Mi agenda y avisos</h2>
+
+                    <p>
+                        Organice los canales de notificación, reportes automáticos,
+                        Google Calendar y el asistente IA.
+                    </p>
+
+                </div>
+
+            </header>
+
+
+            <!-- =====================================================
+                 CANALES DE NOTIFICACIÓN
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Canales de notificación">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Canales de notificación</h3>
+                    </div>
+                </div>
+
+                <form id="channels-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/canales/toggle">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <div class="channels-list">
+                        {% for ch in channels %}
+                        <div class="channel-row">
+                            <label class="channel-toggle">
+                                <span class="channel-icon">{% if ch.channel == 'email' %}📧{% elif ch.channel == 'whatsapp' %}💬{% elif ch.channel == 'google_calendar' %}📅{% elif ch.channel == 'ai_assistant' %}🤖{% endif %}</span>
+                                <span class="channel-name">{{ ch.channel|replace('_', ' ')|title }}</span>
+                                <span class="switch">
+                                    <input type="checkbox" name="channel_{{ ch.channel }}" value="1" {% if ch.enabled %}checked{% endif %}>
+                                    <span class="slider"></span>
+                                </span>
+                            </label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    <button type="submit" class="conv-btn conv-btn-primary">Guardar canales</button>
+                </form>
+
+            </section>
+
+
+            <!-- =====================================================
+                 REPORTES AUTOMÁTICOS
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Reportes automáticos">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Reportes automáticos</h3>
+                    </div>
+                </div>
+
+                <form id="reports-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/reportes/guardar">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                    <div class="form-grid">
+                        <label>
+                            Tipo de reporte
+                            <select name="report_type">
+                                <option value="pdf" {% if scheduled_reports and scheduled_reports.report_type == 'pdf' %}selected{% endif %}>PDF</option>
+                                <option value="excel" {% if scheduled_reports and scheduled_reports.report_type == 'excel' %}selected{% endif %}>Excel (CSV)</option>
+                                <option value="both" {% if scheduled_reports and scheduled_reports.report_type == 'both' %}selected{% endif %}>Ambos</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            Frecuencia
+                            <select name="frequency">
+                                <option value="daily" {% if scheduled_reports and scheduled_reports.frequency == 'daily' %}selected{% endif %}>Diario</option>
+                                <option value="weekly" {% if scheduled_reports and scheduled_reports.frequency == 'weekly' %}selected{% endif %}>Semanal</option>
+                            </select>
+                        </label>
+
+                        <label>
+                            Hora de entrega
+                            <input type="time" name="delivery_time" value="{{ scheduled_reports.delivery_time if scheduled_reports else '09:00' }}">
+                        </label>
+
+                        <label>
+                            Zona horaria
+                            <input type="text" name="timezone" value="{{ scheduled_reports.timezone if scheduled_reports else 'America/Argentina/Buenos_Aires' }}">
+                        </label>
+
+                        <label>
+                            Email destinatario
+                            <input type="email" name="recipient_email" value="{{ scheduled_reports.recipient_email if scheduled_reports else '' }}">
+                        </label>
+
+                        <label>
+                            WhatsApp destinatario
+                            <input type="tel" name="recipient_whatsapp" value="{{ scheduled_reports.recipient_whatsapp if scheduled_reports else '' }}">
+                        </label>
+                    </div>
+
+                    <label class="report-enabled">
+                        <input type="checkbox" name="enabled" value="1" {% if scheduled_reports and scheduled_reports.enabled %}checked{% endif %}>
+                        Habilitar reportes automáticos
+                    </label>
+
+                    <button type="submit" class="conv-btn conv-btn-primary">Guardar reportes</button>
+                </form>
+
+            </section>
+
+
+            <!-- =====================================================
+                 GOOGLE CALENDAR
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Google Calendar">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Google Calendar</h3>
+                    </div>
+                </div>
+
+                {% if google_connected %}
+                <div class="channel-card channel-enabled">
+                    <div class="channel-info">
+                        <span class="channel-icon">📅</span>
+                        <span class="channel-name">Google Calendar conectado</span>
+                    </div>
+                    <div class="channel-actions">
+                        <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/desconectar">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="btn-danger">Desconectar</button>
+                        </form>
+                    </div>
+                </div>
+                {% elif google_oauth_configured %}
+                <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/conectar">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="conv-btn conv-btn-primary">Conectar con Google Calendar</button>
+                    <p class="text-muted">Se abrirá una ventana de autorización de Google.</p>
+                </form>
+                {% else %}
+                <div class="settings-feedback settings-error" role="alert">
+                    Google Calendar no está configurado en este entorno. Contacte al administrador del sistema.
+                </div>
+                {% endif %}
+
+            </section>
+
+
+            <!-- =====================================================
+                 ASISTENTE IA
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Asistente IA">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Asistente IA</h3>
+                    </div>
+                </div>
+
+                <form id="ai-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/ia/config">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                    <label class="ai-toggle">
+                        <input type="checkbox" name="enabled" value="1" {% if ai_config.enabled %}checked{% endif %}>
+                        Habilitar asistente IA para este comercio
+                    </label>
+
+                    <p class="text-muted">
+                        El asistente solo puede consultar información de citas (solo lectura).
+                        No puede crear, cancelar ni modificar reservas.
+                    </p>
+
+                    <button type="submit" class="conv-btn conv-btn-primary">Guardar configuración IA</button>
+                </form>
+
+            </section>
+
+
+        </main>
+
+    </div>
+
+    <script>
+        // Sidebar toggle
+        (function() {
+            var sidebar = document.getElementById('sidebar');
+            var toggleBtn = document.getElementById('sidebar-toggle');
+            var overlay = document.getElementById('sidebar-overlay');
+
+            if (!sidebar || !toggleBtn || !overlay) return;
+
+            function openSidebar() {
+                sidebar.classList.add('sidebar-open');
+                overlay.classList.add('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Cerrar menú');
+                toggleBtn.setAttribute('aria-expanded', 'true');
+                document.body.style.overflow = 'hidden';
+            }
+
+            function closeSidebar() {
+                sidebar.classList.remove('sidebar-open');
+                overlay.classList.remove('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Abrir menú');
+                toggleBtn.setAttribute('aria-expanded', 'false');
+                document.body.style.overflow = '';
+            }
+
+            function toggleSidebar() {
+                if (sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                } else {
+                    openSidebar();
+                }
+            }
+
+            toggleBtn.addEventListener('click', toggleSidebar);
+            overlay.addEventListener('click', closeSidebar);
+
+            var navItems = sidebar.querySelectorAll('.nav-item');
+            navItems.forEach(function(item) {
+                item.addEventListener('click', function() {
+                    if (window.innerWidth <= 850) {
+                        closeSidebar();
+                    }
+                });
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                }
+            });
+
+        })();
+
+    </script>
+</body>
+
+</html>

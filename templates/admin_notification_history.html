@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>{{ business_name }} - Historial de notificaciones</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='admin.css') }}">
+
+</head>
+
+<body>
+
+    <a class="skip-link" href="#main-content">Saltar al contenido</a>
+
+    <div class="admin-container">
+
+
+        <!-- =====================================================
+             SIDEBAR
+             ===================================================== -->
+
+        <aside class="sidebar" id="sidebar">
+
+            <div class="brand">
+
+                <div class="brand-logo">
+                    {{ business_initials }}
+                </div>
+
+                <div>
+                    <h1>{{ business_name }}</h1>
+                    <span>Administración</span>
+                </div>
+
+            </div>
+
+
+            <nav>
+
+                <a href="{{ admin_prefix or '' }}/admin" class="nav-item">
+                    <span aria-hidden="true">📅</span>
+                    Turnos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/agenda" class="nav-item active">
+                    <span aria-hidden="true">📋</span>
+                    Mi agenda y avisos
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/agenda/notificaciones" class="nav-item active">
+                    <span aria-hidden="true">📜</span>
+                    Historial de notificaciones
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/recursos" class="nav-item">
+                    <span aria-hidden="true">🏟️</span>
+                    Recursos
+                </a>
+
+                {% if can_manage_memberships %}
+                <a href="{{ admin_prefix or '' }}/admin/usuarios" class="nav-item">
+                    <span aria-hidden="true">👥</span>
+                    Usuarios
+                </a>
+                {% endif %}
+
+                <a href="{{ admin_prefix or '' }}/admin/fidelizacion" class="nav-item">
+                    <span aria-hidden="true">⭐</span>
+                    Fidelización
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conocimiento" class="nav-item">
+                    <span aria-hidden="true">📚</span>
+                    Conocimiento
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/conversaciones" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Conversaciones
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/admin/inteligencia" class="nav-item">
+                    <span aria-hidden="true">🤖</span>
+                    Inteligencia
+                </a>
+
+                <a href="{{ admin_prefix or '' }}/" class="nav-item">
+                    <span aria-hidden="true">💬</span>
+                    Recepcionista
+                </a>
+
+                <form method="POST" action="{{ admin_prefix or '' }}/logout" class="nav-item-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-item">
+                    <span aria-hidden="true">🚪</span>
+                    Cerrar sesión
+                    </button>
+                </form>
+
+            </nav>
+
+
+            <div class="sidebar-footer">
+
+                <div class="status-dot"></div>
+
+                Sistema online
+
+            </div>
+
+        </aside>
+
+        <div class="sidebar-overlay" id="sidebar-overlay" aria-hidden="true"></div>
+
+
+        <!-- =====================================================
+             CONTENIDO PRINCIPAL
+             ===================================================== -->
+
+        <main class="main-content" id="main-content">
+
+
+            <!-- HEADER -->
+
+            <header class="topbar">
+
+                <button class="sidebar-toggle" id="sidebar-toggle" aria-label="Abrir menú" aria-expanded="false" aria-controls="sidebar">
+                    <span class="hamburger" aria-hidden="true"></span>
+                </button>
+
+                <div>
+
+                    <h2>Historial de notificaciones</h2>
+
+                    <p>
+                        Estado (Pendiente, Enviado, Entregado, Error) de todas las
+                        comunicaciones enviadas por cualquier canal.
+                    </p>
+
+                </div>
+
+            </header>
+
+
+            <!-- =====================================================
+                 FILTROS Y ESTADÍSTICAS
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Estadísticas de la cola">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Estado de la cola</h3>
+                    </div>
+                </div>
+
+                <div class="stats metrics-grid">
+                    <div class="stat-card">
+                        <div class="stat-value">{{ queue_stats.queued }}</div>
+                        <div class="stat-label">Pendientes</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ queue_stats.sent }}</div>
+                        <div class="stat-label">Enviados</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ queue_stats.delivered }}</div>
+                        <div class="stat-label">Entregados</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ queue_stats.error }}</div>
+                        <div class="stat-label">Errores</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="stat-value">{{ queue_stats.failed }}</div>
+                        <div class="stat-label">Fallidos</div>
+                    </div>
+                </div>
+
+                <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/cola/reencolar">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="conv-btn conv-btn-primary" style="margin-top: 1rem;">
+                        Reencolar errores vencidos
+                    </button>
+                </form>
+
+            </section>
+
+
+            <!-- =====================================================
+                 HISTORIAL
+                 ===================================================== -->
+
+            <section class="settings-card" aria-label="Historial de notificaciones">
+
+                <div class="section-header">
+                    <div>
+                        <h3>Últimas notificaciones</h3>
+                    </div>
+                </div>
+
+                {% if history.items %}
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">Fecha</th>
+                                <th scope="col">Canal</th>
+                                <th scope="col">Tipo</th>
+                                <th scope="col">Destinatario</th>
+                                <th scope="col">Asunto</th>
+                                <th scope="col">Estado</th>
+                                <th scope="col">Reintentos</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for item in history.items %}
+                            <tr>
+                                <td>{{ item.created_at }}</td>
+                                <td>{{ item.channel }}</td>
+                                <td>{{ item.notification_type }}</td>
+                                <td>{{ item.destination }}</td>
+                                <td>{{ item.subject or '—' }}</td>
+                                <td><span class="badge status-{{ item.status }}">{{ item.status }}</span></td>
+                                <td>{{ item.retry_count }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                {% if history.total > history.limit %}
+                <p class="text-muted">
+                    Mostrando {{ history.offset + 1 }} a {{ history.offset + history.items|length }} de {{ history.total }} notificaciones.
+                </p>
+                {% endif %}
+                {% else %}
+                <p class="empty-services">No hay notificaciones registradas.</p>
+                {% endif %}
+
+            </section>
+
+
+        </main>
+
+    </div>
+
+    <script>
+        // Sidebar toggle
+        (function() {
+            var sidebar = document.getElementById('sidebar');
+            var toggleBtn = document.getElementById('sidebar-toggle');
+            var overlay = document.getElementById('sidebar-overlay');
+
+            if (!sidebar || !toggleBtn || !overlay) return;
+
+            function openSidebar() {
+                sidebar.classList.add('sidebar-open');
+                overlay.classList.add('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Cerrar menú');
+                toggleBtn.setAttribute('aria-expanded', 'true');
+                document.body.style.overflow = 'hidden';
+            }
+
+            function closeSidebar() {
+                sidebar.classList.remove('sidebar-open');
+                overlay.classList.remove('overlay-visible');
+                toggleBtn.setAttribute('aria-label', 'Abrir menú');
+                toggleBtn.setAttribute('aria-expanded', 'false');
+                document.body.style.overflow = '';
+            }
+
+            function toggleSidebar() {
+                if (sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                } else {
+                    openSidebar();
+                }
+            }
+
+            toggleBtn.addEventListener('click', toggleSidebar);
+            overlay.addEventListener('click', closeSidebar);
+
+            var navItems = sidebar.querySelectorAll('.nav-item');
+            navItems.forEach(function(item) {
+                item.addEventListener('click', function() {
+                    if (window.innerWidth <= 850) {
+                        closeSidebar();
+                    }
+                });
+            });
+
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && sidebar.classList.contains('sidebar-open')) {
+                    closeSidebar();
+                }
+            });
+
+        })();
+
+    </script>
+</body>
+
+</html>
