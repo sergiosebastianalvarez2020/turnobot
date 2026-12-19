@@ -198,7 +198,19 @@ def pg_test_env(request, monkeypatch):
             _restore_app_config(application_app, config_snapshot)
         return
     if not TURNOBOT_PG_URL:
-        pytest.skip("TURNOBOT_PG_URL no está definida; suite funcional PostgreSQL omitida.")
+        # Sin PostgreSQL configurado: ejecutar con SQLite (backend por defecto).
+        # No saltar tests: SQLite es funcional y válido para pruebas unitarias.
+        application_app = _module_app()
+        config_snapshot = _snapshot_app_config(application_app)
+        monkeypatch.setenv("DB_BACKEND", "sqlite")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("FLASK_ENV", "development")
+        _align_sqlite_config(application_app)
+        try:
+            yield
+        finally:
+            _restore_app_config(application_app, config_snapshot)
+        return
     # Crear la base de datos de prueba por defecto bajo demanda (nunca en importación).
     test_db_url = _ensure_default_test_database()
     if not test_db_url:
@@ -366,9 +378,18 @@ def pg_isolate_module_app(request, monkeypatch):
     ese fixture crea una app nueva con su propio pool.
     """
     if not TURNOBOT_PG_URL:
-        if not request.node.get_closest_marker("no_pg"):
-            pytest.skip("TURNOBOT_PG_URL no está definida; se requiere PostgreSQL.")
-        yield
+        # Sin PostgreSQL configurado: ejecutar con SQLite (backend por defecto).
+        # No saltar tests: SQLite es funcional y válido para pruebas unitarias.
+        application_app = _module_app()
+        config_snapshot = _snapshot_app_config(application_app)
+        monkeypatch.setenv("DB_BACKEND", "sqlite")
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("FLASK_ENV", "development")
+        _align_sqlite_config(application_app)
+        try:
+            yield
+        finally:
+            _restore_app_config(application_app, config_snapshot)
         return
 
     # Tests marked with no_pg must not connect to PostgreSQL
