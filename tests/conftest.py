@@ -236,21 +236,137 @@ def pg_maintenance_url() -> str:
     return TURNOBOT_PG_URL
 
 
-@pytest.fixture
-def pg_test_database(pg_maintenance_url: str):
-    """Crea una base descartable por test y la destruye al finalizar.
+def _clone_test_database(base_url: str, dbname: str, template: str) -> None:
+    """Clona una base plantilla con ``CREATE DATABASE ... TEMPLATE``.
 
-    La creación va DENTRO del `try`: si la aplicación del esquema o
-    `seed_standard_test_data` fallan, la base recién creada se destruye igual en
-    lugar de quedar huérfana.
+    PostgreSQL ejecuta el clonado como copia de archivos a nivel de servidor:
+    es mucho más rápido que crear la base y aplicar esquema + semilla. La
+    plantilla es de solo lectura y los tests nunca se conectan a ella.
+    """
+    with _REAL_PSYCOPG_CONNECT(base_url, autocommit=True) as conn:
+        conn.execute(f"CREATE DATABASE {dbname} WITH TEMPLATE {template}")
+
+
+# Plantilla de la sesión (una por proceso: xdist crea un proceso por worker).
+_template_db_name: str | None = None
+
+
+def _template_exists(base_url: str, name: str) -> bool:
+    """Comprueba con conexión real que la plantilla sigue existiendo."""
+    try:
+        with _REAL_PSYCOPG_CONNECT(base_url, autocommit=True) as conn:
+            row = conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone()
+        return row is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _reset_template_cache() -> None:
+    """Descarta la caché de plantilla sin eliminarla (puede no existir)."""
+    global _template_db_name
+    _template_db_name = None
+
+
+def _template_db(base_url: str) -> str:
+    """Devuelve la plantilla de la sesión, creándola la primera vez.
+
+    Se crea una sola vez por proceso con esquema y semilla ya aplicados; cada
+    test la clona. El nombre es único por proceso, así que varios workers de
+    pytest-xdist pueden crear sus plantillas en paralelo sin colisionar.
+
+    La creación usa la conexión real aunque el test haya parcheado
+    ``psycopg.connect`` (mismo criterio que el teardown): la infraestructura de
+    la plantilla no debe quedar sujeta a mocks funcionales. Si aun así no se
+    materializa (tests que neutralizan las funciones de BD), no se cachea.
+    """
+    global _template_db_name
+    if _template_db_name is None:
+        patched_connect = psycopg.connect
+        psycopg.connect = _REAL_PSYCOPG_CONNECT
+        dbname = new_db_name()
+        try:
+            create_test_database(base_url, dbname)
+            try:
+                test_conninfo = build_test_db_conninfo(base_url, dbname)
+                apply_current_schema(test_conninfo)
+                seed_standard_test_data(test_conninfo)
+            except Exception:
+                try:
+                    drop_test_database(base_url, dbname)
+                except Exception:
+                    pass
+                raise
+            if not _template_exists(base_url, dbname):
+                raise RuntimeError("no se pudo materializar la plantilla PostgreSQL")
+        finally:
+            psycopg.connect = patched_connect
+        _template_db_name = dbname
+    return _template_db_name
+
+
+def _create_test_database_for_test(base_url: str) -> str:
+    """Crea una base por test clonando la plantilla.
+
+    Si la plantilla no puede crearse (tests que neutralizan la infraestructura
+    PostgreSQL) cae al camino previo (crear + esquema + semilla), conservando
+    el comportamiento original bajo mocks.
     """
     dbname = new_db_name()
     try:
-        create_test_database(pg_maintenance_url, dbname)
-        test_url = build_test_db_conninfo(pg_maintenance_url, dbname)
-        apply_current_schema(test_url)
-        seed_standard_test_data(test_url)
-        yield test_url
+        template = _template_db(base_url)
+    except Exception:  # noqa: BLE001
+        template = None
+    if template is not None:
+        try:
+            _clone_test_database(base_url, dbname, template)
+            return dbname
+        except psycopg.errors.InvalidCatalogName:
+            _reset_template_cache()
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            # Tests que neutralizan la infraestructura PG (URL falsa): se
+            # conserva el camino previo, que bajo mocks no conecta a nada.
+            pass
+    create_test_database(base_url, dbname)
+    test_conninfo = build_test_db_conninfo(base_url, dbname)
+    apply_current_schema(test_conninfo)
+    seed_standard_test_data(test_conninfo)
+    return dbname
+
+
+def _drop_template_db() -> None:
+    """Elimina la plantilla de la sesión. Idempotente."""
+    global _template_db_name
+    if not _template_db_name or not TURNOBOT_PG_URL:
+        _template_db_name = None
+        return
+    try:
+        drop_test_database(TURNOBOT_PG_URL, _template_db_name)
+    except Exception as exc:  # noqa: BLE001
+        print(f"ADVERTENCIA: no se pudo eliminar la plantilla {_template_db_name}: {exc}")
+    finally:
+        _template_db_name = None
+
+
+if TURNOBOT_PG_URL:
+    atexit.register(_drop_template_db)
+
+
+@pytest.fixture(scope="session")
+def pg_template_db(pg_maintenance_url: str):
+    """Base plantilla por sesión (una por worker de xdist) con esquema y semilla."""
+    return _template_db(pg_maintenance_url)
+
+
+@pytest.fixture
+def pg_test_database(pg_maintenance_url: str):
+    """Base aislada por test (clon de la plantilla; aislamiento function-scope).
+
+    Se destruye al finalizar. La creación va DENTRO del `try`: si falla, la
+    base recién creada se intenta destruir igual en lugar de quedar huérfana.
+    """
+    dbname = _create_test_database_for_test(pg_maintenance_url)
+    try:
+        yield build_test_db_conninfo(pg_maintenance_url, dbname)
     finally:
         _drop_test_database_with_real_connection(pg_maintenance_url, dbname)
 
@@ -409,10 +525,9 @@ def pg_isolate_module_app(request, monkeypatch):
     from database import pg_pool
     from database.pg_pool import close_pg_pool, init_pg_pool
 
-    # Create a per-test database
-    dbname = new_db_name()
+    # Create a per-test database (clon de la plantilla de la sesión).
     try:
-        create_test_database(TURNOBOT_PG_URL, dbname)
+        dbname = _create_test_database_for_test(TURNOBOT_PG_URL)
     except (psycopg.OperationalError, psycopg.InterfaceError):
         # PostgreSQL no disponible: el test no puede ejecutarse sin una base real.
         pytest.skip("PostgreSQL no está disponible; no se pudo crear la base de datos de prueba.")
@@ -431,8 +546,6 @@ def pg_isolate_module_app(request, monkeypatch):
     temporary_pool_created = False
     try:
         test_conninfo = build_test_db_conninfo(TURNOBOT_PG_URL, dbname)
-        apply_current_schema(test_conninfo)
-        seed_standard_test_data(test_conninfo)
         test_url = conninfo_to_url(test_conninfo)
 
         # Cerrar el pool anterior si existe en esta aplicación antes de reemplazarlo.
