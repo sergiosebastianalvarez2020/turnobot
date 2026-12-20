@@ -1,0 +1,1466 @@
+"""Pruebas del módulo "Mi agenda y avisos".
+
+Cubre:
+- Servicios: agenda, reports, notifications_queue, email_dispatcher,
+  whatsapp_dispatcher, ai_assistant, queue_worker.
+- Rutas: dashboard, canales, reportes, notificaciones, Google Calendar, IA, WhatsApp.
+- Aislamiento multi-tenant (no acceso cruzado entre comercios).
+- No mutaciones a través del asistente IA.
+- No depender de credenciales externas (modo simulado).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+import app as application
+import database.database as database
+from database.database import get_connection
+
+# Skip QueueWorker tests en Windows (fcntl no disponible)
+_IS_WINDOWS = sys.platform == "win32"
+
+_today_iso = date.today().isoformat()
+
+
+def _insert_business(id_, slug, name="Negocio Test"):
+    c = get_connection()
+    try:
+        c.execute(
+            "INSERT OR IGNORE INTO businesses (id, name, slug) VALUES (?, ?, ?)", (id_, name, slug)
+        )
+        c.execute(
+            """
+            INSERT OR REPLACE INTO business_settings
+                (business_id, business_name, slot_duration, break_between_slots, notifications_enabled)
+            VALUES (?, ?, 60, 15, 1)
+            """,
+            (id_, name),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+
+def _to_minutes(time_str):
+    hh, mm = map(int, time_str.split(":"))
+    return hh * 60 + mm
+
+
+def _insert_appointment(
+    business_id,
+    customer_name,
+    service,
+    appointment_date,
+    appointment_time,
+    status="confirmed",
+    duration=60,
+):
+    c = get_connection()
+    try:
+        end_min = _to_minutes(appointment_time) + duration
+        end_hhmm = f"{end_min // 60:02d}:{end_min % 60:02d}"
+        cur = c.execute(
+            """
+            INSERT INTO appointments
+                (customer_name, phone, service, appointment_date, appointment_time,
+                 appointment_end, duration, status, business_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                customer_name,
+                "3838439000",
+                service,
+                appointment_date,
+                appointment_time,
+                end_hhmm,
+                duration,
+                status,
+                business_id,
+            ),
+        )
+        c.commit()
+        return cur.lastrowid
+    finally:
+        c.close()
+
+
+class AgendaModuleBase(unittest.TestCase):
+    """Clase base para pruebas del módulo agenda."""
+
+    def setUp(self):
+        application.rate_limit_state.clear()
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_database_path = database.DATABASE_PATH
+        database.DATABASE_PATH = Path(self.temp_dir.name) / "appointments.db"
+
+        self._original_db_backend = os.environ.get("DB_BACKEND")
+        os.environ["DB_BACKEND"] = "sqlite"
+        os.environ.pop("DATABASE_URL", None)
+
+        database.init_database()
+
+        # Provisionar owner real con credenciales conocidas
+        from werkzeug.security import generate_password_hash
+
+        from database.seed_auth import provision_owner_from_bootstrap
+
+        _insert_business(1, "el-corte", "El Corte")
+        _insert_business(2, "otro-negocio", "Otro Negocio")
+
+        provision_owner_from_bootstrap(1, "owner@test.local", generate_password_hash("testpass123"))
+
+        # Configurar variable necesaria para WhatsApp dispatcher
+        os.environ["WHATSAPP_ENCRYPTION_KEY"] = "test-encryption-key-32-bytes-long!!"
+
+        # Insertar cuenta WhatsApp para el negocio 1
+        c = get_connection()
+        try:
+            c.execute(
+                """
+                INSERT OR IGNORE INTO business_whatsapp_accounts
+                    (business_id, waba_id, phone_number_id, status, access_token_encrypted)
+                VALUES (1, 'waba-1', '123456789', 'connected', 'encrypted-token')
+                """
+            )
+            c.commit()
+        finally:
+            c.close()
+
+        from application import create_app
+
+        self.app = create_app()
+        self.client = self.app.test_client()
+
+        self.original_hash = application.ADMIN_PASSWORD_HASH
+        self.original_password = application.ADMIN_PASSWORD
+        application.ADMIN_PASSWORD_HASH = None
+        application.ADMIN_PASSWORD = None
+
+        # Login como owner del negocio 1
+        login_page = self.client.get("/login")
+        self.csrf_login = re.search(r'name="csrf_token" value="([^"]+)"', login_page.text).group(1)
+        self.client.post(
+            "/login",
+            data={
+                "email": "owner@test.local",
+                "password": "testpass123",
+                "csrf_token": self.csrf_login,
+            },
+        )
+
+        admin_page = self.client.get("/admin")
+        csrf_match = re.search(r'name="csrf_token" value="([^"]+)"', admin_page.text)
+        self.csrf_token = csrf_match.group(1) if csrf_match else self.csrf_login
+
+    def tearDown(self):
+        application.ADMIN_PASSWORD_HASH = self.original_hash
+        application.ADMIN_PASSWORD = self.original_password
+        database.DATABASE_PATH = self.original_database_path
+        if self._original_db_backend is not None:
+            os.environ["DB_BACKEND"] = self._original_db_backend
+        else:
+            os.environ.pop("DB_BACKEND", None)
+        self.temp_dir.cleanup()
+
+
+# ============================================================
+# Pruebas de servicios
+# ============================================================
+
+
+class TestAgendaService(AgendaModuleBase):
+    """Pruebas de services/agenda.py."""
+
+    def test_dashboard_summary(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(1, "Bea", "Manicura", _today_iso, "10:00", "pending")
+
+        from services.agenda import get_dashboard_summary
+
+        summary = get_dashboard_summary(1)
+
+        self.assertEqual(summary["business_id"], 1)
+        self.assertEqual(summary["business_name"], "El Corte")
+        self.assertEqual(summary["date"], _today_iso)
+        self.assertEqual(summary["total_appointments_today"], 2)
+        self.assertEqual(summary["confirmed_today"], 1)
+        self.assertEqual(summary["pending_today"], 1)
+        self.assertEqual(summary["cancelled_today"], 0)
+
+    def test_dashboard_summary_isolated_by_business(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(2, "Bea", "Manicura", _today_iso, "10:00", "confirmed")
+
+        from services.agenda import get_dashboard_summary
+
+        s1 = get_dashboard_summary(1)
+        s2 = get_dashboard_summary(2)
+
+        self.assertEqual(s1["total_appointments_today"], 1)
+        self.assertEqual(s2["total_appointments_today"], 1)
+        self.assertEqual(s1["business_name"], "El Corte")
+        self.assertEqual(s2["business_name"], "Otro Negocio")
+
+    def test_get_today_appointments(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(1, "Bea", "Manicura", "2027-01-25", "10:00", "confirmed")
+
+        from services.agenda import get_today_appointments
+
+        apps = get_today_appointments(1)
+        self.assertEqual(len(apps), 1)
+        self.assertEqual(apps[0]["customer_name"], "Ana")
+
+    def test_upsert_scheduled_reports(self):
+        from services.agenda import upsert_scheduled_reports
+
+        result = upsert_scheduled_reports(
+            1,
+            report_type="pdf",
+            frequency="daily",
+            delivery_time="09:00",
+            timezone="America/Argentina/Buenos_Aires",
+            recipient_email="test@test.com",
+            recipient_whatsapp=None,
+            enabled=True,
+        )
+        self.assertIsNotNone(result)
+        self.assertTrue(result["enabled"])
+        self.assertEqual(result["report_type"], "pdf")
+        self.assertEqual(result["frequency"], "daily")
+
+        # Actualizar (no duplicar)
+        result2 = upsert_scheduled_reports(
+            1,
+            report_type="excel",
+            frequency="weekly",
+            delivery_time="10:00",
+            timezone="America/Argentina/Buenos_Aires",
+            recipient_email="test2@test.com",
+            recipient_whatsapp=None,
+            enabled=False,
+        )
+        self.assertEqual(result2["report_type"], "excel")
+        self.assertEqual(result2["frequency"], "weekly")
+        self.assertFalse(result2["enabled"])
+
+    def test_scheduled_reports_isolated_by_business(self):
+        from services.agenda import get_scheduled_reports, upsert_scheduled_reports
+
+        upsert_scheduled_reports(
+            1,
+            report_type="pdf",
+            frequency="daily",
+            delivery_time="09:00",
+            timezone="America/Argentina/Buenos_Aires",
+            recipient_email="b1@test.com",
+            recipient_whatsapp=None,
+            enabled=True,
+        )
+        upsert_scheduled_reports(
+            2,
+            report_type="excel",
+            frequency="weekly",
+            delivery_time="10:00",
+            timezone="America/Argentina/Buenos_Aires",
+            recipient_email="b2@test.com",
+            recipient_whatsapp=None,
+            enabled=False,
+        )
+
+        r1 = get_scheduled_reports(1)
+        r2 = get_scheduled_reports(2)
+        self.assertEqual(r1["recipient_email"], "b1@test.com")
+        self.assertEqual(r2["recipient_email"], "b2@test.com")
+
+
+class TestReportsService(AgendaModuleBase):
+    """Pruebas de services/reports.py."""
+
+    def test_generate_pdf_report(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+
+        from services.reports import generate_appointment_report_pdf
+
+        pdf = generate_appointment_report_pdf(1)
+        self.assertIsInstance(pdf, bytes)
+        self.assertTrue(pdf.startswith(b"%PDF"))
+
+    def test_generate_excel_report(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+
+        from services.reports import generate_appointment_report_excel
+
+        csv_data = generate_appointment_report_excel(1)
+        self.assertIsInstance(csv_data, bytes)
+        self.assertIn(b"Ana", csv_data)
+        self.assertIn(b"Corte", csv_data)
+
+    def test_report_filename(self):
+        from services.reports import generate_report_filename
+
+        name = generate_report_filename(1, "pdf", _today_iso)
+        expected_date = _today_iso.replace("-", "")
+        self.assertIn(f"turnobot_reporte_1_{expected_date}.pdf", name)
+        name2 = generate_report_filename(1, "excel")
+        self.assertIn("turnobot_reporte_1_", name2)
+        self.assertTrue(name2.endswith(".csv"))
+
+
+class TestNotificationsQueueService(AgendaModuleBase):
+    """Pruebas de services/notifications_queue.py."""
+
+    def test_enqueue_and_claim_task(self):
+        from services.notifications_queue import (
+            claim_next_queued_task,
+            enqueue_notification_task,
+            mark_task_sent,
+        )
+
+        task_id, created = enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="confirmation",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="test-1",
+        )
+        self.assertTrue(created)
+        self.assertIsInstance(task_id, int)
+
+        # Idempotencia: misma clave no duplica
+        task_id2, created2 = enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="confirmation",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="test-1",
+        )
+        self.assertFalse(created2)
+        self.assertEqual(task_id, task_id2)
+
+        # Reclamar tarea
+        task = claim_next_queued_task()
+        self.assertIsNotNone(task)
+        self.assertEqual(task["id"], task_id)
+        self.assertEqual(task["status"], "processing")
+        self.assertEqual(task["attempts"], 1)
+        self.assertTrue(task["updated_at"])
+
+        # Marcar como enviada
+        ok = mark_task_sent(task_id)
+        self.assertTrue(ok)
+
+    def test_queue_stats(self):
+        from services.notifications_queue import enqueue_notification_task, get_queue_stats
+
+        enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="confirmation",
+            destination="a@test.com",
+            subject="A",
+            payload_encrypted="{}",
+            idempotency_key="k1",
+        )
+        enqueue_notification_task(
+            business_id=2,
+            channel="whatsapp",
+            notification_type="reminder",
+            destination="+1234",
+            subject="B",
+            payload_encrypted="{}",
+            idempotency_key="k2",
+        )
+
+        stats1 = get_queue_stats(1)
+        self.assertEqual(stats1["queued"], 1)
+        self.assertEqual(stats1["total"], 1)
+
+        stats2 = get_queue_stats(2)
+        self.assertEqual(stats2["queued"], 1)
+        self.assertEqual(stats2["total"], 1)
+
+
+class TestAIAssistantService(AgendaModuleBase):
+    """Pruebas de services/ai_assistant.py - solo lectura, no mutaciones."""
+
+    def test_get_service_popularity(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(1, "Bea", "Corte", _today_iso, "10:00", "confirmed")
+        _insert_appointment(1, "Ceci", "Manicura", _today_iso, "11:00", "cancelled")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool("get_service_popularity", {}, 1)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total_appointments"], 3)
+        services = {s["name"]: s for s in result["services"]}
+        self.assertEqual(services["Corte"]["total_appointments"], 2)
+        self.assertEqual(services["Manicura"]["total_appointments"], 1)
+
+    def test_get_appointment_summary(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(1, "Bea", "Manicura", _today_iso, "10:00", "pending")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool(
+            "get_appointment_summary", {"start_date": _today_iso, "end_date": _today_iso}, 1
+        )
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["by_status"]["confirmed"], 1)
+        self.assertEqual(result["by_status"]["pending"], 1)
+
+    def test_rejects_mutating_tools(self):
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool("reservar_turno", {}, 1)
+        self.assertFalse(result["success"])
+        self.assertIn("no permitida", result["error"].lower())
+
+        result2 = execute_ai_assistant_tool("create_appointment", {}, 1)
+        self.assertFalse(result2["success"])
+
+    def test_rejects_unknown_tools(self):
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool("tool_inexistente", {}, 1)
+        self.assertFalse(result["success"])
+        self.assertIn("no reconocida", result["error"].lower())
+
+    def test_ai_tools_isolated_by_business(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(2, "Bea", "Manicura", _today_iso, "10:00", "confirmed")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        r1 = execute_ai_assistant_tool("get_service_popularity", {}, 1)
+        r2 = execute_ai_assistant_tool("get_service_popularity", {}, 2)
+        self.assertEqual(r1["services"][0]["name"], "Corte")
+        self.assertEqual(r2["services"][0]["name"], "Manicura")
+
+
+class TestEmailDispatcher(AgendaModuleBase):
+    """Pruebas de services/email_dispatcher.py (sin SMTP real)."""
+
+    def test_send_email_notification_smtp_not_configured(self):
+        from services.email_dispatcher import send_email_notification
+
+        ok, reason = send_email_notification(
+            1, destination="test@test.com", subject="Test", html="<p>Hola</p>", text="Hola"
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "smtp_not_configured")
+
+    def test_send_report_email_smtp_not_configured(self):
+        from services.email_dispatcher import send_report_email
+
+        ok, reason = send_report_email(
+            1,
+            destination="test@test.com",
+            subject="Reporte",
+            html_body="<p>Reporte</p>",
+            attachment_name="reporte.pdf",
+            attachment_content=b"%PDF-1.4 test",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(reason, "smtp_not_configured")
+
+
+class TestWhatsAppDispatcher(AgendaModuleBase):
+    """Pruebas de services/whatsapp_dispatcher.py."""
+
+    def test_send_whatsapp_notification(self):
+        from services.whatsapp_dispatcher import send_whatsapp_notification
+
+        ok, reason = send_whatsapp_notification(
+            1,
+            recipient_wa_id="+1234567890",
+            notification_type="confirmation",
+            subject="Tu turno está confirmado",
+            payload_encrypted=None,
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+
+    def test_is_whatsapp_configured(self):
+        from services.whatsapp_dispatcher import is_whatsapp_configured
+
+        # Ahora hay una cuenta WhatsApp conectada para el negocio 1
+        self.assertTrue(is_whatsapp_configured(1))
+
+
+@unittest.skipIf(_IS_WINDOWS, "fcntl no disponible en Windows")
+class TestQueueWorker(AgendaModuleBase):
+    """Pruebas de services/queue_worker.py."""
+
+    def test_process_one_task_email(self):
+        from services.notifications_queue import enqueue_notification_task
+        from services.queue_worker import process_one_task
+
+        enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="confirmation",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="wt-1",
+        )
+
+        processed = process_one_task()
+        self.assertTrue(processed)
+
+    def test_process_one_task_no_tasks(self):
+        from services.queue_worker import process_one_task
+
+        processed = process_one_task()
+        self.assertFalse(processed)
+
+    def test_recover_abandoned_tasks(self):
+        from services.notifications_queue import enqueue_notification_task
+        from services.queue_worker import recover_abandoned_tasks
+
+        enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="confirmation",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="wt-2",
+        )
+
+        # Reclamar la tarea (pasa a processing) sin completarla
+        from services.notifications_queue import claim_next_queued_task
+
+        task = claim_next_queued_task()
+        self.assertIsNotNone(task)
+        self.assertEqual(task["status"], "processing")
+
+        # Simular abandono: actualizar updated_at a hace mucho tiempo
+        c = get_connection()
+        try:
+            c.execute(
+                """
+                UPDATE notification_queue
+                SET updated_at = datetime('now', '-2 hours')
+                WHERE id = ?
+                """,
+                (task["id"],),
+            )
+            c.commit()
+        finally:
+            c.close()
+
+        recovered = recover_abandoned_tasks()
+        self.assertEqual(recovered, 1)
+
+    def test_advisory_lock_prevents_duplicate_workers(self):
+        from services.queue_worker import _AdvisoryLock
+
+        lock1 = _AdvisoryLock()
+        lock2 = _AdvisoryLock()
+
+        self.assertTrue(lock1.acquire())
+        self.assertFalse(lock2.acquire())
+        lock1.release()
+
+
+# ============================================================
+# Pruebas de rutas
+# ============================================================
+
+
+class TestAgendaRoutes(AgendaModuleBase):
+    """Pruebas de routes/agenda.py."""
+
+    def test_dashboard_route(self):
+        response = self.client.get("/admin/agenda")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Mi agenda y avisos", response.data)
+
+    def test_channels_toggle_route(self):
+        response = self.client.post(
+            "/admin/agenda/canales/toggle",
+            data=json.dumps({"channel": "email", "enabled": True}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["channel"], "email")
+        self.assertTrue(data["enabled"])
+
+    def test_channels_toggle_invalid_channel(self):
+        response = self.client.post(
+            "/admin/agenda/canales/toggle",
+            data=json.dumps({"channel": "sms", "enabled": True}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_reports_config_route(self):
+        response = self.client.get("/admin/agenda/reportes/config")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("enabled", data)
+
+    def test_save_reports_config_route(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps(
+                {
+                    "report_type": "pdf",
+                    "frequency": "daily",
+                    "delivery_time": "09:00",
+                    "timezone": "America/Argentina/Buenos_Aires",
+                    "recipient_email": "test@test.com",
+                    "enabled": True,
+                }
+            ),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data["enabled"])
+
+    def test_download_report_route(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        response = self.client.get("/admin/agenda/reportes/descargar?type=pdf")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content_type, "application/pdf")
+        self.assertTrue(response.data.startswith(b"%PDF"))
+
+    def test_notification_history_route(self):
+        response = self.client.get("/admin/agenda/notificaciones")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("items", data)
+        self.assertIn("total", data)
+
+    def test_queue_stats_route(self):
+        response = self.client.get("/admin/agenda/cola/estadisticas")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("queued", data)
+        self.assertIn("total", data)
+
+    def test_google_calendar_connect_not_configured(self):
+        response = self.client.post(
+            "/admin/agenda/google-calendar/conectar",
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 503)
+
+    def test_ai_config_route(self):
+        response = self.client.get("/admin/agenda/ia/config")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("enabled", data)
+
+    def test_ai_tools_route(self):
+        response = self.client.get("/admin/agenda/ia/herramientas")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("tools", data)
+        self.assertTrue(data["read_only"])
+
+    def test_whatsapp_query_route(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "¿Qué citas tengo hoy?"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("response", data)
+        self.assertIn("Ana", data["response"])
+
+    def test_whatsapp_status_route(self):
+        response = self.client.get("/admin/agenda/whatsapp/estado")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("configured", data)
+
+
+# ============================================================
+# Pruebas de aislamiento multi-tenant
+# ============================================================
+
+
+class TestMultiTenantIsolation(AgendaModuleBase):
+    """Pruebas de aislamiento estricto por negocio."""
+
+    def test_cannot_access_other_business_dashboard(self):
+        _insert_appointment(2, "Bea", "Manicura", _today_iso, "10:00", "confirmed")
+
+        from services.agenda import get_dashboard_summary
+
+        s1 = get_dashboard_summary(1)
+        s2 = get_dashboard_summary(2)
+
+        self.assertEqual(s1["total_appointments_today"], 0)
+        self.assertEqual(s2["total_appointments_today"], 1)
+        self.assertNotEqual(s1["business_id"], s2["business_id"])
+
+    def test_cannot_access_other_business_reports(self):
+        from services.agenda import get_scheduled_reports, upsert_scheduled_reports
+
+        upsert_scheduled_reports(
+            1,
+            report_type="pdf",
+            frequency="daily",
+            delivery_time="09:00",
+            timezone="America/Argentina/Buenos_Aires",
+            recipient_email="b1@test.com",
+            recipient_whatsapp=None,
+            enabled=True,
+        )
+        r1 = get_scheduled_reports(1)
+        r2 = get_scheduled_reports(2)
+        self.assertIsNotNone(r1)
+        self.assertIsNone(r2)
+
+    def test_ai_tools_isolated(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(2, "Bea", "Manicura", _today_iso, "10:00", "confirmed")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        r1 = execute_ai_assistant_tool("get_service_popularity", {}, 1)
+        r2 = execute_ai_assistant_tool("get_service_popularity", {}, 2)
+        self.assertEqual(r1["services"][0]["name"], "Corte")
+        self.assertEqual(r2["services"][0]["name"], "Manicura")
+
+
+# ============================================================
+# Pruebas de validación externa con mocks
+# ============================================================
+
+
+class TestExternalValidations(AgendaModuleBase):
+    """Pruebas con mocks para integraciones externas (sin credenciales reales)."""
+
+    def test_email_dispatcher_smtp_mock(self):
+        """Valida que el dispatcher de email maneje SMTP mock correctamente."""
+        from services.email_dispatcher import send_email_notification
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "SMTP_HOST": "smtp.test.local",
+                "SMTP_PORT": "587",
+                "SMTP_USER": "test@test.local",
+                "SMTP_PASSWORD": "test-password",
+                "EMAIL_FROM": "test@test.local",
+            },
+            clear=False,
+        ):
+            with mock.patch("services.email_dispatcher.smtplib.SMTP") as mock_smtp:
+                mock_server = mock.MagicMock()
+                mock_smtp.return_value.__enter__.return_value = mock_server
+                mock_server.ehlo.return_value = None
+                mock_server.starttls.return_value = None
+                mock_server.login.return_value = None
+                mock_server.sendmail.return_value = {}
+
+                ok, reason = send_email_notification(
+                    1,
+                    destination="dest@test.local",
+                    subject="Test",
+                    html="<p>Hola</p>",
+                    text="Hola",
+                )
+                self.assertTrue(ok)
+                self.assertIsNone(reason)
+                mock_server.sendmail.assert_called_once()
+
+    def test_email_dispatcher_smtp_failure(self):
+        """Valida que fallos de SMTP se manejen sin revelar secretos."""
+        from services.email_dispatcher import send_email_notification
+
+        with mock.patch("services.email_dispatcher.smtplib.SMTP") as mock_smtp:
+            mock_smtp.side_effect = Exception("Connection refused")
+
+            ok, reason = send_email_notification(
+                1, destination="dest@test.local", subject="Test", html="<p>Hola</p>", text="Hola"
+            )
+            self.assertFalse(ok)
+            self.assertIsNotNone(reason)
+            # No debe contener la contraseña
+            self.assertNotIn("test-password", reason)
+
+    def test_google_calendar_not_configured(self):
+        """Valida que Google Calendar rechace sin credenciales."""
+        from services.google_calendar import google_oauth_configured
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GOOGLE_CLIENT_ID", None)
+            os.environ.pop("GOOGLE_CLIENT_SECRET", None)
+            self.assertFalse(google_oauth_configured())
+
+    def test_google_calendar_configured(self):
+        """Valida que Google Calendar detecte credenciales."""
+        from services.google_calendar import google_oauth_configured
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            self.assertTrue(google_oauth_configured())
+
+    def test_google_calendar_generate_oauth_url(self):
+        """Valida generación de URL de autorización OAuth."""
+        from services.google_calendar import generate_google_oauth_url
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GOOGLE_CLIENT_ID": "test-client-id",
+                "GOOGLE_CLIENT_SECRET": "test-client-secret",
+                "GOOGLE_REDIRECT_URI": "https://test.local/callback",
+            },
+            clear=False,
+        ):
+            result = generate_google_oauth_url(1)
+            self.assertIn("authorization_url", result)
+            self.assertIn("state", result)
+            self.assertIn("accounts.google.com", result["authorization_url"])
+            self.assertIn("scope", result["authorization_url"])
+
+    def test_google_calendar_parse_state_valid(self):
+        """Valida que el state de OAuth se parsee correctamente."""
+        from services.google_calendar import generate_google_oauth_url, parse_google_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            result = generate_google_oauth_url(1)
+            parsed = parse_google_oauth_state(result["state"])
+            self.assertEqual(parsed, 1)
+
+    def test_google_calendar_parse_state_invalid(self):
+        """Valida que un state corrupto retorne None."""
+        from services.google_calendar import parse_google_oauth_state
+
+        self.assertIsNone(parse_google_oauth_state("invalid-state"))
+
+    def test_whatsapp_dispatcher_no_encryption_key(self):
+        """Valida que WhatsApp falle sin WHATSAPP_ENCRYPTION_KEY."""
+        os.environ.pop("WHATSAPP_ENCRYPTION_KEY", None)
+
+        from services.whatsapp_dispatcher import send_whatsapp_notification
+
+        ok, reason = send_whatsapp_notification(
+            1, recipient_wa_id="+1234567890", notification_type="confirmation", subject="Test"
+        )
+        self.assertFalse(ok)
+        self.assertIsNotNone(reason)
+
+    def test_ai_assistant_read_only_tools(self):
+        """Valida que el asistente IA solo exponga herramientas de solo lectura."""
+        from services.ai_assistant import AI_ASSISTANT_TOOLS, DEFAULT_ALLOWED_TOOLS
+
+        tool_names = {decl.name for decl in AI_ASSISTANT_TOOLS.function_declarations}
+        expected = {
+            "get_appointment_summary",
+            "get_client_statistics",
+            "get_professional_occupancy",
+            "get_service_popularity",
+        }
+        self.assertEqual(tool_names, expected)
+
+        # Ninguna herramienta mutante está permitida
+        from services.ai_assistant import MUTATING_TOOLS
+
+        self.assertTrue(DEFAULT_ALLOWED_TOOLS.isdisjoint(MUTATING_TOOLS))
+
+    def test_scheduler_idempotency_key(self):
+        """Valida que las claves de idempotencia de reportes sean determinísticas."""
+        from services.reports import generate_report_filename
+
+        name1 = generate_report_filename(1, "pdf", _today_iso)
+        name2 = generate_report_filename(1, "pdf", _today_iso)
+        self.assertEqual(name1, name2)  # Mismo nombre para mismo negocio/fecha/tipo
+
+    def test_queue_idempotency_key_prevents_duplicates(self):
+        """Valida que la cola prevenga duplicados por idempotency_key."""
+        from services.notifications_queue import enqueue_notification_task
+
+        task_id1, created1 = enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="test",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="idem-1",
+        )
+        self.assertTrue(created1)
+
+        task_id2, created2 = enqueue_notification_task(
+            business_id=1,
+            channel="email",
+            notification_type="test",
+            destination="test@test.com",
+            subject="Test",
+            payload_encrypted="{}",
+            idempotency_key="idem-1",
+        )
+        self.assertFalse(created2)
+        self.assertEqual(task_id1, task_id2)
+
+    def test_queue_stats_empty(self):
+        """Valida estadísticas de cola vacía."""
+        from services.notifications_queue import get_queue_stats
+
+        stats = get_queue_stats(999)
+        self.assertEqual(stats["total"], 0)
+        self.assertEqual(stats["queued"], 0)
+
+
+class TestGoogleCalendarServiceMore(AgendaModuleBase):
+    """Pruebas adicionales de services/google_calendar.py."""
+
+    def test_make_oauth_state_roundtrip(self):
+        from services.google_calendar import generate_google_oauth_url, parse_google_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            result = generate_google_oauth_url(42)
+            parsed = parse_google_oauth_state(result["state"])
+            self.assertEqual(parsed, 42)
+
+    def test_parse_google_oauth_state_tampered(self):
+        from services.google_calendar import parse_google_oauth_state
+
+        with mock.patch.dict(
+            os.environ, {"GOOGLE_CLIENT_SECRET": "test-client-secret"}, clear=False
+        ):
+            self.assertIsNone(parse_google_oauth_state("invalid-state"))
+        self.assertIsNone(parse_google_oauth_state(""))
+
+    def test_sync_appointment_not_configured(self):
+        from services.google_calendar import sync_appointment_to_google_calendar
+
+        for key in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
+            os.environ.pop(key, None)
+
+        result = sync_appointment_to_google_calendar(
+            1,
+            appointment_id=1,
+            customer_name="Ana",
+            service="Corte",
+            appointment_date=_today_iso,
+            appointment_time="09:00",
+            appointment_end="10:00",
+            professional=None,
+        )
+        self.assertFalse(result["success"])
+        self.assertEqual(result["reason"], "not_configured")
+
+    def test_disconnect_google_calendar(self):
+        from services.google_calendar import disconnect_google_calendar
+
+        self.assertFalse(disconnect_google_calendar(999))
+
+
+class TestQueueWorkerMore(AgendaModuleBase):
+    """Pruebas adicionales de services/queue_worker.py."""
+
+    def test_process_one_task_unknown_channel(self):
+        from services.notifications_queue import enqueue_notification_task
+
+        with self.assertRaises(ValueError):
+            enqueue_notification_task(
+                business_id=1,
+                channel="canal_inexistente",
+                notification_type="test",
+                destination="test@test.com",
+                subject="Test",
+                payload_encrypted="{}",
+                idempotency_key="wt-unknown",
+            )
+
+    def test_recover_abandoned_tasks_none(self):
+        from services.queue_worker import recover_abandoned_tasks
+
+        recovered = recover_abandoned_tasks()
+        self.assertEqual(recovered, 0)
+
+
+class TestEmailDispatcherMore(AgendaModuleBase):
+    """Pruebas adicionales de services/email_dispatcher.py."""
+
+    def test_get_business_notification_email_without_settings(self):
+        from services.email_dispatcher import get_business_notification_email
+
+        self.assertIsNone(get_business_notification_email(999))
+
+    def test_get_business_notification_email_with_settings(self):
+        from services.email_dispatcher import get_business_notification_email
+
+        c = get_connection()
+        try:
+            c.execute(
+                """
+                INSERT OR REPLACE INTO business_settings
+                    (business_id, business_name, slot_duration, break_between_slots,
+                     notifications_enabled, notification_email)
+                VALUES (1, 'Test Biz', 60, 15, 1, 'biz@test.local')
+                """
+            )
+            c.commit()
+        finally:
+            c.close()
+
+        email = get_business_notification_email(1)
+        self.assertEqual(email, "biz@test.local")
+
+
+class TestAgendaRoutesMore(AgendaModuleBase):
+    """Pruebas adicionales de routes/agenda.py."""
+
+    def test_google_calendar_disconnect_route(self):
+        response = self.client.post(
+            "/admin/agenda/google-calendar/desconectar",
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertFalse(data["disconnected"])
+
+    def test_requeue_errors_route(self):
+        response = self.client.post(
+            "/admin/agenda/cola/reencolar",
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("requeued", data)
+
+    def test_channels_toggle_csrf_failure(self):
+        response = self.client.post(
+            "/admin/agenda/canales/toggle",
+            data=json.dumps({"channel": "email", "enabled": True}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_save_reports_config_invalid_type(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps(
+                {
+                    "report_type": "invalido",
+                    "frequency": "daily",
+                    "delivery_time": "09:00",
+                    "enabled": True,
+                }
+            ),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_whatsapp_query_empty(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": ""}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+
+class TestWhatsAppDispatcherMore(AgendaModuleBase):
+    """Pruebas adicionales de services/whatsapp_dispatcher.py."""
+
+    def test_send_whatsapp_with_encrypted_payload(self):
+        from services.whatsapp.crypto import encrypt_secret
+        from services.whatsapp_dispatcher import send_whatsapp_notification
+
+        payload = encrypt_secret(
+            '{"customer_name": "Ana", "service": "Corte", '
+            '"appointment_date": "2027-01-20", "appointment_time": "09:00"}'
+        )
+
+        ok, reason = send_whatsapp_notification(
+            1,
+            recipient_wa_id="+1234567890",
+            notification_type="confirmation",
+            subject=None,
+            payload_encrypted=payload,
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+
+    def test_is_whatsapp_configured_no_account(self):
+        from services.whatsapp_dispatcher import is_whatsapp_configured
+
+        self.assertFalse(is_whatsapp_configured(999))
+
+
+class TestAIAssistantMore(AgendaModuleBase):
+    """Pruebas adicionales de services/ai_assistant.py."""
+
+    def test_get_client_statistics(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        _insert_appointment(1, "Ana", "Manicura", _today_iso, "10:00", "pending")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool("get_client_statistics", {}, 1)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["total_unique_clients"], 1)
+        self.assertEqual(len(result["clients"]), 1)
+        self.assertEqual(result["clients"][0]["name"], "Ana")
+
+    def test_get_professional_occupancy(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool("get_professional_occupancy", {}, 1)
+        self.assertTrue(result["success"])
+        self.assertEqual(len(result["professionals"]), 1)
+
+    def test_execute_ai_tool_handler_exception(self):
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        result = execute_ai_assistant_tool(
+            "get_appointment_summary", {"start_date": "fecha-invalida"}, 1
+        )
+        self.assertIn("success", result)
+
+    def test_invalid_business_id(self):
+        from services.ai_assistant import execute_ai_assistant_tool
+
+        for invalid_business_id in (-1, 0, "abc", None):
+            result = execute_ai_assistant_tool("get_service_popularity", {}, invalid_business_id)
+            self.assertFalse(result["success"])
+            self.assertEqual(result["error"], "business_id inválido")
+
+    def test_invalid_business_id_does_not_execute_handler(self):
+        from unittest.mock import Mock, patch
+
+        import services.ai_assistant as ai_assistant
+
+        handler = Mock(return_value={"ok": True})
+        with patch.dict(
+            ai_assistant.AI_ASSISTANT_TOOL_HANDLERS, {"get_service_popularity": handler}
+        ):
+            result = ai_assistant.execute_ai_assistant_tool("get_service_popularity", {}, -1)
+
+        self.assertFalse(result["success"])
+        handler.assert_not_called()
+
+
+class TestAgendaRoutesExtended(AgendaModuleBase):
+    """Cobertura adicional de ramas de routes/agenda.py."""
+
+    # --- Canales -----------------------------------------------------------
+
+    def test_channels_status_route(self):
+        response = self.client.get("/admin/agenda/canales")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("channels", data)
+        self.assertEqual(data["business_id"], 1)
+
+    def test_channels_toggle_rejects_invalid_enabled(self):
+        response = self.client.post(
+            "/admin/agenda/canales/toggle",
+            data=json.dumps({"channel": "email", "enabled": "quizas"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Estado", response.get_json()["error"])
+
+    # --- Reportes programados ---------------------------------------------
+
+    def test_save_reports_rejects_invalid_frequency(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps({"report_type": "pdf", "frequency": "monthly"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_save_reports_rejects_invalid_type(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps({"report_type": "word", "frequency": "daily"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_save_reports_returns_500_on_persistence_error(self):
+        with mock.patch(
+            "routes.agenda.upsert_scheduled_reports", side_effect=RuntimeError("db rota")
+        ):
+            response = self.client.post(
+                "/admin/agenda/reportes/guardar",
+                data=json.dumps({"report_type": "pdf", "frequency": "daily"}),
+                content_type="application/json",
+                headers={"X-CSRF-Token": self.csrf_token},
+            )
+        self.assertEqual(response.status_code, 500)
+
+    # --- Descarga de reportes ---------------------------------------------
+
+    def test_download_report_rejects_invalid_type(self):
+        response = self.client.get("/admin/agenda/reportes/descargar?type=docx")
+        self.assertEqual(response.status_code, 400)
+
+    def test_download_report_excel(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        response = self.client.get("/admin/agenda/reportes/descargar?type=excel")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/csv", response.content_type)
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+
+    # --- Cola de notificaciones -------------------------------------------
+
+    def test_requeue_errors_route(self):
+        response = self.client.post(
+            "/admin/agenda/cola/reencolar", headers={"X-CSRF-Token": self.csrf_token}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("requeued", response.get_json())
+
+    def test_requeue_errors_requires_csrf(self):
+        response = self.client.post("/admin/agenda/cola/reencolar")
+        self.assertEqual(response.status_code, 400)
+
+    # --- Google Calendar OAuth --------------------------------------------
+
+    def test_google_calendar_connect_success(self):
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            response = self.client.post(
+                "/admin/agenda/google-calendar/conectar",
+                content_type="application/json",
+                headers={"X-CSRF-Token": self.csrf_token},
+            )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("authorization_url", data)
+        self.assertIn("state", data)
+
+    def test_google_calendar_callback_requires_params(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback")
+        self.assertEqual(response.status_code, 400)
+
+    def test_google_calendar_callback_denied_by_google(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback?error=access_denied")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("denegado", response.get_json()["error"])
+
+    def test_google_calendar_callback_rejects_invalid_state(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback?code=abc&state=forged")
+        self.assertEqual(response.status_code, 403)
+
+    def test_google_calendar_callback_success(self):
+        from services.google_calendar import _make_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            state = _make_oauth_state(1)
+            with mock.patch(
+                "routes.agenda.exchange_google_oauth_code",
+                return_value={"connected": True, "google_calendar_id": "cal-1"},
+            ) as exchange:
+                response = self.client.get(
+                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["connected"])
+        exchange.assert_called_once_with(1, code="abc")
+
+    def test_google_calendar_callback_exchange_error(self):
+        from services.google_calendar import _make_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            state = _make_oauth_state(1)
+            with mock.patch(
+                "routes.agenda.exchange_google_oauth_code",
+                side_effect=RuntimeError("Google no respondió"),
+            ):
+                response = self.client.get(
+                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
+                )
+        self.assertEqual(response.status_code, 500)
+
+    def test_google_calendar_status_route(self):
+        response = self.client.get("/admin/agenda/google-calendar/estado")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("connected", data)
+        self.assertIn("configured", data)
+
+    def test_google_calendar_disconnect_route(self):
+        response = self.client.post(
+            "/admin/agenda/google-calendar/desconectar", headers={"X-CSRF-Token": self.csrf_token}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("disconnected", response.get_json())
+
+    def test_google_calendar_disconnect_requires_csrf(self):
+        response = self.client.post("/admin/agenda/google-calendar/desconectar")
+        self.assertEqual(response.status_code, 400)
+
+    # --- Consultas WhatsApp del administrador ------------------------------
+
+    def test_whatsapp_query_tomorrow_without_appointments(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "Envíame la agenda de mañana"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("mañana", response.get_json()["response"])
+
+    def test_whatsapp_query_three_pm_with_match(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "15:00", "confirmed")
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "¿Quién viene a las 3 PM?"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("A las 3 PM hoy: Ana", response.get_json()["response"])
+
+    def test_whatsapp_query_three_pm_without_match(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "citas a las 3 pm"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("No hay citas a las 3 PM hoy", response.get_json()["response"])
+
+    def test_whatsapp_query_summary_branch(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "dame un resumen general"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Resumen de hoy", response.get_json()["response"])
+
+    def test_whatsapp_query_rejects_empty_query(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "   "}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_whatsapp_query_requires_csrf(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "hoy"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    # --- Denegación sin membresía administrativa --------------------------
+
+    def test_agenda_routes_denied_without_membership(self):
+        from werkzeug.security import generate_password_hash
+
+        from database.database import create_user_scoped
+
+        create_user_scoped(
+            "sin-membresia@test.local", generate_password_hash("clave-valida-1"), active=True
+        )
+        client = self.app.test_client()
+        page = client.get("/login")
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        client.post(
+            "/login",
+            data={
+                "email": "sin-membresia@test.local",
+                "password": "clave-valida-1",
+                "csrf_token": token,
+            },
+        )
+
+        get_routes = [
+            "/admin/agenda",
+            "/admin/agenda/canales",
+            "/admin/agenda/reportes/config",
+            "/admin/agenda/reportes/descargar",
+            "/admin/agenda/notificaciones",
+            "/admin/agenda/cola/estadisticas",
+            "/admin/agenda/google-calendar/callback",
+            "/admin/agenda/google-calendar/estado",
+            "/admin/agenda/ia/config",
+            "/admin/agenda/whatsapp/estado",
+        ]
+        for path in get_routes:
+            response = client.get(path)
+            self.assertIn(response.status_code, (301, 302, 401, 403), path)
+
+        post_routes = [
+            "/admin/agenda/canales/toggle",
+            "/admin/agenda/reportes/guardar",
+            "/admin/agenda/cola/reencolar",
+            "/admin/agenda/google-calendar/conectar",
+            "/admin/agenda/google-calendar/desconectar",
+            "/admin/agenda/whatsapp/query",
+        ]
+        for path in post_routes:
+            response = client.post(path, json={})
+            self.assertIn(response.status_code, (301, 302, 401, 403), path)
+
+
+if __name__ == "__main__":
+    unittest.main()

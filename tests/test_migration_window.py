@@ -33,7 +33,7 @@ def _hash(path: Path) -> str:
     return migration_checksum(path.read_text(encoding="utf-8"))
 
 
-def test_prepare_exactly_ten_with_manifest_and_no_011_012(tmp_path):
+def test_prepare_exactly_ten_with_manifest_and_no_011_012_013(tmp_path):
     destination = tmp_path / "window"
     original_hash = _hash(SOURCE / "010_customer_identity.sql")
 
@@ -48,6 +48,7 @@ def test_prepare_exactly_ten_with_manifest_and_no_011_012(tmp_path):
     assert sql_names == set(mw.EXPECTED_NAMES.values())
     assert mw.EXCLUDED_NAMES[11] not in sql_names
     assert mw.EXCLUDED_NAMES[12] not in sql_names
+    assert mw.EXCLUDED_NAMES[13] not in sql_names
     assert _hash(destination / "010_customer_identity.sql") == mw.APPROVED_SHA256_010
     assert _hash(SOURCE / "010_customer_identity.sql") == original_hash
 
@@ -63,6 +64,14 @@ def test_missing_migration_is_rejected(tmp_path):
 def test_unexpected_migration_name_is_rejected(tmp_path):
     source = _copy_source(tmp_path)
     (source / "013_unexpected.sql").write_text("SELECT 1;\n", encoding="utf-8")
+
+    with pytest.raises(mw.MigrationWindowError, match="inesperada"):
+        mw.prepare_migration_window(tmp_path / "window", source_dir=source)
+
+
+def test_unexpected_014_migration_is_rejected(tmp_path):
+    source = _copy_source(tmp_path)
+    (source / "014_agenda_future.sql").write_text("SELECT 1;\n", encoding="utf-8")
 
     with pytest.raises(mw.MigrationWindowError, match="inesperada"):
         mw.prepare_migration_window(tmp_path / "window", source_dir=source)
@@ -111,10 +120,11 @@ def test_manifest_detects_tampered_checksum(tmp_path):
         mw.validate_window_manifest(destination, manifest_path)
 
 
-def test_manifest_detects_extra_sql(tmp_path):
+@pytest.mark.parametrize("version", [11, 12, 13])
+def test_manifest_detects_extra_sql(tmp_path, version):
     destination = tmp_path / "window"
     mw.prepare_migration_window(destination, source_dir=SOURCE)
-    shutil.copyfile(SOURCE / mw.EXCLUDED_NAMES[11], destination / mw.EXCLUDED_NAMES[11])
+    shutil.copyfile(SOURCE / mw.EXCLUDED_NAMES[version], destination / mw.EXCLUDED_NAMES[version])
 
     with pytest.raises(mw.MigrationWindowError, match="fuera de la ventana"):
         mw.validate_window_manifest(destination, destination / mw.MANIFEST_FILENAME)
@@ -149,7 +159,7 @@ def test_prepare_cli_creates_window(tmp_path, capsys):
     assert code == 0
     captured = capsys.readouterr().out
     assert "Ventana preparada" in captured
-    assert "011 y 012 excluidas" in captured
+    assert "011, 012 y 013 excluidas" in captured
     assert (destination / mw.MANIFEST_FILENAME).is_file()
 
 
