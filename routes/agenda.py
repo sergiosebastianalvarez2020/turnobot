@@ -14,7 +14,7 @@ Cada ruta existe en dos formas: /admin/agenda/... y /b/<slug>/admin/agenda/...
 
 from __future__ import annotations
 
-from flask import abort, jsonify, render_template, request
+from flask import abort, jsonify, make_response, render_template, request, session
 
 from extensions import valid_csrf_token
 from routes.admin import _check_route_slug, _require_admin_membership
@@ -29,11 +29,12 @@ from services.agenda import (
     upsert_scheduled_reports,
 )
 from services.google_calendar import (
+    consume_google_oauth_state,
     exchange_google_oauth_code,
     generate_google_oauth_url,
     google_oauth_configured,
     is_google_calendar_connected,
-    parse_google_oauth_state,
+    save_google_oauth_state,
 )
 from services.notifications_queue import get_queue_stats, requeue_errored_tasks
 from services.reports import (
@@ -326,43 +327,72 @@ def agenda_google_calendar_connect(slug=None):
     _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
-        return denied
+        return make_response(denied)
+
+    err = _csrf_ok()
+    if err:
+        return make_response(err)
 
     if not google_oauth_configured():
-        return jsonify(error="Google Calendar no está configurado en este entorno"), 503
+        return make_response(
+            jsonify(error="Google Calendar no está configurado en este entorno"), 503
+        )
 
     try:
         result = generate_google_oauth_url(business_id)
-        return jsonify(result)
-    except Exception as exc:
-        return jsonify(error=str(exc)[:200]), 500
+        if not save_google_oauth_state(
+            session["user_id"], session["session_token"], result["state"]
+        ):
+            return make_response(jsonify(error="Sesión no válida"), 403)
+        return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
+    except Exception:
+        return make_response(
+            jsonify(error="No se pudo iniciar la conexión con Google Calendar"), 500
+        )
 
 
 def agenda_google_calendar_callback(slug=None):
-    """Callback de OAuth de Google Calendar."""
+    """El retorno externo solo entrega una página. El POST local valida y consume state."""
     _check_route_slug(slug)
+    if request.method != "POST":
+        # SameSite=Strict omite la cookie al regresar de Google. No iniciar ni
+        # modificar la sesión en esta respuesta, tampoco en el caso de HEAD.
+        if not request.args.get("state") or not (
+            request.args.get("code") or request.args.get("error")
+        ):
+            return make_response(jsonify(error="Faltan parámetros de OAuth"), 400)
+        return make_response(
+            render_template("google_calendar_return.html"),
+            200,
+            {
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "DENY",
+            },
+        )
+
     business_id, denied = _admin_business()
     if denied:
-        return denied
-
-    code = request.args.get("code")
-    state = request.args.get("state")
-    error = request.args.get("error")
-
+        return make_response(denied)
+    state = request.form.get("state")
+    code = request.form.get("code")
+    error = request.form.get("error")
+    if not state or not (code or error):
+        return make_response(jsonify(error="Faltan parámetros de OAuth"), 400)
+    if not consume_google_oauth_state(
+        business_id, session["user_id"], session["session_token"], state
+    ):
+        return make_response(jsonify(error="State de OAuth inválido"), 403)
     if error:
-        return jsonify(error=f"Google OAuth denegado: {error}"), 400
-    if not code or not state:
-        return jsonify(error="Faltan parámetros de OAuth"), 400
-
-    parsed_business_id = parse_google_oauth_state(state)
-    if parsed_business_id is None or parsed_business_id != business_id:
-        return jsonify(error="State de OAuth inválido"), 403
+        return make_response(jsonify(error="Google OAuth denegado"), 400)
 
     try:
         result = exchange_google_oauth_code(business_id, code=code)
-        return jsonify(result)
-    except Exception as exc:
-        return jsonify(error=str(exc)[:200]), 500
+        return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
+    except Exception:
+        return make_response(
+            jsonify(error="No se pudo completar la conexión con Google Calendar"), 500
+        )
 
 
 def agenda_google_calendar_status(slug=None):

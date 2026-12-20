@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <title>Conectar Google Calendar</title>
+</head>
+<body>
+    <form method="post" action="{{ request.path }}">
+        {% for field in ("state", "code", "error") %}
+        <input type="hidden" name="{{ field }}" value="{{ request.args.get(field, '') }}">
+        {% endfor %}
+        <button type="submit">Continuar con Google Calendar</button>
+    </form>
+    <script>
+        history.replaceState(null, "", location.pathname);
+        document.forms[0].submit();
+    </script>
+</body>
+</html>
