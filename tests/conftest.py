@@ -323,7 +323,9 @@ def _create_test_database_for_test(base_url: str) -> str:
         except psycopg.errors.InvalidCatalogName:
             _reset_template_cache()
         except (psycopg.OperationalError, psycopg.InterfaceError):
-            raise
+            # Tests que neutralizan la infraestructura PG (URL falsa): se
+            # conserva el camino previo, que bajo mocks no conecta a nada.
+            pass
     create_test_database(base_url, dbname)
     test_conninfo = build_test_db_conninfo(base_url, dbname)
     apply_current_schema(test_conninfo)
