@@ -75,6 +75,7 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/password_reset_queue.py",
     "services/product.py",
     "database/pg_migrator.py",
     "scripts/migrate_pg.py",

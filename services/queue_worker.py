@@ -29,6 +29,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 try:
@@ -46,6 +47,10 @@ from services.notifications_queue import (
     enqueue_notification_task,
     mark_task_error,
     mark_task_sent,
+)
+from services.password_reset_queue import (
+    process_one_password_reset,
+    recover_abandoned_password_resets,
 )
 from services.whatsapp.crypto import decrypt_secret
 
@@ -787,23 +792,59 @@ def process_one_task() -> bool:
         connection.close()
 
 
+def _run_password_reset_queue() -> None:
+    """Run reset mail independently of commercial notification dispatch."""
+    next_recovery = time.monotonic() + 30
+    while not _stop_requested:
+        try:
+            if time.monotonic() >= next_recovery:
+                recover_abandoned_password_resets()
+                next_recovery = time.monotonic() + 30
+            if process_one_password_reset():
+                continue
+        except Exception:
+            logger.exception("Error procesando cola de recuperación")
+        time.sleep(2)
+
+
 def run_worker(once: bool = False) -> None:
     """Ejecuta el worker de notificaciones.
 
     Args:
         once: Si True, procesa una sola tarea y sale (modo prueba).
     """
+    owned_pool = None
+    if _get_backend() == "postgresql":
+        from database.pg_pool import get_pg_pool, init_pg_pool
+
+        if get_pg_pool() is None:
+            owned_pool = init_pg_pool(conninfo=os.getenv("DATABASE_URL"))
     lock = _AdvisoryLock()
     if not lock.acquire():
+        if owned_pool is not None:
+            from database.pg_pool import close_pg_pool
+
+            close_pg_pool(owned_pool)
         logger.error("No se pudo adquirir el bloqueo de exclusión. Otro worker está activo.")
         sys.exit(1)
 
     logger.info("Worker de notificaciones iniciado.")
+    reset_threads: list[Thread] = []
     try:
         # Recuperar tareas abandonadas de ejecuciones previas.
         recovered = recover_abandoned_tasks()
         if recovered:
             logger.info("Recuperadas %s tareas abandonadas.", recovered)
+        recover_abandoned_password_resets()
+        if not once:
+            reset_threads = [
+                Thread(
+                    target=_run_password_reset_queue, name=f"password-reset-{index}", daemon=True
+                )
+                for index in range(2)
+            ]
+            for thread in reset_threads:
+                thread.start()
 
         while not _stop_requested:
             # Procesar reportes programados.
@@ -816,6 +857,11 @@ def run_worker(once: bool = False) -> None:
 
             # Procesar una tarea de la cola.
             processed = process_one_task()
+            if once:
+                try:
+                    processed = process_one_password_reset() or processed
+                except Exception:
+                    logger.exception("Error procesando cola de recuperación")
             if not processed:
                 if once:
                     break
@@ -825,7 +871,13 @@ def run_worker(once: bool = False) -> None:
                     break
 
     finally:
+        for thread in reset_threads:
+            thread.join(timeout=20)
         lock.release()
+        if owned_pool is not None:
+            from database.pg_pool import close_pg_pool
+
+            close_pg_pool(owned_pool)
         logger.info("Worker de notificaciones detenido.")
 
 

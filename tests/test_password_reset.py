@@ -26,6 +26,7 @@ import app as application
 from database import database
 from database.database import create_session_scoped, get_connection, is_session_valid_scoped
 from routes import auth_public
+from services import password_reset_queue
 from services import platform as platform_service
 
 
@@ -41,6 +42,9 @@ class PasswordResetBase(unittest.TestCase):
         monkeypatch.setenv("SMTP_USER", "")
         monkeypatch.setenv("EMAIL_FROM", "test@example.org")
         monkeypatch.setenv("SMTP_PORT", "587")
+        monkeypatch.setenv(
+            "PASSWORD_RESET_ENCRYPTION_KEY", "test-only-durable-reset-key-with-32-characters"
+        )
         self.pending = []
         submit = auth_public._reset_executor.submit
 
@@ -61,6 +65,10 @@ class PasswordResetBase(unittest.TestCase):
         for future in self.pending:
             future.result(timeout=10)
         self.pending.clear()
+
+    def _drain_reset_queue(self):
+        while password_reset_queue.process_one_password_reset():
+            pass
 
     def setUp(self):
         application.rate_limit_state.clear()
@@ -200,7 +208,7 @@ class TestPasswordResetFlow(PasswordResetBase):
         csrf = self._csrf(page)
         response = self.client.post("/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf})
         self.assertEqual(response.status_code, 302)
-        self._wait_for_reset()
+        self._drain_reset_queue()
         self.smtp.sendmail.assert_called_once()
         unknown = self.client.post(
             "/forgot",
@@ -212,21 +220,18 @@ class TestPasswordResetFlow(PasswordResetBase):
         self.assertEqual(
             (unknown.status_code, unknown.location), (response.status_code, response.location)
         )
-        self._wait_for_reset()
+        self._drain_reset_queue()
         self.smtp.sendmail.assert_called_once()
 
     def test_forgot_post_rate_limited(self):
-        with patch.object(
-            platform_service, "request_password_reset", return_value={"reset_token": None}
-        ) as request_reset:
+        with patch.object(auth_public, "enqueue_password_reset") as enqueue:
             for _ in range(6):
                 csrf = self._csrf(self.client.get("/forgot"))
                 response = self.client.post(
                     "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
                 )
                 self.assertEqual(response.status_code, 302)
-            self._wait_for_reset()
-            self.assertEqual(request_reset.call_count, 5)
+            self.assertEqual(enqueue.call_count, 5)
 
 
 class TestResetRouteIntegration(PasswordResetBase):
@@ -284,26 +289,21 @@ class TestResetRouteIntegration(PasswordResetBase):
                 timed_out.set()
 
         self.smtp.sendmail.side_effect = delayed_send
-        lookup = platform_service.request_password_reset
-        with patch.object(
-            platform_service, "request_password_reset", wraps=lookup
-        ) as request_reset:
+        for email in (self.OWNER_EMAIL, disabled, "unknown@example.org"):
+            csrf = self._csrf(self.client.get("/forgot"))
+            response = self.client.post("/forgot", data={"email": email, "csrf_token": csrf})
+            self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
+        self.smtp.sendmail.assert_not_called()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(password_reset_queue.process_one_password_reset)
             try:
-                for email in (self.OWNER_EMAIL, disabled, "unknown@example.org"):
-                    csrf = self._csrf(self.client.get("/forgot"))
-                    response = self.client.post(
-                        "/forgot", data={"email": email, "csrf_token": csrf}
-                    )
-                    self.assertEqual(
-                        (response.status_code, response.location), (302, "/forgot?sent=1")
-                    )
-                    self.assertTrue(entered.wait(timeout=5))
-                    self.assertFalse(release.is_set())
+                self.assertTrue(entered.wait(timeout=5))
+                self.assertFalse(future.done())
             finally:
                 release.set()
-                self._wait_for_reset()
-            self.assertFalse(timed_out.is_set())
-            self.assertEqual(request_reset.call_count, 3)
+            self.assertTrue(future.result(timeout=5))
+        self._drain_reset_queue()
+        self.assertFalse(timed_out.is_set())
         self.smtp.sendmail.assert_called_once()
 
     def test_slow_smtp_does_not_block_other_account(self):
@@ -324,38 +324,34 @@ class TestResetRouteIntegration(PasswordResetBase):
                 delivered.set()
 
         self.smtp.sendmail.side_effect = send
-        try:
-            for email, signal in [(self.OWNER_EMAIL, blocked), (other, delivered)]:
-                csrf = self._csrf(self.client.get("/forgot"))
-                response = self.client.post("/forgot", data={"email": email, "csrf_token": csrf})
-                self.assertEqual(response.status_code, 302)
-                self.assertTrue(signal.wait(timeout=5))
-            self.assertFalse(self.pending[0].done())
-        finally:
-            release.set()
-            self._wait_for_reset()
+        for email in (self.OWNER_EMAIL, other):
+            csrf = self._csrf(self.client.get("/forgot"))
+            response = self.client.post("/forgot", data={"email": email, "csrf_token": csrf})
+            self.assertEqual(response.status_code, 302)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(password_reset_queue.process_one_password_reset)
+            try:
+                self.assertTrue(blocked.wait(timeout=5))
+                second = pool.submit(password_reset_queue.process_one_password_reset)
+                self.assertTrue(delivered.wait(timeout=5))
+                self.assertFalse(first.done())
+                self.assertTrue(second.result(timeout=5))
+            finally:
+                release.set()
+            self.assertTrue(first.result(timeout=5))
         self.assertEqual(self.smtp.sendmail.call_count, 2)
 
     def test_submit_failure_after_enqueue_releases_only_once(self):
         csrf = self._csrf(self.client.get("/forgot"))
-        queued = []
-
-        def failed_start(task):
-            queued.append(task)
-            raise RuntimeError("thread unavailable")
-
         with (
-            patch.object(auth_public, "_reset_slots") as slots,
-            patch.object(auth_public._reset_executor, "submit", side_effect=failed_start),
-            patch.object(platform_service, "request_password_reset") as issue,
+            patch.object(
+                auth_public, "enqueue_password_reset", side_effect=RuntimeError("private")
+            ),
             self.assertLogs(application.app.logger, level="ERROR"),
         ):
             response = self.client.post(
                 "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
             )
-            queued[0]()
-            slots.release.assert_called_once_with()
-            issue.assert_not_called()
         self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
 
     def test_rejected_certificate_stops_before_login(self):
@@ -378,29 +374,24 @@ class TestResetRouteIntegration(PasswordResetBase):
     def test_forgot_queue_full_returns_generic_response(self):
         csrf = self._csrf(self.client.get("/forgot"))
         with (
-            patch.object(auth_public._reset_slots, "acquire", return_value=False) as acquire,
-            patch.object(auth_public._reset_executor, "submit") as submit,
-            self.assertLogs(application.app.logger, level="WARNING"),
-        ):
-            response = self.client.post(
-                "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
-            )
-        acquire.assert_called_once_with(blocking=False)
-        submit.assert_not_called()
-        self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
-
-    def test_forgot_executor_unavailable_releases_capacity(self):
-        csrf = self._csrf(self.client.get("/forgot"))
-        with (
-            patch.object(auth_public, "_reset_slots") as slots,
-            patch.object(auth_public._reset_executor, "submit", side_effect=RuntimeError("closed")),
+            patch.dict(os.environ, {"PASSWORD_RESET_ENCRYPTION_KEY": ""}),
             self.assertLogs(application.app.logger, level="ERROR"),
         ):
             response = self.client.post(
                 "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
             )
-        slots.release.assert_called_once_with()
+        self.assertEqual(self._query("SELECT count(*) AS n FROM password_reset_queue")[0]["n"], 0)
         self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
+
+    def test_forgot_executor_unavailable_releases_capacity(self):
+        with (
+            patch.object(auth_public, "_reset_slots") as slots,
+            patch.object(auth_public._reset_executor, "submit", side_effect=RuntimeError("closed")),
+            self.assertLogs(application.app.logger, level="ERROR"),
+        ):
+            with application.app.app_context():
+                auth_public._submit_reset_task(lambda: None)
+        slots.release.assert_called_once_with()
 
     def test_forgot_mail_errors_do_not_disclose_account(self):
         self._full_setup()
@@ -410,22 +401,23 @@ class TestResetRouteIntegration(PasswordResetBase):
             response = self.client.post(
                 "/forgot", data={"csrf_token": csrf, "email": self.OWNER_EMAIL}
             )
-            self._wait_for_reset()
+            password_reset_queue.process_one_password_reset()
             self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
 
         self.smtp.starttls.side_effect = smtplib.SMTPException("private SMTP detail")
-        with self.assertLogs("turnobot.notifications", level="ERROR") as logs:
-            submit()
-        self.assertNotIn("private SMTP detail", str(logs.output))
+        submit()
         self.smtp.sendmail.assert_not_called()
         with (
             patch(
-                "routes.auth_public.notifications.send_password_reset_email",
+                "services.notifications.send_password_reset_email",
                 side_effect=RuntimeError("private SMTP detail"),
             ),
-            self.assertLogs(application.app.logger, level="ERROR") as logs,
+            self.assertLogs("turnobot.password_reset_queue", level="ERROR") as logs,
         ):
-            submit()
+            self._execute(
+                "UPDATE password_reset_queue SET next_retry_at = NULL WHERE status = 'queued'"
+            )
+            password_reset_queue.process_one_password_reset()
         self.assertNotIn("private SMTP detail", str(logs.output))
 
     def test_missing_smtp_does_not_undo_change(self):
@@ -721,20 +713,204 @@ class TestResetRouteIntegration(PasswordResetBase):
 
     def test_older_request_cannot_revoke_newer_link(self):
         self._full_setup()
-        queued = []
-        with patch.object(auth_public._reset_executor, "submit", side_effect=queued.append):
-            for _ in range(2):
-                csrf = self._csrf(self.client.get("/forgot"))
-                response = self.client.post(
-                    "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
-                )
-                self.assertEqual(response.status_code, 302)
-        with patch.object(auth_public.notifications, "send_password_reset_email") as send:
-            queued[1]()
-            token = send.call_args.args[1].rsplit("/", 1)[-1]
-            queued[0]()
-            self.assertIsNotNone(platform_service.get_reset_token(token))
-            send.assert_called_once()
+        for _ in range(2):
+            csrf = self._csrf(self.client.get("/forgot"))
+            response = self.client.post(
+                "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
+            )
+            self.assertEqual(response.status_code, 302)
+        with patch(
+            "services.notifications.send_password_reset_email", return_value=(True, None)
+        ) as send:
+            self._drain_reset_queue()
+        token = send.call_args.args[1].rsplit("/", 1)[-1]
+        self.assertIsNotNone(platform_service.get_reset_token(token))
+        send.assert_called_once()
+
+    def test_durable_request_survives_restart_without_plaintext_in_database(self):
+        self._full_setup()
+        csrf = self._csrf(self.client.get("/forgot"))
+        self.assertEqual(
+            self.client.post(
+                "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
+            ).status_code,
+            302,
+        )
+        queued = self._query("SELECT * FROM password_reset_queue")[0]
+        self.assertEqual(queued["status"], "queued")
+        self.assertNotIn(self.OWNER_EMAIL, queued["payload_encrypted"])
+        plaintext_token = password_reset_queue._decrypt(queued["payload_encrypted"])["token"]
+        self.assertNotIn(plaintext_token, str(dict(queued)))
+        self.assertIsNone(queued["token_hash"])
+        self.smtp.sendmail.assert_not_called()
+        # Simulate a new worker process: only the database row is needed.
+        password_reset_queue.recover_abandoned_password_resets()
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self.smtp.sendmail.assert_called_once()
+        sent_link = self.smtp.sendmail.call_args.args[2]
+        self.assertNotIn(queued["payload_encrypted"], sent_link)
+        done = self._query("SELECT * FROM password_reset_queue")[0]
+        self.assertEqual(done["status"], "sent")
+        self.assertIsNone(done["payload_encrypted"])
+
+    def test_interruption_after_claim_and_issue_recovers_same_token(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        claimed = password_reset_queue._claim()
+        self.assertIsNotNone(claimed)
+        self._execute(
+            "UPDATE password_reset_queue SET claimed_at = ? WHERE id = ?",
+            ("2000-01-01 00:00:00", claimed["id"]),
+        )
+        self.assertEqual(password_reset_queue.recover_abandoned_password_resets(), 1)
+        claimed = password_reset_queue._claim()
+        prepared = password_reset_queue._prepare(claimed)
+        self.assertIsNotNone(prepared)
+        self._execute(
+            "UPDATE password_reset_queue SET claimed_at = ? WHERE id = ?",
+            ("2000-01-01 00:00:00", claimed["id"]),
+        )
+        self.assertEqual(password_reset_queue.recover_abandoned_password_resets(), 1)
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self.assertEqual(
+            self._query("SELECT count(*) AS n FROM password_reset_tokens")[0]["n"], 2
+        )  # one direct setup token and one durable token
+        message = message_from_string(self.smtp.sendmail.call_args.args[2])
+        self.assertIn(prepared[1], message.get_payload()[0].get_payload(decode=True).decode())
+        self.assertEqual(
+            self._query("SELECT status FROM password_reset_queue")[0]["status"], "sent"
+        )
+
+    def test_interruption_after_smtp_acceptance_reuses_same_link(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        claimed = password_reset_queue._claim()
+        prepared = password_reset_queue._prepare(claimed)
+        self.assertIsNotNone(prepared)
+        self.assertTrue(auth_public.notifications.send_password_reset_email(*prepared)[0])
+        self._execute(
+            "UPDATE password_reset_queue SET claimed_at = ? WHERE id = ?",
+            ("2000-01-01 00:00:00", claimed["id"]),
+        )
+        self.assertEqual(password_reset_queue.recover_abandoned_password_resets(), 1)
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self.assertEqual(self.smtp.sendmail.call_count, 2)
+        for call in self.smtp.sendmail.call_args_list:
+            message = message_from_string(call.args[2])
+            self.assertIn(prepared[1], message.get_payload()[0].get_payload(decode=True).decode())
+        self.assertEqual(self._query("SELECT count(*) AS n FROM password_reset_queue")[0]["n"], 1)
+
+    def test_smtp_retry_then_recovery_erases_sensitive_payload(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        self.smtp.sendmail.side_effect = smtplib.SMTPException("SMTP down")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        retry = self._query("SELECT * FROM password_reset_queue")[0]
+        self.assertEqual(retry["status"], "queued")
+        self.assertEqual(retry["attempts"], 1)
+        self.assertIsNotNone(retry["payload_encrypted"])
+        self.assertIsNotNone(retry["next_retry_at"])
+        self.smtp.sendmail.side_effect = None
+        self._execute("UPDATE password_reset_queue SET next_retry_at = NULL")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        done = self._query("SELECT * FROM password_reset_queue")[0]
+        self.assertEqual(done["status"], "sent")
+        self.assertEqual(done["attempts"], 2)
+        self.assertIsNone(done["payload_encrypted"])
+        self.assertEqual(self._query("SELECT count(*) AS n FROM password_reset_tokens")[0]["n"], 2)
+
+    def test_expired_and_unknown_jobs_are_scrubbed(self):
+        password_reset_queue.enqueue_password_reset("unknown@example.org", "https://example.org/")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        row = self._query("SELECT status, payload_encrypted FROM password_reset_queue")[0]
+        self.assertEqual(row["status"], "discarded")
+        self.assertIsNone(row["payload_encrypted"])
+        password_reset_queue.enqueue_password_reset("other@example.org", "https://example.org/")
+        self._execute(
+            "UPDATE password_reset_queue SET expires_at = ? WHERE status = 'queued'",
+            ("2000-01-01 00:00:00",),
+        )
+        password_reset_queue.recover_abandoned_password_resets()
+        self.assertFalse(password_reset_queue.process_one_password_reset())
+        self.assertEqual(
+            self._query(
+                "SELECT count(*) AS n FROM password_reset_queue WHERE payload_encrypted IS NOT NULL"
+            )[0]["n"],
+            0,
+        )
+        self.smtp.sendmail.assert_not_called()
+
+    def test_concurrent_workers_claim_once(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(
+                pool.map(lambda _: password_reset_queue.process_one_password_reset(), range(2))
+            )
+        self.assertEqual(results.count(True), 1)
+        self.smtp.sendmail.assert_called_once()
+
+    def test_retry_limit_discards_payload(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        self.smtp.sendmail.side_effect = smtplib.SMTPException("SMTP down")
+        for _ in range(4):
+            self.assertTrue(password_reset_queue.process_one_password_reset())
+            self._execute("UPDATE password_reset_queue SET next_retry_at = NULL")
+        row = self._query("SELECT status, attempts, payload_encrypted FROM password_reset_queue")[0]
+        self.assertEqual((row["status"], row["attempts"]), ("failed", 4))
+        self.assertIsNone(row["payload_encrypted"])
+        self.assertFalse(password_reset_queue.process_one_password_reset())
+
+    def test_consumed_token_is_not_resent_after_smtp_recovers(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        self.smtp.sendmail.side_effect = smtplib.SMTPException("SMTP down")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        row = self._query("SELECT * FROM password_reset_queue")[0]
+        token = password_reset_queue._decrypt(row["payload_encrypted"])["token"]
+        self.assertTrue(platform_service.reset_password(token, "new-password-123456")["success"])
+        self._wait_for_reset()
+        self.smtp.reset_mock()
+        self.smtp.sendmail.side_effect = None
+        self._execute("UPDATE password_reset_queue SET next_retry_at = NULL")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self.assertEqual(
+            self._query("SELECT status FROM password_reset_queue")[0]["status"], "discarded"
+        )
+        self.smtp.sendmail.assert_not_called()
+
+    def test_deactivated_account_is_not_sent_on_retry(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        self.smtp.sendmail.side_effect = smtplib.SMTPException("SMTP down")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self._execute("UPDATE users SET active = FALSE WHERE email = ?", (self.OWNER_EMAIL,))
+        self.smtp.reset_mock()
+        self.smtp.sendmail.side_effect = None
+        self._execute("UPDATE password_reset_queue SET next_retry_at = NULL")
+        self.assertTrue(password_reset_queue.process_one_password_reset())
+        self.assertEqual(
+            self._query("SELECT status FROM password_reset_queue")[0]["status"], "discarded"
+        )
+        self.smtp.sendmail.assert_not_called()
+
+    def test_key_tampering_fails_closed_and_scrubs_at_retry_limit(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        row = self._query("SELECT payload_encrypted FROM password_reset_queue")[0]
+        altered = ("A" if row["payload_encrypted"][0] != "A" else "B") + row["payload_encrypted"][
+            1:
+        ]
+        self._execute("UPDATE password_reset_queue SET payload_encrypted = ?", (altered,))
+        for _ in range(4):
+            with self.assertLogs("turnobot.password_reset_queue", level="ERROR"):
+                self.assertTrue(password_reset_queue.process_one_password_reset())
+            self._execute("UPDATE password_reset_queue SET next_retry_at = NULL")
+        failed = self._query("SELECT status, payload_encrypted FROM password_reset_queue")[0]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIsNone(failed["payload_encrypted"])
+        self.smtp.sendmail.assert_not_called()
 
     def test_redirect_before_confirmation_smtp_finishes(self):
         _, token = self._full_setup()
@@ -826,3 +1002,19 @@ def test_sensitive_mail_requires_tls(monkeypatch, port, user, failure):
                 assert sent
                 expected = ["ehlo", "starttls", "ehlo"] + (["login"] if user else []) + ["sendmail"]
                 assert [call[0] for call in server.method_calls] == expected
+
+
+@pytest.mark.no_pg
+def test_password_reset_queue_migration_preserves_existing_sqlite_data(tmp_path):
+    path = tmp_path / "existing.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)")
+        connection.execute("CREATE TABLE existing_data (value TEXT NOT NULL)")
+        connection.execute("INSERT INTO existing_data VALUES ('keep')")
+        migration = (database.BASE_DIR / "migrations" / "036_password_reset_queue.sql").read_text(
+            encoding="utf-8"
+        )
+        connection.executescript(migration)
+        assert connection.execute("SELECT value FROM existing_data").fetchone()[0] == "keep"
+        assert connection.execute("SELECT count(*) FROM password_reset_queue").fetchone()[0] == 0

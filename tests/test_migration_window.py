@@ -120,7 +120,7 @@ def test_manifest_detects_tampered_checksum(tmp_path):
         mw.validate_window_manifest(destination, manifest_path)
 
 
-@pytest.mark.parametrize("version", [11, 12, 13])
+@pytest.mark.parametrize("version", [11, 12, 13, 14])
 def test_manifest_detects_extra_sql(tmp_path, version):
     destination = tmp_path / "window"
     mw.prepare_migration_window(destination, source_dir=SOURCE)

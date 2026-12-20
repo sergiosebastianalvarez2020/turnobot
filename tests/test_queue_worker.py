@@ -10,6 +10,13 @@ import services.queue_worker as qw
 pytestmark = pytest.mark.no_pg
 
 
+@pytest.fixture(autouse=True)
+def stub_password_reset_queue(monkeypatch):
+    """Legacy worker unit tests have no migrated database; queue behavior is tested separately."""
+    monkeypatch.setattr(qw, "recover_abandoned_password_resets", lambda: 0)
+    monkeypatch.setattr(qw, "process_one_password_reset", lambda: False)
+
+
 def _make_task(**overrides):
     task = {
         "id": 1,
@@ -478,6 +485,26 @@ def test_run_worker_once_processes_reports_and_exits(monkeypatch):
 
     assert processed["calls"] == 1
     assert _FakeLock.released is True
+
+
+def test_standalone_worker_initializes_and_closes_pg_pool(monkeypatch):
+    from database import pg_pool
+
+    created = object()
+    calls = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/isolated")
+    monkeypatch.setattr(qw, "_get_backend", lambda: "postgresql")
+    monkeypatch.setattr(pg_pool, "get_pg_pool", lambda: None)
+    monkeypatch.setattr(pg_pool, "init_pg_pool", lambda **kwargs: calls.append(kwargs) or created)
+    monkeypatch.setattr(pg_pool, "close_pg_pool", lambda pool: calls.append(pool))
+    monkeypatch.setattr(qw, "_AdvisoryLock", _FakeLock)
+    monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 0)
+    monkeypatch.setattr(qw, "get_connection", lambda: _FakeReportConn([]))
+    monkeypatch.setattr(qw, "process_one_task", lambda: False)
+
+    qw.run_worker(once=True)
+
+    assert calls == [{"conninfo": "postgresql://localhost/isolated"}, created]
 
 
 def test_run_worker_once_breaks_after_processed_task(monkeypatch):

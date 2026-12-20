@@ -10,7 +10,6 @@ Estas rutas son públicas (no requieren autenticación ni tenant context).
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from threading import BoundedSemaphore, Lock
 
 from flask import current_app, g, redirect, render_template, request, url_for
@@ -23,6 +22,7 @@ from email_validation import is_valid_email
 from extensions import _is_request_allowed, valid_csrf_token
 from services import notifications
 from services import platform as platform_service
+from services.password_reset_queue import enqueue_password_reset
 
 _INVALID_REQUEST = "Solicitud no válida"
 _RESET_TEMPLATE = "reset.html"
@@ -34,13 +34,6 @@ _reset_executor = ThreadPoolExecutor(
     max_workers=_RESET_CAPACITY, thread_name_prefix="password-reset"
 )
 _reset_slots = BoundedSemaphore(_RESET_CAPACITY)
-
-
-def _process_reset_request(email, link_prefix, requested_at):
-    result = platform_service.request_password_reset(email, requested_at=requested_at)
-    token = result.get("reset_token")
-    if token:
-        notifications.send_password_reset_email(email, link_prefix + token)
 
 
 def _submit_reset_task(task, *args):
@@ -82,7 +75,10 @@ def forgot_password():
         email = (request.form.get("email", "") or "").strip().lower()
         if email:
             prefix = public_url(url_for("reset_password", token=""))
-            _submit_reset_task(_process_reset_request, email, prefix, datetime.now(UTC))
+            try:
+                enqueue_password_reset(email, prefix)
+            except Exception:
+                current_app.logger.error("No se pudo guardar la solicitud de recuperación")
         return redirect(url_for("forgot_password", sent="1"))
     business = g.current_business
     business_settings = (

@@ -6,7 +6,6 @@ from urllib.parse import urlsplit
 from werkzeug.security import generate_password_hash
 
 import app as application
-from routes.auth_public import _reset_executor
 from tests._pg_compat import PostgreSQLTestCase
 
 
@@ -150,21 +149,14 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
     def test_reset_link_ignora_host_controlado_por_el_cliente(self):
         page = self.client.get("/forgot", headers={"Host": "evil.example"})
         csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        with (
-            patch(
-                "routes.auth_public.platform_service.request_password_reset",
-                return_value={"reset_token": "reset-secret"},
-            ),
-            patch("routes.auth_public.notifications.send_password_reset_email") as send_email,
-            patch.object(_reset_executor, "submit", side_effect=lambda task: task()),
-        ):
+        with patch("routes.auth_public.enqueue_password_reset") as enqueue:
             response = self.client.post(
                 "/forgot",
                 data={"csrf_token": csrf, "email": "owner@example.test"},
                 headers={"Host": "evil.example"},
             )
         self.assertEqual(response.status_code, 302)
-        sent_link = send_email.call_args.args[1]
+        sent_link = enqueue.call_args.args[1] + "reset-secret"
         self.assertTrue(sent_link.startswith(self.app.config["PUBLIC_BASE_URL"] + "/reset/"))
         self.assertNotIn("evil.example", sent_link)
 
@@ -173,14 +165,7 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
         host = "another-valid.example"
         page = client.get("/forgot", headers={"Host": host})
         csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
-        with (
-            patch(
-                "routes.auth_public.platform_service.request_password_reset",
-                return_value={"reset_token": "reset-secret"},
-            ),
-            patch("routes.auth_public.notifications.send_password_reset_email") as send_email,
-            patch.object(_reset_executor, "submit", side_effect=lambda task: task()),
-        ):
+        with patch("routes.auth_public.enqueue_password_reset") as enqueue:
             response = client.post(
                 "/forgot",
                 data={"csrf_token": csrf, "email": "owner@example.test"},
@@ -188,7 +173,7 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
             )
 
         self.assertEqual(response.status_code, 302)
-        sent_link = send_email.call_args.args[1]
+        sent_link = enqueue.call_args.args[1] + "reset-secret"
         public_origin = urlsplit(self.app.config["PUBLIC_BASE_URL"])
         link = urlsplit(sent_link)
         self.assertEqual((link.scheme, link.netloc), (public_origin.scheme, public_origin.netloc))
