@@ -130,7 +130,7 @@ Se usaron cuenta de prueba, certificado local y canje simulado.
 
 ### Condiciones para una futura instalación
 
-Aplicar la migración PostgreSQL 014 (SQLite 036 en ese backend) antes de
+Aplicar la migración PostgreSQL 015 (SQLite 037 en ese backend) antes de
 usar el flujo. Añade dos columnas opcionales a `sessions`. La ventana
 histórica 001–010 sigue excluyendo las migraciones posteriores. Ninguna
 base persistente se modificó para la validación.

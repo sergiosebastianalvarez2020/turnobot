@@ -29,6 +29,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 try:
@@ -46,6 +47,10 @@ from services.notifications_queue import (
     enqueue_notification_task,
     mark_task_error,
     mark_task_sent,
+)
+from services.password_reset_queue import (
+    process_one_password_reset,
+    recover_abandoned_password_resets,
 )
 from services.whatsapp.crypto import decrypt_secret
 
@@ -787,45 +792,111 @@ def process_one_task() -> bool:
         connection.close()
 
 
+def _run_password_reset_queue() -> None:
+    """Run reset mail independently of commercial notification dispatch."""
+    next_recovery = time.monotonic() + 30
+    while not _stop_requested:
+        try:
+            if time.monotonic() >= next_recovery:
+                recover_abandoned_password_resets()
+                next_recovery = time.monotonic() + 30
+            if process_one_password_reset():
+                continue
+        except Exception:
+            logger.exception("Error procesando cola de recuperación")
+        time.sleep(2)
+
+
+def _open_owned_pg_pool() -> Any:
+    """Crea el pool PostgreSQL cuando el worker corre sin una app Flask."""
+    if _get_backend() != "postgresql":
+        return None
+    from database.pg_pool import get_pg_pool, init_pg_pool
+
+    if get_pg_pool() is not None:
+        return None
+    return init_pg_pool(conninfo=os.getenv("DATABASE_URL"))
+
+
+def _close_owned_pg_pool(pool: Any) -> None:
+    if pool is None:
+        return
+    from database.pg_pool import close_pg_pool
+
+    close_pg_pool(pool)
+
+
+def _start_password_reset_threads(once: bool) -> list[Thread]:
+    if once:
+        return []
+    threads = [
+        Thread(target=_run_password_reset_queue, name=f"password-reset-{index}", daemon=True)
+        for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def _join_password_reset_threads(threads: list[Thread]) -> None:
+    for thread in threads:
+        thread.join(timeout=20)
+
+
+def _process_reports() -> None:
+    try:
+        connection = get_connection()
+        _process_scheduled_reports(connection)
+        connection.close()
+    except Exception:
+        logger.exception("Error procesando reportes programados")
+
+
+def _process_iteration(once: bool) -> bool:
+    """Procesa una iteración; devuelve True si el worker debe terminar."""
+    _process_reports()
+    processed = process_one_task()
+    if once:
+        try:
+            process_one_password_reset()
+        except Exception:
+            logger.exception("Error procesando cola de recuperación")
+        return True
+    if not processed:
+        time.sleep(_POLL_INTERVAL_SECONDS)
+    return False
+
+
 def run_worker(once: bool = False) -> None:
     """Ejecuta el worker de notificaciones.
 
     Args:
         once: Si True, procesa una sola tarea y sale (modo prueba).
     """
+    owned_pool = _open_owned_pg_pool()
     lock = _AdvisoryLock()
     if not lock.acquire():
+        _close_owned_pg_pool(owned_pool)
         logger.error("No se pudo adquirir el bloqueo de exclusión. Otro worker está activo.")
         sys.exit(1)
 
     logger.info("Worker de notificaciones iniciado.")
+    reset_threads: list[Thread] = []
     try:
         # Recuperar tareas abandonadas de ejecuciones previas.
         recovered = recover_abandoned_tasks()
         if recovered:
             logger.info("Recuperadas %s tareas abandonadas.", recovered)
+        recover_abandoned_password_resets()
+        reset_threads = _start_password_reset_threads(once)
 
         while not _stop_requested:
-            # Procesar reportes programados.
-            try:
-                connection = get_connection()
-                _process_scheduled_reports(connection)
-                connection.close()
-            except Exception:
-                logger.exception("Error procesando reportes programados")
-
-            # Procesar una tarea de la cola.
-            processed = process_one_task()
-            if not processed:
-                if once:
-                    break
-                time.sleep(_POLL_INTERVAL_SECONDS)
-            else:
-                if once:
-                    break
-
+            if _process_iteration(once):
+                break
     finally:
+        _join_password_reset_threads(reset_threads)
         lock.release()
+        _close_owned_pg_pool(owned_pool)
         logger.info("Worker de notificaciones detenido.")
 
 

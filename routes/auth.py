@@ -81,13 +81,22 @@ def _clear_business_session():
     session.pop("session_token", None)
 
 
-def _establish_session(user_id):
+def _establish_session(user_id, *, checked_hash=None):
     """Crea una sesión persistente tras un login exitoso.
 
     Previene session fixation: limpia completamente la sesión anterior
     y establece una nueva. Preserva únicamente el contexto legítimo
     de plataforma (superadmin).
     """
+    token = secrets.token_urlsafe(48)
+    lifetime = current_app.config["PERMANENT_SESSION_LIFETIME"]
+    expires_at = (datetime.datetime.now(datetime.UTC) + lifetime).strftime("%Y-%m-%d %H:%M:%S")
+    session_id = create_session_scoped(
+        user_id, _hash_session_token(token), expires_at, checked_hash=checked_hash
+    )
+    if session_id is None:
+        return False
+
     # Preservar solo datos legítimos de plataforma (superadmin)
     platform_user_id = session.get("platform_user_id")
     platform_token = session.get("platform_session_token")
@@ -103,14 +112,10 @@ def _establish_session(user_id):
 
     # Establecer nueva sesión de negocio con nuevo token
     session["user_id"] = user_id
-    token = secrets.token_urlsafe(48)
     session["session_token"] = token
     session.permanent = True
     session["csrf_token"] = csrf_token()
-
-    lifetime = current_app.config["PERMANENT_SESSION_LIFETIME"]
-    expires_at = (datetime.datetime.now(datetime.UTC) + lifetime).strftime("%Y-%m-%d %H:%M:%S")
-    create_session_scoped(user_id, _hash_session_token(token), expires_at)
+    return True
 
 
 _DUMMY_PASSWORD_HASH: str | None = None
@@ -166,6 +171,8 @@ def _authenticate_login(business, email, password):
     if not membership or membership["role_name"] == ROLE_CUSTOMER:
         return None, _INVALID_CREDENTIALS
     if not password_ok:
+        return None, _INVALID_CREDENTIALS
+    if not _establish_session(user["id"], checked_hash=candidate_hash):
         return None, _INVALID_CREDENTIALS
     return user["id"], None
 
@@ -223,7 +230,6 @@ def login():
                 error_message=error,
                 public_frontend_config=_login_frontend_config(),
             ), (429 if error == _TOO_MANY_LOGIN_ATTEMPTS else 200)
-        _establish_session(user_id)
         return redirect(url_for("admin"))
 
     if session.get("user_id"):
@@ -256,7 +262,6 @@ def login_slug(slug):
                 error_message=error,
                 public_frontend_config=_login_frontend_config(),
             ), (429 if error == _TOO_MANY_LOGIN_ATTEMPTS else 200)
-        _establish_session(user_id)
         return redirect(url_for("admin_slug", slug=business["slug"]))
 
     if session.get("user_id"):

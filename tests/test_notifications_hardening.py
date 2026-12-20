@@ -52,7 +52,7 @@ class FakeSMTP:
     def ehlo(self):
         return (250, b"ok")
 
-    def starttls(self):
+    def starttls(self, *, context):
         return (220, b"ok")
 
     def login(self, user, password):

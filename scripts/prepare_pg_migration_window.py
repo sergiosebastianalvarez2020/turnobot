@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Manifiesto: {Path(destination) / MANIFEST_FILENAME}")
         print(f"Migraciones: {len(manifest['files'])} (001-010)")
         print(f"SHA-256 de 010: {manifest['approved_sha256']['010']}")
-        print("011 a 014 excluidas explícitamente.")
+        print("011 a 015 excluidas explícitamente.")
     return 0
 
 
