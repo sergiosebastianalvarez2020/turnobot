@@ -20,10 +20,9 @@
 
     const getSlug = () => {
         if (typeof BUSINESS_SLUG !== 'undefined' && BUSINESS_SLUG) return BUSINESS_SLUG;
-        const m = window.location.pathname.match(/^\/b\/([^/]+)/);
+        const m = /^\/b\/([^/]+)/.exec(window.location.pathname);
         return m ? m[1] : null;
     };
-    const isRoot = window.location.pathname === '/' || window.location.pathname.match(/^\/b\/[^\/]*$/) === null;
 
     function showError(message) {
         const banner = document.getElementById('errorBanner');
@@ -56,7 +55,7 @@
             dot.classList.remove('active');
         });
         document.querySelectorAll('.progress-dot[data-step]').forEach(function(dot) {
-            if (parseInt(dot.getAttribute('data-step')) <= step) {
+            if (Number.parseInt(dot.getAttribute('data-step')) <= step) {
                 dot.classList.add('active');
             }
         });
@@ -100,7 +99,7 @@
     }
 
     function goBack() {
-        const current = parseInt(getCurrentStep()) || 1;
+        const current = Number.parseInt(getCurrentStep()) || 1;
         if (current > 1) {
             prevStep(current - 1);
         }
@@ -142,7 +141,7 @@
     }
 
     function escapeCss(str) {
-        return str.replace(/"/g, '\\"').replace(/\\/g, '\\\\');
+        return str.replaceAll('"', String.raw`\"`).replaceAll('\\', String.raw`\\`);
     }
 
     function updateConfirmation() {
@@ -182,7 +181,7 @@
             'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
             'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'
         ];
-        return parseInt(day) + ' de ' + monthNames[parseInt(month) - 1] + ' de ' + year;
+        return Number.parseInt(day) + ' de ' + monthNames[Number.parseInt(month) - 1] + ' de ' + year;
     }
 
     function loadAvailability() {
@@ -287,9 +286,9 @@
         const nombre = document.getElementById('nombre');
         const telefono = document.getElementById('telefono');
         const email = document.getElementById('email');
-        if (nombre && nombre.value) form.nombre = nombre.value.trim();
-        if (telefono && telefono.value) form.telefono = telefono.value.replace(/\D/g, '');
-        if (email && email.value) form.email = email.value.trim();
+        if (nombre?.value) form.nombre = nombre.value.trim();
+        if (telefono?.value) form.telefono = telefono.value.replace(/\D/g, '');
+        if (email?.value) form.email = email.value.trim();
     }
 
     function setupFormValidation() {
@@ -398,13 +397,13 @@
                 })
             });
             const data = await resp.json().catch(() => ({}));
-            if (resp.ok && data && data.ok && data.verification_id) {
+            if (resp.ok && data?.ok && data.verification_id) {
                 otpState.verificationId = data.verification_id;
                 otpState.verified = false;
                 setOtpStatus('otpRequestStatus', 'Código enviado. Revisalo e ingresalo para confirmar.', false);
                 setOtpStatus('otpConfirmStatus', '', false);
             } else {
-                setOtpStatus('otpRequestStatus', (data && data.error) ? data.error : 'No se pudo enviar el código.', true);
+                setOtpStatus('otpRequestStatus', (data?.error) ? data.error : 'No se pudo enviar el código.', true);
             }
         } catch (e) {
             setOtpStatus('otpRequestStatus', 'Error al solicitar el código.', true);
@@ -448,12 +447,12 @@
                 })
             });
             const data = await resp.json().catch(() => ({}));
-            if (resp.ok && data && data.ok) {
+            if (resp.ok && data?.ok) {
                 otpState.verified = true;
                 setOtpStatus('otpConfirmStatus', 'Contacto verificado correctamente.', false);
             } else {
                 otpState.verified = false;
-                setOtpStatus('otpConfirmStatus', (data && data.error) ? data.error : 'No se pudo confirmar el código.', true);
+                setOtpStatus('otpConfirmStatus', (data?.error) ? data.error : 'No se pudo confirmar el código.', true);
             }
         } catch (e) {
             otpState.verified = false;
@@ -589,7 +588,6 @@
             const year = date.getFullYear();
             const month = date.getMonth();
             const firstDay = new Date(year, month, 1);
-            const lastDay = new Date(year, month + 1, 0);
             const startDate = new Date(firstDay);
             startDate.setDate(startDate.getDate() - firstDay.getDay());
 
@@ -684,7 +682,7 @@
         setupFormValidation();
         setupOtp();
 
-        const currentStep = parseInt(typeof CURRENT_STEP !== 'undefined' ? CURRENT_STEP : '1');
+        const currentStep = Number.parseInt(typeof CURRENT_STEP !== 'undefined' ? CURRENT_STEP : '1');
         if (currentStep && currentStep > 1) {
             showStep(currentStep);
 

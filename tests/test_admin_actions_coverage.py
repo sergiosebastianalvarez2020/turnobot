@@ -387,7 +387,7 @@ class TestAdminSlugRoutes(_AdminLoginBase):
         import app as application
 
         fake_business = {"id": 1, "name": "El Corte", "slug": "otro-slug"}
-        with mock.patch.object(application, "resolve_business", lambda slug=None: fake_business):
+        with mock.patch.object(application, "resolve_business", return_value=fake_business):
             response = self.client.get("/b/el-corte/admin/recursos")
         self.assertEqual(response.status_code, 404)
 

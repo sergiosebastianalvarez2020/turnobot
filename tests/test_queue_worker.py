@@ -184,7 +184,8 @@ def test_acquire_pg_success_and_failure(monkeypatch):
     monkeypatch.setattr(qw, "get_connection", lambda: conn)
     lock = qw._AdvisoryLock()
     assert lock._acquire_pg() is True
-    assert conn.committed and conn.closed
+    assert conn.committed
+    assert conn.closed
 
     conn2 = FakeConn({"locked": False})
     monkeypatch.setattr(qw, "get_connection", lambda: conn2)
@@ -247,7 +248,8 @@ def test_recover_abandoned_tasks(monkeypatch):
     monkeypatch.setattr(qw, "get_connection", lambda: conn)
     assert qw.recover_abandoned_tasks() == 3
     assert "UPDATE notification_queue" in conn.sql
-    assert conn.committed and conn.closed
+    assert conn.committed
+    assert conn.closed
 
 
 def test_write_notification_history(monkeypatch):
@@ -470,7 +472,7 @@ def test_run_worker_exits_when_lock_not_acquired(monkeypatch):
 
 
 def test_run_worker_once_processes_reports_and_exits(monkeypatch):
-    _FakeLock.released = False
+    monkeypatch.setattr(_FakeLock, "released", False)
     monkeypatch.setattr(qw, "_AdvisoryLock", _FakeLock)
     monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 2)
     monkeypatch.setattr(qw, "get_connection", lambda: _FakeReportConn([]))
@@ -508,7 +510,7 @@ def test_standalone_worker_initializes_and_closes_pg_pool(monkeypatch):
 
 
 def test_run_worker_once_breaks_after_processed_task(monkeypatch):
-    _FakeLock.released = False
+    monkeypatch.setattr(_FakeLock, "released", False)
     monkeypatch.setattr(qw, "_AdvisoryLock", _FakeLock)
     monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 0)
     monkeypatch.setattr(qw, "get_connection", lambda: _FakeReportConn([]))
@@ -520,7 +522,7 @@ def test_run_worker_once_breaks_after_processed_task(monkeypatch):
 
 
 def test_run_worker_skips_iteration_when_stop_requested(monkeypatch):
-    _FakeLock.released = False
+    monkeypatch.setattr(_FakeLock, "released", False)
     monkeypatch.setattr(qw, "_AdvisoryLock", _FakeLock)
     monkeypatch.setattr(qw, "_stop_requested", True, raising=False)
     recovered = {"calls": 0}
@@ -539,7 +541,7 @@ def test_run_worker_skips_iteration_when_stop_requested(monkeypatch):
 
 
 def test_run_worker_continues_when_reports_fail(monkeypatch):
-    _FakeLock.released = False
+    monkeypatch.setattr(_FakeLock, "released", False)
     monkeypatch.setattr(qw, "_AdvisoryLock", _FakeLock)
     monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 0)
     monkeypatch.setattr(

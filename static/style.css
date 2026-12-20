@@ -527,7 +527,7 @@ body::after {
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, color .2s, border-color .2s, transform .2s, box-shadow .2s, opacity .2s;
 }
 
 .bubble button:hover,
@@ -683,7 +683,7 @@ body::after {
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: border-color .2s, background-color .2s, color .2s, transform .2s;
 }
 
 .appointment-reschedule:hover {
@@ -704,7 +704,7 @@ body::after {
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: border-color .2s, color .2s, background-color .2s;
 }
 
 .appointment-cancel:hover {
@@ -758,7 +758,7 @@ body::after {
     font-family: inherit;
     font-size: 12px;
     font-weight: 600;
-    transition: all .2s;
+    transition: border-color .2s, background-color .2s, color .2s, transform .2s, box-shadow .2s, min-height .2s, font-size .2s;
     position: relative;
     overflow: hidden;
 }
@@ -871,7 +871,7 @@ body::after {
     background: var(--primary);
     color: #FFFFFF;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, transform .2s, box-shadow .2s, opacity .2s;
 }
 
 .send-button svg {
@@ -978,7 +978,7 @@ body::after {
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, color .2s, border-color .2s, box-shadow .2s, opacity .2s;
 }
 
 .time-button:hover {
@@ -1027,7 +1027,7 @@ body::after {
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, box-shadow .2s, opacity .2s;
 }
 
 .reservation-submit:hover {
@@ -1053,7 +1053,7 @@ body::after {
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, color .2s;
 }
 
 .reservation-cancel:hover {
@@ -1094,7 +1094,7 @@ body::after {
     font-size: 14px;
     font-weight: 600;
     cursor: pointer;
-    transition: all .2s;
+    transition: background-color .2s, box-shadow .2s, opacity .2s;
 }
 
 .appointment-search-button:hover {

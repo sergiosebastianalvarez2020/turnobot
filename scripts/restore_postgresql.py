@@ -26,7 +26,7 @@ RESERVED_DATABASES = frozenset({"postgres", "template0", "template1"})
 # Identificador PostgreSQL válido: debe citarse sin comillas en dropdb/
 # createdb. Cualquier otro valor (opciones CLI como "--host=...", cadenas
 # con espacios, ";", "$", etc.) se rechaza antes de ejecutar subprocess.
-_SAFE_DBNAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+_SAFE_DBNAME_RE = re.compile(r"^[A-Za-z_]\w{0,62}$", re.ASCII)
 
 # Timeouts para evitar cuelgues indefinidos (p. ej. conexiones colgadas).
 DROPDB_TIMEOUT_SECONDS = 120
