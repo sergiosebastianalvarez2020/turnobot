@@ -11,6 +11,7 @@ negocio llega aquí (gate en app.py + verificación de membresía nula).
 
 import datetime
 import hashlib
+import logging
 import os
 import secrets
 
@@ -18,6 +19,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 # Re-export: helpers de datos de plataforma usados desde app.py
 from database.database import (  # noqa: F401
+    _reset_timestamp,
     consume_invitation_atomically,
     consume_password_reset_token,
     consume_staff_invitation_atomically,
@@ -43,10 +45,11 @@ from database.database import (  # noqa: F401
     log_platform_action,
     revoke_active_invitations,
     revoke_all_sessions_scoped,
-    revoke_previous_reset_tokens,
     set_business_active,
     set_business_pending,
 )
+
+logger = logging.getLogger(__name__)
 
 _INVALID_CREDENTIALS_MESSAGE = "Credenciales inválidas."
 
@@ -268,10 +271,10 @@ PASSWORD_RESET_LIFETIME_HOURS = 1
 
 def password_reset_expires_iso():
     delta = datetime.timedelta(hours=PASSWORD_RESET_LIFETIME_HOURS)
-    return (datetime.datetime.now(datetime.UTC) + delta).strftime("%Y-%m-%d %H:%M:%S")
+    return _reset_timestamp(datetime.datetime.now(datetime.UTC) + delta)
 
 
-def request_password_reset(email):
+def request_password_reset(email, *, requested_at=None):
     """Genera un token de reset para un usuario existente.
 
     Devuelve {"success": bool, "reason": str|None, "reset_token": str|None}.
@@ -280,11 +283,17 @@ def request_password_reset(email):
     qué emails están registrados).
     """
     user = get_user_by_email_scoped(email)
-    if user is None:
+    if user is None or not user["active"]:
         return {"success": True, "reason": None, "reset_token": None}
     token = secrets.token_urlsafe(32)
     expires_at = password_reset_expires_iso()
-    create_password_reset_token(user["id"], hash_token(token), expires_at)
+    if (
+        create_password_reset_token(
+            user["id"], hash_token(token), expires_at, requested_at=requested_at
+        )
+        is None
+    ):
+        token = None
     return {"success": True, "reason": None, "reset_token": token}
 
 
@@ -293,21 +302,38 @@ def get_reset_token(token):
     return get_password_reset_token(hash_token(token))
 
 
-def reset_password(token, password):
+def reset_password(token, password, ip_address="", *, dispatch=None):
     """Consume un token de reset y establece la contraseña.
 
     Revoca todas las sesiones activas existentes del usuario tras un reset
     exitoso, invalidando acceso previo comprometido.
 
     Devuelve {"success": bool, "reason": str|None, "user_id": int|None}.
+
+    Registra el cambio de contraseña en el audit_log y envía notificación por email.
     """
     if not password or len(password) < 12:
         return {"success": False, "reason": "weak_password", "user_id": None}
-    user_id = consume_password_reset_token(hash_token(token), generate_password_hash(password))
-    if user_id is None:
+    changed = consume_password_reset_token(
+        hash_token(token), generate_password_hash(password), ip_address
+    )
+    if changed is None:
         return {"success": False, "reason": "invalid_token", "user_id": None}
-    revoke_all_sessions_scoped(user_id)
+    user_id, email = changed
+    if dispatch is None:
+        _notify_password_change(email)
+    else:
+        dispatch(_notify_password_change, email)
     return {"success": True, "reason": None, "user_id": user_id}
+
+
+def _notify_password_change(email):
+    try:
+        from services.notifications import send_password_changed_email
+
+        send_password_changed_email(email)
+    except Exception:
+        logger.error("No se pudo notificar password_changed")
 
 
 # ============================================================

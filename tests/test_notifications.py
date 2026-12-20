@@ -38,7 +38,7 @@ class FakeSMTP:
     def ehlo(self):
         return (250, b"ok")
 
-    def starttls(self):
+    def starttls(self, *, context):
         return (220, b"ok")
 
     def login(self, user, password):
@@ -53,7 +53,7 @@ class StartTLSFailureSMTP(FakeSMTP):
         super().__init__(*args, **kwargs)
         self.login_calls = []
 
-    def starttls(self):
+    def starttls(self, *, context):
         raise notifications.smtplib.SMTPNotSupportedError("STARTTLS unavailable")
 
     def login(self, user, password):
@@ -65,7 +65,7 @@ class SSLErrorSMTP(FakeSMTP):
         super().__init__(*args, **kwargs)
         self.login_calls = []
 
-    def starttls(self):
+    def starttls(self, *, context):
         raise ssl.SSLError("certificate verify failed")
 
     def login(self, user, password):

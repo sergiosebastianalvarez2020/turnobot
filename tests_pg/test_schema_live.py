@@ -55,6 +55,7 @@ EXPECTED_TABLES = {
     "google_calendar_connections",
     "ai_assistant_config",
     "password_reset_tokens",
+    "password_reset_queue",
     "platform_ai_providers",
     "platform_sessions",
     "platform_users",

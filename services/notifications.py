@@ -210,35 +210,51 @@ def _build_message(to_addr, subject, html, text, cfg):
     return message
 
 
-def _send_email(to_addr, subject, html, text):
+def _start_verified_tls(server, to_addr, sensitive):
+    """Requiere una conexión autenticada antes de continuar con SMTP."""
+    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    try:
+        server.starttls(context=context)
+        server.ehlo()
+    except (smtplib.SMTPException, ssl.SSLError) as error:
+        if sensitive:
+            return "starttls_failed"
+        detail = _safe_error(str(error).strip() or error.__class__.__name__)
+        logger.error("STARTTLS falló para %s: %s", to_addr, detail)
+        return f"starttls_failed: {detail}"
+    return None
+
+
+def _send_email(to_addr, subject, html, text, *, sensitive=False):
     """Envía un email por SMTP.
 
     Devuelve (ok: bool, error: str): no lanza y el error ya viene sanitizado
     (`_safe_error`) para persistirlo en notification_log sin secretos ni CRLF.
     """
     if not smtp_configured():
+        if sensitive:
+            return False, "SMTP no configurado"
         logger.warning("SMTP no configurado; no se envía email a %s", to_addr)
         return False, "SMTP no configurado"
-    cfg = _smtp_config()
     try:
+        cfg = _smtp_config()
         message = _build_message(to_addr, subject, html, text, cfg)
         with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
             server.ehlo()
-            if cfg["port"] == 587 or cfg.get("user"):
-                try:
-                    server.starttls()
-                    server.ehlo()
-
-                except (smtplib.SMTPException, ssl.SSLError) as error:
-                    detail = _safe_error(str(error).strip() or error.__class__.__name__)
-                    logger.error("STARTTLS falló para %s: %s", to_addr, detail)
-                    return False, f"starttls_failed: {detail}"
+            if sensitive or cfg["port"] == 587 or cfg.get("user"):
+                failure = _start_verified_tls(server, to_addr, sensitive)
+                if failure:
+                    return False, failure
 
             if cfg["user"]:
                 server.login(cfg["user"], cfg["password"])
             server.sendmail(cfg["from_addr"], [to_addr], message.as_string())
         return True, ""
     except Exception as error:  # noqa: BLE001 - el envío NUNCA debe escalar
+        if sensitive:
+            return False, "send_failed"
         detail = _safe_error(str(error).strip() or error.__class__.__name__)
         logger.error("Error enviando email a %s: %s", to_addr, detail)
         return False, detail
@@ -695,9 +711,31 @@ def send_password_reset_email(user_email, reset_link, business_name=""):
         f"<p>Saludos,<br>TurnoBot</p>"
     )
     subject = f"Recuperación de contraseña - {business_name[:80]}"
-    ok, detail = _send_email(user_email, subject, html, text)
+    ok, _ = _send_email(user_email, subject, html, text, sensitive=True)
     if not ok:
-        logger.error("EMAIL 4 (reset) falló a %s: %s", user_email, detail)
+        logger.error("EMAIL 4 (reset) falló")
+    return ok, None if ok else "send_failed"
+
+
+def send_password_changed_email(user_email, business_name=""):
+    """Confirma el cambio una vez completada la transacción."""
+    business_name = business_name or "nuestro servicio"
+    text = (
+        f"Hola,\n\n"
+        f"Tu contraseña ha sido restablecida para {business_name}.\n"
+        "Puedes iniciar sesión con tu nueva contraseña.\n\n"
+        "Saludos,\nTurnoBot"
+    )
+    html = (
+        "<h2>Cambio de contraseña</h2>"
+        "<p>Tu contraseña ha sido restablecida con éxito.</p>"
+        "<p>Puedes iniciar sesión con tu nueva contraseña.</p>"
+        "<p>Saludos,<br>TurnoBot</p>"
+    )
+    subject = f"Contraseña restablecida - {business_name[:80]}"
+    ok, _ = _send_email(user_email, subject, html, text, sensitive=True)
+    if not ok:
+        logger.error("EMAIL 5 (password_changed) falló")
     return ok, None if ok else "send_failed"
 
 

@@ -20,7 +20,7 @@ class SMTPClient:
     def ehlo(self):
         return 250, b"ok"
 
-    def starttls(self):
+    def starttls(self, *, context):
         raise smtplib.SMTPNotSupportedError("STARTTLS unavailable")
 
     def login(self, user, password):
