@@ -30,6 +30,7 @@ _SELECT_FIRST_BUSINESS_ID = "SELECT id FROM businesses LIMIT 1"
 _BUSINESS_ID_REQUIRED = "business_id es obligatorio"
 _SELECT_LOYALTY_SETTINGS = "SELECT * FROM loyalty_settings WHERE business_id = ?"
 _ACTIVATE_USER_PASSWORD = "UPDATE users SET password_hash = ?, active = TRUE WHERE id = ?"
+_RESET_USER_PASSWORD = "UPDATE users SET password_hash = ? WHERE id = ? AND active = TRUE"
 
 
 def get_backend():
@@ -2831,36 +2832,44 @@ def set_user_active(user_id, active):
 # ============================================================
 
 
+def _reset_timestamp(value):
+    # SQLite compara texto UTC sin zona. TIMESTAMPTZ necesita el offset explícito.
+    if get_backend() == "postgresql":
+        return value.isoformat(sep=" ", timespec="seconds")
+    return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _reset_now():
+    return _reset_timestamp(datetime.datetime.now(datetime.UTC))
+
+
 def create_password_reset_token(user_id, token_hash, expires_at):
-    """Crea un token de recuperación de contraseña. Devuelve el id creado."""
+    """Serializa la emisión por usuario y revoca el anterior en la misma transacción."""
     connection = get_connection()
     try:
-        revoke_previous_reset_tokens(user_id)
+        connection.execute(_BEGIN_IMMEDIATE)
+        sql = "SELECT id FROM users WHERE id = ? AND active = TRUE"
+        if get_backend() == "postgresql":
+            sql += " FOR UPDATE"
+        if connection.execute(sql, (user_id,)).fetchone() is None:
+            connection.rollback()
+            return None
+        connection.execute(
+            """UPDATE password_reset_tokens SET used_at = ?
+               WHERE user_id = ? AND used_at IS NULL""",
+            (_reset_now(), user_id),
+        )
         cursor = connection.execute(
-            """
-            INSERT INTO password_reset_tokens
-            (user_id, token_hash, expires_at, used_at, created_at)
-            VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)
-            """,
+            """INSERT INTO password_reset_tokens
+               (user_id, token_hash, expires_at, used_at, created_at)
+               VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)""",
             (user_id, token_hash, expires_at),
         )
         connection.commit()
         return cursor.lastrowid
-    finally:
-        connection.close()
-
-
-def revoke_previous_reset_tokens(user_id):
-    """Marca como usados todos los tokens anteriores de un usuario (solo uno activo)."""
-    connection = get_connection()
-    try:
-        connection.execute(
-            """UPDATE password_reset_tokens
-               SET used_at = datetime('now')
-               WHERE user_id = ? AND used_at IS NULL""",
-            (user_id,),
-        )
-        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
@@ -2869,16 +2878,17 @@ def get_password_reset_token(token_hash):
     """Devuelve el token de reset activo por hash (no usado, sin expirar)."""
     connection = get_connection()
     try:
+        now_iso = _reset_now()
         row = connection.execute(
             """
             SELECT prt.*, u.email AS user_email
             FROM password_reset_tokens prt
             JOIN users u ON u.id = prt.user_id
-            WHERE prt.token_hash = ?
+            WHERE prt.token_hash = ? AND u.active = TRUE
               AND prt.used_at IS NULL
-              AND prt.expires_at > datetime('now')
+              AND prt.expires_at > ?
             """,
-            (token_hash,),
+            (token_hash, now_iso),
         ).fetchone()
         return dict(row) if row else None
     finally:
@@ -2890,35 +2900,41 @@ def consume_password_reset_token(token_hash, password_hash):
 
     El UPDATE condicional es el lock lógico: exactamente una conexión puede
     obtener rowcount=1 para un token vigente. Devuelve el user_id o None.
+
+    Bloquea primero el usuario, igual que la emisión, para serializar bajas y resets.
     """
     connection = get_connection()
     try:
         connection.execute(_BEGIN_IMMEDIATE)
-        row = connection.execute(
-            """SELECT user_id FROM password_reset_tokens
-               WHERE token_hash = ?
-                 AND used_at IS NULL
-                 AND expires_at > datetime('now')""",
-            (token_hash,),
-        ).fetchone()
+        sql = """SELECT prt.user_id FROM password_reset_tokens prt
+                 JOIN users u ON u.id = prt.user_id
+                 WHERE prt.token_hash = ? AND prt.used_at IS NULL AND u.active = TRUE"""
+        if get_backend() == "postgresql":
+            sql += " FOR UPDATE OF u"
+        row = connection.execute(sql, (token_hash,)).fetchone()
         if row is None:
             connection.rollback()
             return None
+        now_iso = _reset_now()
         cursor = connection.execute(
             """UPDATE password_reset_tokens
-               SET used_at = datetime('now')
+               SET used_at = ?
                WHERE token_hash = ?
                  AND used_at IS NULL
-                 AND expires_at > datetime('now')""",
-            (token_hash,),
+                 AND expires_at > ?""",
+            (now_iso, token_hash, now_iso),
         )
         if cursor.rowcount != 1:
             connection.rollback()
             return None
-        cursor = connection.execute(_ACTIVATE_USER_PASSWORD, (password_hash, row["user_id"]))
+        cursor = connection.execute(_RESET_USER_PASSWORD, (password_hash, row["user_id"]))
         if cursor.rowcount != 1:
             connection.rollback()
             return None
+        connection.execute(
+            "UPDATE sessions SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE",
+            (row["user_id"],),
+        )
         connection.commit()
         return row["user_id"]
     except Exception:

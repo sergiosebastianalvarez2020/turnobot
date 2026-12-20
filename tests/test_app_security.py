@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from werkzeug.security import generate_password_hash
 
 import app as application
+from routes.auth_public import _reset_executor
 from tests._pg_compat import PostgreSQLTestCase
 
 
@@ -161,6 +162,7 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
                 data={"csrf_token": csrf, "email": "owner@example.test"},
                 headers={"Host": "evil.example"},
             )
+            _reset_executor.submit(lambda: None).result(timeout=10)
         self.assertEqual(response.status_code, 302)
         sent_link = send_email.call_args.args[1]
         self.assertTrue(sent_link.startswith(self.app.config["PUBLIC_BASE_URL"] + "/reset/"))
@@ -183,6 +185,7 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
                 data={"csrf_token": csrf, "email": "owner@example.test"},
                 headers={"Host": host},
             )
+            _reset_executor.submit(lambda: None).result(timeout=10)
 
         self.assertEqual(response.status_code, 302)
         sent_link = send_email.call_args.args[1]

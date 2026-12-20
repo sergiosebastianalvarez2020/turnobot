@@ -9,7 +9,10 @@ Contiene las view functions para:
 Estas rutas son públicas (no requieren autenticación ni tenant context).
 """
 
-from flask import g, redirect, render_template, request, url_for
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+
+from flask import current_app, g, redirect, render_template, request, url_for
 
 from application.public_urls import public_url
 from application.rate_limit import FORGOT_REQUEST_LIMIT, REGISTRO_REQUEST_LIMIT
@@ -24,15 +27,36 @@ _INVALID_REQUEST = "Solicitud no válida"
 _RESET_TEMPLATE = "reset.html"
 
 
-def _send_password_reset_if_requested(email):
-    result = platform_service.request_password_reset(email)
-    token = result.get("reset_token")
-    if not token:
+# Un consumidor por proceso conserva el orden de emisión y envío.
+_reset_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="password-reset")
+_reset_slots = BoundedSemaphore(32)
+
+
+def _process_reset_request(app, email, link_prefix):
+    try:
+        with app.app_context():
+            result = platform_service.request_password_reset(email)
+            token = result.get("reset_token")
+            if token:
+                notifications.send_password_reset_email(email, link_prefix + token)
+    except Exception:
+        app.logger.error("No se pudo procesar la solicitud de recuperación")
+    finally:
+        _reset_slots.release()
+
+
+def _queue_reset_request(email):
+    # No consultar la cuenta ni esperar SMTP en el hilo HTTP.
+    app = current_app._get_current_object()
+    prefix = public_url(url_for("reset_password", token=""))
+    if not _reset_slots.acquire(blocking=False):
+        app.logger.warning("Cola de recuperación de contraseña llena")
         return
-    business = g.current_business
-    business_name = business["name"] if business else "nuestro servicio"
-    reset_link = public_url(url_for("reset_password", token=token))
-    notifications.send_password_reset_email(email, reset_link, business_name)
+    try:
+        _reset_executor.submit(_process_reset_request, app, email, prefix)
+    except RuntimeError:
+        _reset_slots.release()
+        app.logger.error("No se pudo encolar la solicitud de recuperación")
 
 
 def forgot_password():
@@ -46,7 +70,7 @@ def forgot_password():
             return redirect(url_for("forgot_password", sent="1"))
         email = (request.form.get("email", "") or "").strip().lower()
         if email:
-            _send_password_reset_if_requested(email)
+            _queue_reset_request(email)
         return redirect(url_for("forgot_password", sent="1"))
     business = g.current_business
     business_settings = (
@@ -138,7 +162,8 @@ def reset_password(token):
             error="Las contraseñas no coinciden.",
         ), 200
 
-    result = platform_service.reset_password(token, password)
+    ip_address = get_client_ip()
+    result = platform_service.reset_password(token, password, ip_address)
     if not result["success"]:
         if result["reason"] == "weak_password":
             error = "La contraseña debe tener al menos 12 caracteres."
