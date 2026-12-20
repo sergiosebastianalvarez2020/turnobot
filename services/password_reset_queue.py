@@ -78,7 +78,7 @@ def _decrypt(value: str) -> dict[str, str]:
         if not all(isinstance(payload.get(k), str) for k in ("email", "token", "prefix")):
             raise ValueError("payload shape")
         return payload
-    except (ValueError, InvalidTag, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, InvalidTag) as exc:
         raise RuntimeError("Payload de recuperación inválido") from exc
 
 
@@ -118,14 +118,19 @@ def _begin(connection) -> None:
         connection.execute("BEGIN IMMEDIATE")
 
 
-def _discard(connection, task_id: int, status: str = "discarded") -> None:
-    connection.execute(
-        """UPDATE password_reset_queue
-           SET status = ?, payload_encrypted = NULL, next_retry_at = NULL,
-               claimed_at = NULL, updated_at = ?
-           WHERE id = ?""",
-        (status, _stamp(_now()), task_id),
-    )
+def _discard(
+    connection, task_id: int, status: str = "discarded", *, attempts: int | None = None
+) -> None:
+    sql = """UPDATE password_reset_queue
+             SET status = ?, payload_encrypted = NULL, next_retry_at = NULL,
+                 claimed_at = NULL, updated_at = ?
+             WHERE id = ?"""
+    params: list[object] = [status, _stamp(_now()), task_id]
+    if attempts is not None:
+        # Un finisher tardío no debe pisar la fila que otro worker ya reclamó.
+        sql += " AND status = 'processing' AND attempts = ?"
+        params.append(attempts)
+    connection.execute(sql, params)
 
 
 def recover_abandoned_password_resets() -> int:
@@ -206,76 +211,82 @@ def _claim() -> dict | None:
         connection.close()
 
 
-def _prepare(task: dict) -> tuple[str, str] | None:
-    """Issue and persist a token in one transaction, or reuse an issued token."""
-    connection = get_connection()
-    try:
-        payload = _decrypt(task["payload_encrypted"])
-        _begin(connection)
-        sql = "SELECT * FROM password_reset_queue WHERE id = ? AND status = 'processing'"
-        if get_backend() == "postgresql":
-            sql += " FOR UPDATE"
-        row = connection.execute(sql, (task["id"],)).fetchone()
-        if row is None:
-            connection.rollback()
-            return None
-        now = _stamp(_now())
-        if (
-            _expired(row["expires_at"])
-            or connection.execute(
-                "SELECT 1 FROM password_reset_queue WHERE email_digest = ? AND id > ? LIMIT 1",
-                (task["email_digest"], task["id"]),
-            ).fetchone()
-        ):
-            _discard(connection, task["id"])
-            connection.commit()
-            return None
-        if row["token_hash"]:
-            valid = connection.execute(
+def _issue_token(connection, task: dict, payload: dict[str, str]) -> bool:
+    """Reuse the token already issued for this claim, or issue the first one.
+
+    Runs inside the caller's transaction. Returns False when the request must be
+    discarded: another worker owns it now, it expired, a later request prevails,
+    the account is gone, or its token was already consumed.
+    """
+    sql = (
+        "SELECT * FROM password_reset_queue WHERE id = ? AND status = 'processing' AND attempts = ?"
+    )
+    if get_backend() == "postgresql":
+        sql += " FOR UPDATE"
+    row = connection.execute(sql, (task["id"], task["attempts"])).fetchone()
+    if row is None:
+        return False
+    now = _stamp(_now())
+    if (
+        _expired(row["expires_at"])
+        or connection.execute(
+            "SELECT 1 FROM password_reset_queue WHERE email_digest = ? AND id > ? LIMIT 1",
+            (task["email_digest"], task["id"]),
+        ).fetchone()
+    ):
+        return False
+    if row["token_hash"]:
+        return bool(
+            connection.execute(
                 """SELECT 1 FROM password_reset_tokens prt
                    JOIN users u ON u.id = prt.user_id
                    WHERE prt.token_hash = ? AND prt.used_at IS NULL
                      AND prt.expires_at > ? AND u.active = TRUE""",
                 (row["token_hash"], now),
             ).fetchone()
-            if not valid:
-                _discard(connection, task["id"])
-                connection.commit()
-                return None
-        else:
-            user_sql = "SELECT id, active FROM users WHERE email = ?"
-            if get_backend() == "postgresql":
-                user_sql += " FOR UPDATE"
-            user = connection.execute(user_sql, (payload["email"],)).fetchone()
-            if user is None or not user["active"]:
-                _discard(connection, task["id"])
-                connection.commit()
-                return None
-            # A delayed request may never invalidate a token issued for a later one.
-            if connection.execute(
-                """SELECT 1 FROM password_reset_tokens
-                   WHERE user_id = ? AND created_at >= ? LIMIT 1""",
-                (user["id"], row["created_at"]),
-            ).fetchone():
-                _discard(connection, task["id"])
-                connection.commit()
-                return None
-            token_hash = hashlib.sha256(payload["token"].encode("utf-8")).hexdigest()
-            connection.execute(
-                """UPDATE password_reset_tokens SET used_at = ?
-                   WHERE user_id = ? AND used_at IS NULL""",
-                (now, user["id"]),
-            )
-            connection.execute(
-                """INSERT INTO password_reset_tokens
-                   (user_id, token_hash, expires_at, used_at, created_at)
-                   VALUES (?, ?, ?, NULL, ?)""",
-                (user["id"], token_hash, row["expires_at"], row["created_at"]),
-            )
-            connection.execute(
-                "UPDATE password_reset_queue SET token_hash = ?, user_id = ?, updated_at = ? WHERE id = ?",
-                (token_hash, user["id"], now, task["id"]),
-            )
+        )
+    user_sql = "SELECT id, active FROM users WHERE email = ?"
+    if get_backend() == "postgresql":
+        user_sql += " FOR UPDATE"
+    user = connection.execute(user_sql, (payload["email"],)).fetchone()
+    if user is None or not user["active"]:
+        return False
+    # A delayed request may never invalidate a token issued for a later one.
+    if connection.execute(
+        """SELECT 1 FROM password_reset_tokens
+           WHERE user_id = ? AND created_at >= ? LIMIT 1""",
+        (user["id"], row["created_at"]),
+    ).fetchone():
+        return False
+    token_hash = hashlib.sha256(payload["token"].encode("utf-8")).hexdigest()
+    connection.execute(
+        """UPDATE password_reset_tokens SET used_at = ?
+           WHERE user_id = ? AND used_at IS NULL""",
+        (now, user["id"]),
+    )
+    connection.execute(
+        """INSERT INTO password_reset_tokens
+           (user_id, token_hash, expires_at, used_at, created_at)
+           VALUES (?, ?, ?, NULL, ?)""",
+        (user["id"], token_hash, row["expires_at"], row["created_at"]),
+    )
+    connection.execute(
+        "UPDATE password_reset_queue SET token_hash = ?, user_id = ?, updated_at = ? WHERE id = ?",
+        (token_hash, user["id"], now, task["id"]),
+    )
+    return True
+
+
+def _prepare(task: dict) -> tuple[str, str] | None:
+    """Issue and persist a token in one transaction, or reuse an issued token."""
+    connection = get_connection()
+    try:
+        payload = _decrypt(task["payload_encrypted"])
+        _begin(connection)
+        if not _issue_token(connection, task, payload):
+            _discard(connection, task["id"], attempts=task["attempts"])
+            connection.commit()
+            return None
         connection.commit()
         return payload["email"], payload["prefix"] + payload["token"]
     except Exception:
@@ -287,19 +298,20 @@ def _prepare(task: dict) -> tuple[str, str] | None:
 
 def _finish(task: dict, success: bool) -> None:
     connection = get_connection()
+    attempts = task["attempts"]
     try:
         _begin(connection)
         if success:
-            _discard(connection, task["id"], "sent")
-        elif task["attempts"] >= _MAX_ATTEMPTS or _expired(task["expires_at"]):
-            _discard(connection, task["id"], "failed")
+            _discard(connection, task["id"], "sent", attempts=attempts)
+        elif attempts >= _MAX_ATTEMPTS or _expired(task["expires_at"]):
+            _discard(connection, task["id"], "failed", attempts=attempts)
         else:
-            retry = _stamp(_now() + timedelta(seconds=min(60 * 2 ** (task["attempts"] - 1), 600)))
+            retry = _stamp(_now() + timedelta(seconds=min(60 * 2 ** (attempts - 1), 600)))
             connection.execute(
                 """UPDATE password_reset_queue SET status = 'queued',
                    next_retry_at = ?, claimed_at = NULL, updated_at = ?
-                   WHERE id = ? AND status = 'processing'""",
-                (retry, _stamp(_now()), task["id"]),
+                   WHERE id = ? AND status = 'processing' AND attempts = ?""",
+                (retry, _stamp(_now()), task["id"], attempts),
             )
         connection.commit()
     except Exception:

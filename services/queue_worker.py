@@ -807,24 +807,76 @@ def _run_password_reset_queue() -> None:
         time.sleep(2)
 
 
+def _open_owned_pg_pool() -> Any:
+    """Crea el pool PostgreSQL cuando el worker corre sin una app Flask."""
+    if _get_backend() != "postgresql":
+        return None
+    from database.pg_pool import get_pg_pool, init_pg_pool
+
+    if get_pg_pool() is not None:
+        return None
+    return init_pg_pool(conninfo=os.getenv("DATABASE_URL"))
+
+
+def _close_owned_pg_pool(pool: Any) -> None:
+    if pool is None:
+        return
+    from database.pg_pool import close_pg_pool
+
+    close_pg_pool(pool)
+
+
+def _start_password_reset_threads(once: bool) -> list[Thread]:
+    if once:
+        return []
+    threads = [
+        Thread(target=_run_password_reset_queue, name=f"password-reset-{index}", daemon=True)
+        for index in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def _join_password_reset_threads(threads: list[Thread]) -> None:
+    for thread in threads:
+        thread.join(timeout=20)
+
+
+def _process_reports() -> None:
+    try:
+        connection = get_connection()
+        _process_scheduled_reports(connection)
+        connection.close()
+    except Exception:
+        logger.exception("Error procesando reportes programados")
+
+
+def _process_iteration(once: bool) -> bool:
+    """Procesa una iteración; devuelve True si el worker debe terminar."""
+    _process_reports()
+    processed = process_one_task()
+    if once:
+        try:
+            process_one_password_reset()
+        except Exception:
+            logger.exception("Error procesando cola de recuperación")
+        return True
+    if not processed:
+        time.sleep(_POLL_INTERVAL_SECONDS)
+    return False
+
+
 def run_worker(once: bool = False) -> None:
     """Ejecuta el worker de notificaciones.
 
     Args:
         once: Si True, procesa una sola tarea y sale (modo prueba).
     """
-    owned_pool = None
-    if _get_backend() == "postgresql":
-        from database.pg_pool import get_pg_pool, init_pg_pool
-
-        if get_pg_pool() is None:
-            owned_pool = init_pg_pool(conninfo=os.getenv("DATABASE_URL"))
+    owned_pool = _open_owned_pg_pool()
     lock = _AdvisoryLock()
     if not lock.acquire():
-        if owned_pool is not None:
-            from database.pg_pool import close_pg_pool
-
-            close_pg_pool(owned_pool)
+        _close_owned_pg_pool(owned_pool)
         logger.error("No se pudo adquirir el bloqueo de exclusión. Otro worker está activo.")
         sys.exit(1)
 
@@ -836,48 +888,15 @@ def run_worker(once: bool = False) -> None:
         if recovered:
             logger.info("Recuperadas %s tareas abandonadas.", recovered)
         recover_abandoned_password_resets()
-        if not once:
-            reset_threads = [
-                Thread(
-                    target=_run_password_reset_queue, name=f"password-reset-{index}", daemon=True
-                )
-                for index in range(2)
-            ]
-            for thread in reset_threads:
-                thread.start()
+        reset_threads = _start_password_reset_threads(once)
 
         while not _stop_requested:
-            # Procesar reportes programados.
-            try:
-                connection = get_connection()
-                _process_scheduled_reports(connection)
-                connection.close()
-            except Exception:
-                logger.exception("Error procesando reportes programados")
-
-            # Procesar una tarea de la cola.
-            processed = process_one_task()
-            if once:
-                try:
-                    processed = process_one_password_reset() or processed
-                except Exception:
-                    logger.exception("Error procesando cola de recuperación")
-            if not processed:
-                if once:
-                    break
-                time.sleep(_POLL_INTERVAL_SECONDS)
-            else:
-                if once:
-                    break
-
+            if _process_iteration(once):
+                break
     finally:
-        for thread in reset_threads:
-            thread.join(timeout=20)
+        _join_password_reset_threads(reset_threads)
         lock.release()
-        if owned_pool is not None:
-            from database.pg_pool import close_pg_pool
-
-            close_pg_pool(owned_pool)
+        _close_owned_pg_pool(owned_pool)
         logger.info("Worker de notificaciones detenido.")
 
 

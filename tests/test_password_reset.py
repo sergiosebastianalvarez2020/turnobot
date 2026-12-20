@@ -850,6 +850,36 @@ class TestResetRouteIntegration(PasswordResetBase):
         self.assertEqual(results.count(True), 1)
         self.smtp.sendmail.assert_called_once()
 
+    def test_late_finisher_cannot_clobber_reclaimed_task(self):
+        self._full_setup()
+        password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
+        stale = password_reset_queue._claim()
+        self.assertIsNotNone(stale)
+        self._execute(
+            "UPDATE password_reset_queue SET claimed_at = ? WHERE id = ?",
+            ("2000-01-01 00:00:00", stale["id"]),
+        )
+        self.assertEqual(password_reset_queue.recover_abandoned_password_resets(), 1)
+        current = password_reset_queue._claim()
+        self.assertEqual(current["attempts"], stale["attempts"] + 1)
+
+        self.assertIsNone(password_reset_queue._prepare(stale))
+        password_reset_queue._finish(stale, False)
+        password_reset_queue._finish(stale, True)
+
+        row = self._query(
+            "SELECT status, payload_encrypted, next_retry_at FROM password_reset_queue"
+        )[0]
+        self.assertEqual(row["status"], "processing")
+        self.assertIsNotNone(row["payload_encrypted"])
+        self.assertIsNone(row["next_retry_at"])
+
+        password_reset_queue._finish(current, True)
+        done = self._query("SELECT status, payload_encrypted FROM password_reset_queue")[0]
+        self.assertEqual(done["status"], "sent")
+        self.assertIsNone(done["payload_encrypted"])
+        self.smtp.sendmail.assert_not_called()
+
     def test_retry_limit_discards_payload(self):
         self._full_setup()
         password_reset_queue.enqueue_password_reset(self.OWNER_EMAIL, "https://example.org/reset/")
