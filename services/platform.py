@@ -274,7 +274,7 @@ def password_reset_expires_iso():
     return _reset_timestamp(datetime.datetime.now(datetime.UTC) + delta)
 
 
-def request_password_reset(email):
+def request_password_reset(email, *, requested_at=None):
     """Genera un token de reset para un usuario existente.
 
     Devuelve {"success": bool, "reason": str|None, "reset_token": str|None}.
@@ -287,7 +287,12 @@ def request_password_reset(email):
         return {"success": True, "reason": None, "reset_token": None}
     token = secrets.token_urlsafe(32)
     expires_at = password_reset_expires_iso()
-    if create_password_reset_token(user["id"], hash_token(token), expires_at) is None:
+    if (
+        create_password_reset_token(
+            user["id"], hash_token(token), expires_at, requested_at=requested_at
+        )
+        is None
+    ):
         token = None
     return {"success": True, "reason": None, "reset_token": token}
 
@@ -297,7 +302,7 @@ def get_reset_token(token):
     return get_password_reset_token(hash_token(token))
 
 
-def reset_password(token, password, ip_address=""):
+def reset_password(token, password, ip_address="", *, dispatch=None):
     """Consume un token de reset y establece la contraseña.
 
     Revoca todas las sesiones activas existentes del usuario tras un reset
@@ -315,7 +320,10 @@ def reset_password(token, password, ip_address=""):
     if changed is None:
         return {"success": False, "reason": "invalid_token", "user_id": None}
     user_id, email = changed
-    _notify_password_change(email)
+    if dispatch is None:
+        _notify_password_change(email)
+    else:
+        dispatch(_notify_password_change, email)
     return {"success": True, "reason": None, "user_id": user_id}
 
 

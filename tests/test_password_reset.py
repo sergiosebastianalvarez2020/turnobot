@@ -719,6 +719,52 @@ class TestResetRouteIntegration(PasswordResetBase):
         self.assertNotIn(token, str(logs.output))
         self.assertIsNone(platform_service.get_reset_token(token))
 
+    def test_older_request_cannot_revoke_newer_link(self):
+        self._full_setup()
+        queued = []
+        with patch.object(auth_public._reset_executor, "submit", side_effect=queued.append):
+            for _ in range(2):
+                csrf = self._csrf(self.client.get("/forgot"))
+                response = self.client.post(
+                    "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
+                )
+                self.assertEqual(response.status_code, 302)
+        with patch.object(auth_public.notifications, "send_password_reset_email") as send:
+            queued[1]()
+            token = send.call_args.args[1].rsplit("/", 1)[-1]
+            queued[0]()
+            self.assertIsNotNone(platform_service.get_reset_token(token))
+            send.assert_called_once()
+
+    def test_redirect_before_confirmation_smtp_finishes(self):
+        _, token = self._full_setup()
+        url = f"/reset/{token}"
+        csrf = self._csrf(self.client.get(url))
+        entered, release = Event(), Event()
+
+        def slow_send(*args):
+            entered.set()
+            release.wait(10)
+
+        self.smtp.sendmail.side_effect = slow_send
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(
+                self.client.post,
+                url,
+                data={
+                    "csrf_token": csrf,
+                    "password": self.OWNER_PASSWORD,
+                    "password2": self.OWNER_PASSWORD,
+                },
+            )
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(response.result(timeout=2).status_code, 302)
+                self.assertIsNone(platform_service.get_reset_token(token))
+            finally:
+                release.set()
+                self._wait_for_reset()
+
     def test_reset_get_shows_email(self):
         result, reset_token = self._full_setup()
         page = self.client.get(f"/reset/{reset_token}")
@@ -740,3 +786,43 @@ class TestResetRouteIntegration(PasswordResetBase):
             data={"password": new_password, "password2": new_password, "csrf_token": csrf},
         )
         self.assertEqual(response.status_code, 302)
+
+
+@pytest.mark.no_pg
+@pytest.mark.parametrize(
+    "port,user", [(25, ""), (2525, ""), (587, ""), (2525, "sender@example.org")]
+)
+@pytest.mark.parametrize(
+    "failure", [None, smtplib.SMTPNotSupportedError, ssl.SSLCertVerificationError]
+)
+def test_sensitive_mail_requires_tls(monkeypatch, port, user, failure):
+    monkeypatch.setenv("SMTP_HOST", "smtp.invalid")
+    monkeypatch.setenv("SMTP_PORT", str(port))
+    monkeypatch.setenv("SMTP_USER", user)
+    monkeypatch.setenv("SMTP_PASSWORD", "")
+    monkeypatch.setenv("EMAIL_FROM", "sender@example.org")
+    with patch("services.notifications.smtplib.SMTP") as smtp:
+        server = smtp.return_value.__enter__.return_value
+        if failure:
+            server.starttls.side_effect = failure("TLS unavailable")
+        for send, args in [
+            (
+                auth_public.notifications.send_password_reset_email,
+                ("https://example.org/reset/test",),
+            ),
+            (auth_public.notifications.send_password_changed_email, ()),
+        ]:
+            server.reset_mock()
+            sent, _ = send("recipient@example.org", *args)
+            server.starttls.assert_called_once()
+            context = server.starttls.call_args.kwargs["context"]
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname
+            if failure:
+                assert not sent
+                server.login.assert_not_called()
+                server.sendmail.assert_not_called()
+            else:
+                assert sent
+                expected = ["ehlo", "starttls", "ehlo"] + (["login"] if user else []) + ["sendmail"]
+                assert [call[0] for call in server.method_calls] == expected

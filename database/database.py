@@ -2863,8 +2863,12 @@ def _reset_now():
     return _reset_timestamp(datetime.datetime.now(datetime.UTC))
 
 
-def create_password_reset_token(user_id, token_hash, expires_at):
+def create_password_reset_token(user_id, token_hash, expires_at, *, requested_at=None):
     """Serializa la emisión por usuario y revoca el anterior en la misma transacción."""
+    requested_at = requested_at or datetime.datetime.now(datetime.UTC)
+    if get_backend() == "sqlite":
+        requested_at = requested_at.replace(tzinfo=None)
+    created_at = requested_at.isoformat(sep=" ", timespec="microseconds")
     connection = get_connection()
     try:
         connection.execute(_BEGIN_IMMEDIATE)
@@ -2872,6 +2876,14 @@ def create_password_reset_token(user_id, token_hash, expires_at):
         if get_backend() == "postgresql":
             sql += " FOR UPDATE"
         if connection.execute(sql, (user_id,)).fetchone() is None:
+            connection.rollback()
+            return None
+        # Una tarea demorada no debe invalidar un enlace solicitado más tarde,
+        # aunque ese enlace ya se haya consumido. La fila de usuario sigue bloqueada.
+        if connection.execute(
+            "SELECT 1 FROM password_reset_tokens WHERE user_id = ? AND created_at >= ? LIMIT 1",
+            (user_id, created_at),
+        ).fetchone():
             connection.rollback()
             return None
         connection.execute(
@@ -2882,8 +2894,8 @@ def create_password_reset_token(user_id, token_hash, expires_at):
         cursor = connection.execute(
             """INSERT INTO password_reset_tokens
                (user_id, token_hash, expires_at, used_at, created_at)
-               VALUES (?, ?, ?, NULL, CURRENT_TIMESTAMP)""",
-            (user_id, token_hash, expires_at),
+               VALUES (?, ?, ?, NULL, ?)""",
+            (user_id, token_hash, expires_at, created_at),
         )
         connection.commit()
         return cursor.lastrowid

@@ -210,6 +210,23 @@ def _build_message(to_addr, subject, html, text, cfg):
     return message
 
 
+def _start_verified_tls(server, to_addr, sensitive):
+    """Requiere una conexión autenticada antes de continuar con SMTP."""
+    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True
+    try:
+        server.starttls(context=context)
+        server.ehlo()
+    except (smtplib.SMTPException, ssl.SSLError) as error:
+        if sensitive:
+            return "starttls_failed"
+        detail = _safe_error(str(error).strip() or error.__class__.__name__)
+        logger.error("STARTTLS falló para %s: %s", to_addr, detail)
+        return f"starttls_failed: {detail}"
+    return None
+
+
 def _send_email(to_addr, subject, html, text, *, sensitive=False):
     """Envía un email por SMTP.
 
@@ -221,22 +238,15 @@ def _send_email(to_addr, subject, html, text, *, sensitive=False):
             return False, "SMTP no configurado"
         logger.warning("SMTP no configurado; no se envía email a %s", to_addr)
         return False, "SMTP no configurado"
-    cfg = _smtp_config()
     try:
+        cfg = _smtp_config()
         message = _build_message(to_addr, subject, html, text, cfg)
         with smtplib.SMTP(cfg["host"], cfg["port"], timeout=15) as server:
             server.ehlo()
-            if cfg["port"] == 587 or cfg.get("user"):
-                try:
-                    server.starttls(context=ssl.create_default_context())
-                    server.ehlo()
-
-                except (smtplib.SMTPException, ssl.SSLError) as error:
-                    if sensitive:
-                        return False, "starttls_failed"
-                    detail = _safe_error(str(error).strip() or error.__class__.__name__)
-                    logger.error("STARTTLS falló para %s: %s", to_addr, detail)
-                    return False, f"starttls_failed: {detail}"
+            if sensitive or cfg["port"] == 587 or cfg.get("user"):
+                failure = _start_verified_tls(server, to_addr, sensitive)
+                if failure:
+                    return False, failure
 
             if cfg["user"]:
                 server.login(cfg["user"], cfg["password"])

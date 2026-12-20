@@ -10,6 +10,7 @@ Estas rutas son públicas (no requieren autenticación ni tenant context).
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from threading import BoundedSemaphore, Lock
 
 from flask import current_app, g, redirect, render_template, request, url_for
@@ -35,23 +36,15 @@ _reset_executor = ThreadPoolExecutor(
 _reset_slots = BoundedSemaphore(_RESET_CAPACITY)
 
 
-def _process_reset_request(app, email, link_prefix):
-    try:
-        with app.app_context():
-            result = platform_service.request_password_reset(email)
-            token = result.get("reset_token")
-            if token:
-                notifications.send_password_reset_email(email, link_prefix + token)
-    except Exception:
-        app.logger.error("No se pudo procesar la solicitud de recuperación")
-    finally:
-        _reset_slots.release()
+def _process_reset_request(email, link_prefix, requested_at):
+    result = platform_service.request_password_reset(email, requested_at=requested_at)
+    token = result.get("reset_token")
+    if token:
+        notifications.send_password_reset_email(email, link_prefix + token)
 
 
-def _queue_reset_request(email):
-    # No consultar la cuenta ni esperar SMTP en el hilo HTTP.
+def _submit_reset_task(task, *args):
     app = current_app._get_current_object()
-    prefix = public_url(url_for("reset_password", token=""))
     if not _reset_slots.acquire(blocking=False):
         app.logger.warning("Cola de recuperación de contraseña llena")
         return
@@ -61,7 +54,13 @@ def _queue_reset_request(email):
 
     def run_once():
         if claimed.acquire(blocking=False):
-            _process_reset_request(app, email, prefix)
+            try:
+                with app.app_context():
+                    task(*args)
+            except Exception:
+                app.logger.error("No se pudo procesar la solicitud de recuperación")
+            finally:
+                _reset_slots.release()
 
     try:
         _reset_executor.submit(run_once)
@@ -82,7 +81,8 @@ def forgot_password():
             return redirect(url_for("forgot_password", sent="1"))
         email = (request.form.get("email", "") or "").strip().lower()
         if email:
-            _queue_reset_request(email)
+            prefix = public_url(url_for("reset_password", token=""))
+            _submit_reset_task(_process_reset_request, email, prefix, datetime.now(UTC))
         return redirect(url_for("forgot_password", sent="1"))
     business = g.current_business
     business_settings = (
@@ -175,7 +175,9 @@ def reset_password(token):
         ), 200
 
     ip_address = get_client_ip()
-    result = platform_service.reset_password(token, password, ip_address)
+    result = platform_service.reset_password(
+        token, password, ip_address, dispatch=_submit_reset_task
+    )
     if not result["success"]:
         if result["reason"] == "weak_password":
             error = "La contraseña debe tener al menos 12 caracteres."
