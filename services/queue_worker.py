@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import signal
+import stat
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 try:
@@ -49,8 +52,70 @@ from services.whatsapp.crypto import decrypt_secret
 logger = logging.getLogger("turnobot.queue_worker")
 
 # Bloqueo advisory para evitar ejecución duplicada entre procesos.
-_LOCK_FILE = "/tmp/turnobot_queue_worker.lock"
 _PG_ADVISORY_LOCK_KEY = 17290843  # clave arbitraria estable
+_LOCK_FILE_NAME = "turnobot_queue_worker.lock"
+
+
+def _resolve_runtime_dir() -> Path:
+    """Resuelve un directorio privado de runtime para el lock file.
+
+    Prioridad: TURNOBOT_RUNTIME_DIR, RUNTIME_DIRECTORY/STATE_DIRECTORY
+    (systemd), XDG_RUNTIME_DIR/turnobot, y por último un directorio
+    por usuario fuera de /tmp. No usa directorios públicos compartidos.
+    """
+    for key in ("TURNOBOT_RUNTIME_DIR", "RUNTIME_DIRECTORY", "STATE_DIRECTORY"):
+        value = os.environ.get(key)
+        if value:
+            return Path(value.split(os.pathsep)[0].strip())
+
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime:
+        return Path(xdg_runtime) / "turnobot"
+
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        return base / "turnobot" / "run"
+
+    return Path.home() / ".local" / "state" / "turnobot"
+
+
+def _ensure_private_runtime_dir(path: Path) -> Path:
+    """Crea/valida un directorio privado de runtime.
+
+    Rechaza symlinks y directorios con permisos/pertenencia inseguros.
+    """
+    if os.path.lexists(path) and path.is_symlink():
+        raise RuntimeError(f"Runtime dir inseguro (symlink): {path}")
+
+    path.mkdir(parents=True, exist_ok=True)
+
+    if path.is_symlink():
+        raise RuntimeError(f"Runtime dir inseguro (symlink): {path}")
+    if not path.is_dir():
+        raise RuntimeError(f"Runtime dir inválido: {path}")
+
+    if os.name != "nt":
+        current_uid = os.getuid()
+        dir_stat = path.lstat()
+        if dir_stat.st_uid != current_uid:
+            raise RuntimeError(f"Runtime dir con owner inesperado: {path}")
+        mode = stat.S_IMODE(dir_stat.st_mode)
+        if mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_IRWXO | stat.S_IXGRP):
+            os.chmod(path, 0o700)
+            dir_stat = path.lstat()
+            mode = stat.S_IMODE(dir_stat.st_mode)
+        if mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_IRWXO):
+            raise RuntimeError(f"Runtime dir con permisos inseguros: {path} ({oct(mode)})")
+
+    return path
+
+
+def _lock_file_path() -> Path:
+    configured = os.environ.get("TURNOBOT_QUEUE_WORKER_LOCK_FILE")
+    if configured:
+        return Path(configured)
+    return _ensure_private_runtime_dir(_resolve_runtime_dir()) / _LOCK_FILE_NAME
+
 
 # Umbral para considerar una tarea en 'processing' como abandonada.
 _ABANDONED_PROCESSING_MINUTES = 30
@@ -121,8 +186,8 @@ class _AdvisoryLock:
             self._pg_locked = bool(row["locked"]) if row else False
             connection.commit()
             return self._pg_locked
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Error adquiriendo bloqueo advisory PG: %s", exc)
+        except Exception:
+            logger.exception("Error adquiriendo bloqueo advisory PG")
             return False
         finally:
             connection.close()
@@ -132,8 +197,8 @@ class _AdvisoryLock:
         try:
             connection.execute("SELECT pg_advisory_unlock(%s)", (_PG_ADVISORY_LOCK_KEY,))
             connection.commit()
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Error liberando bloqueo advisory PG: %s", exc)
+        except Exception:
+            logger.exception("Error liberando bloqueo advisory PG")
         finally:
             connection.close()
 
@@ -141,18 +206,57 @@ class _AdvisoryLock:
 
     def _acquire_sqlite(self) -> bool:
         if fcntl is None:
-            # Windows: sin fcntl, usar un bloqueo simple (no ideal pero funcional para tests)
+            # Windows: sin fcntl, mantener compatibilidad sin lock de archivo.
             return True
         try:
-            self._lock_fd = open(_LOCK_FILE, "w")
+            lock_path = _lock_file_path()
+            parent = lock_path.parent
+            _ensure_private_runtime_dir(parent)
+
+            if os.path.lexists(lock_path) and lock_path.is_symlink():
+                logger.error("Lock file inseguro (symlink): %s", lock_path)
+                return False
+
+            flags = os.O_RDWR | os.O_CREAT
+            nofollow = getattr(os, "O_NOFOLLOW", 0)
+            if nofollow:
+                flags |= nofollow
+
+            fd = os.open(str(lock_path), flags, 0o600)
+            try:
+                if not nofollow and os.path.islink(lock_path):
+                    raise RuntimeError("Lock file inseguro (symlink)")
+                file_stat = os.fstat(fd)
+                if not stat.S_ISREG(file_stat.st_mode):
+                    raise RuntimeError("Lock file no es un archivo regular")
+                if os.name != "nt":
+                    if file_stat.st_uid != os.getuid():
+                        raise RuntimeError("Lock file con owner inesperado")
+                    mode = stat.S_IMODE(file_stat.st_mode)
+                    if mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_IRWXO):
+                        os.fchmod(fd, 0o600)
+                self._lock_fd = os.fdopen(fd, "r+", encoding="utf-8")
+            except Exception:
+                os.close(fd)
+                raise
+
             fcntl.flock(  # type: ignore[attr-defined]
                 self._lock_fd,
                 fcntl.LOCK_EX | fcntl.LOCK_NB,  # type: ignore[attr-defined]
             )
+            self._lock_fd.seek(0)
+            self._lock_fd.truncate()
+            self._lock_fd.write(str(os.getpid()))
+            self._lock_fd.flush()
+            os.fsync(self._lock_fd.fileno())
             return True
-        except (BlockingIOError, OSError):
+        except (OSError, RuntimeError):
+            logger.exception("No se pudo adquirir lock de archivo")
             if self._lock_fd is not None:
-                self._lock_fd.close()
+                try:
+                    self._lock_fd.close()
+                except OSError:
+                    pass
                 self._lock_fd = None
             return False
 
@@ -469,6 +573,61 @@ def _compute_next_send(frequency: str, delivery_time: str, timezone: str) -> str
     return candidate.isoformat(sep=" ", timespec="seconds")
 
 
+def _build_report_contents(business_id: int, report_type: str) -> dict[str, bytes] | None:
+    from services.reports import generate_appointment_report_excel, generate_appointment_report_pdf
+
+    try:
+        contents: dict[str, bytes] = {}
+        if report_type in ("pdf", "both"):
+            contents["pdf"] = generate_appointment_report_pdf(business_id)
+        if report_type in ("excel", "both"):
+            contents["excel"] = generate_appointment_report_excel(business_id)
+        return contents
+    except Exception:
+        logger.exception("Error generando reporte para negocio %s", business_id)
+        return None
+
+
+def _encrypt_report_payload(content: bytes, business_id: int, label: str) -> str | None:
+    from services.whatsapp.crypto import encrypt_secret
+
+    try:
+        return encrypt_secret(base64.b64encode(content).decode("ascii"))
+    except Exception:
+        logger.exception("Error cifrando payload de %s para negocio %s", label, business_id)
+        return None
+
+
+def _enqueue_report_delivery(
+    *,
+    business_id: int,
+    channel: str,
+    destination: str,
+    report_type: str,
+    date_str: str,
+    content: bytes,
+    id_prefix: str,
+) -> bool:
+    payload_encrypted = _encrypt_report_payload(content, business_id, channel)
+    if payload_encrypted is None:
+        return False
+
+    try:
+        enqueue_notification_task(
+            business_id=business_id,
+            channel=channel,
+            notification_type="daily_report",
+            destination=destination,
+            subject="Reporte de agenda - TurnoBot",
+            payload_encrypted=payload_encrypted,
+            idempotency_key=f"{id_prefix}:{business_id}:{report_type}:{date_str}",
+        )
+        return True
+    except Exception:
+        logger.exception("Error encolando reporte por %s para negocio %s", channel, business_id)
+        return False
+
+
 def _process_scheduled_reports(connection) -> int:
     """Procesa reportes programados cuyo turno ha llegado.
 
@@ -477,13 +636,11 @@ def _process_scheduled_reports(connection) -> int:
     Es transaccional: solo actualiza next_send_at si la tarea se encoló
     correctamente, evitando duplicaciones y reportes perdidos.
     """
-    from services.reports import generate_appointment_report_excel, generate_appointment_report_pdf
-    from services.whatsapp.crypto import encrypt_secret
-
     rows = connection.execute(
         """
         SELECT id, business_id, report_type, frequency, delivery_time,
-               timezone, recipient_email, recipient_whatsapp, next_send_at
+               timezone, recipient_email, recipient_whatsapp, next_send_at,
+               enabled
         FROM scheduled_reports
         WHERE enabled = 1
         """
@@ -500,87 +657,40 @@ def _process_scheduled_reports(connection) -> int:
 
         business_id = config["business_id"]
         report_type = config["report_type"]
-
-        # Generar contenido del reporte.
-        try:
-            contents = {}
-            if report_type in ("pdf", "both"):
-                contents["pdf"] = generate_appointment_report_pdf(business_id)
-            if report_type in ("excel", "both"):
-                contents["excel"] = generate_appointment_report_excel(business_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.error("Error generando reporte para negocio %s: %s", business_id, exc)
+        contents = _build_report_contents(business_id, report_type)
+        if contents is None:
             continue
 
-        # Encolar tarea de envío por email si hay destinatario.
-        if config.get("recipient_email"):
-            # Elegir el contenido: PDF primero, si no Excel.
-            content = contents.get("pdf") or contents.get("excel")
-            if content is None:
-                continue
+        content = contents.get("pdf") or contents.get("excel")
+        if content is None:
+            continue
 
-            try:
-                payload_encrypted = encrypt_secret(base64.b64encode(content).decode("ascii"))
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Error cifrando payload de reporte para negocio %s: %s", business_id, exc
-                )
-                continue
-
-            idempotency_key = f"report:{business_id}:{report_type}:{date_str}"
-            try:
-                enqueue_notification_task(
-                    business_id=business_id,
-                    channel="email",
-                    notification_type="daily_report",
-                    destination=config["recipient_email"],
-                    subject="Reporte de agenda - TurnoBot",
-                    payload_encrypted=payload_encrypted,
-                    idempotency_key=idempotency_key,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Error encolando reporte por email para negocio %s: %s", business_id, exc
-                )
-                continue
-
+        report_sent = False
+        if config.get("recipient_email") and _enqueue_report_delivery(
+            business_id=business_id,
+            channel="email",
+            destination=config["recipient_email"],
+            report_type=report_type,
+            date_str=date_str,
+            content=content,
+            id_prefix="report",
+        ):
             enqueued_count += 1
+            report_sent = True
 
-        # Encolar tarea de envío por WhatsApp si hay destinatario.
-        if config.get("recipient_whatsapp"):
-            content = contents.get("pdf") or contents.get("excel")
-            if content is None:
-                continue
-
-            try:
-                payload_encrypted = encrypt_secret(base64.b64encode(content).decode("ascii"))
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Error cifrando payload de WhatsApp para negocio %s: %s", business_id, exc
-                )
-                continue
-
-            idempotency_key = f"report-whatsapp:{business_id}:{report_type}:{date_str}"
-            try:
-                enqueue_notification_task(
-                    business_id=business_id,
-                    channel="whatsapp",
-                    notification_type="daily_report",
-                    destination=config["recipient_whatsapp"],
-                    subject="Reporte de agenda - TurnoBot",
-                    payload_encrypted=payload_encrypted,
-                    idempotency_key=idempotency_key,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.error(
-                    "Error encolando reporte por WhatsApp para negocio %s: %s", business_id, exc
-                )
-                continue
-
+        if config.get("recipient_whatsapp") and _enqueue_report_delivery(
+            business_id=business_id,
+            channel="whatsapp",
+            destination=config["recipient_whatsapp"],
+            report_type=report_type,
+            date_str=date_str,
+            content=content,
+            id_prefix="report-whatsapp",
+        ):
             enqueued_count += 1
+            report_sent = True
 
-        # Solo actualizar next_send_if se encoló al menos una tarea.
-        if enqueued_count > 0:
+        if report_sent:
             next_send = _compute_next_send(
                 config["frequency"], config["delivery_time"], config["timezone"]
             )
@@ -596,11 +706,6 @@ def _process_scheduled_reports(connection) -> int:
 
     connection.commit()
     return enqueued_count
-
-
-# ============================================================
-# Procesamiento principal de la cola
-# ============================================================
 
 
 def process_one_task() -> bool:
@@ -706,8 +811,8 @@ def run_worker(once: bool = False) -> None:
                 connection = get_connection()
                 _process_scheduled_reports(connection)
                 connection.close()
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Error procesando reportes programados: %s", exc)
+            except Exception:
+                logger.exception("Error procesando reportes programados")
 
             # Procesar una tarea de la cola.
             processed = process_one_task()

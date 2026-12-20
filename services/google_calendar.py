@@ -112,6 +112,7 @@ def exchange_google_oauth_code(
     Los tokens se almacenan cifrados en google_calendar_connections.
     Requiere que GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET estén configurados.
     """
+    _ = code_verifier
     import urllib.request
 
     business_id = _positive_business_id(business_id)
@@ -286,6 +287,7 @@ def sync_appointment_to_google_calendar(
     Si no hay conexión OAuth configurada, registra la intención en la cola
     y devuelve success=False con reason='not_configured'.
     """
+    _ = appointment_id
     business_id = _positive_business_id(business_id)
     access_token = _get_access_token(business_id)
     if not access_token:

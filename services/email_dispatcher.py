@@ -60,6 +60,7 @@ def send_email_notification(
     Reutiliza la infraestructura existente de SMTP y plantillas.
     No devuelve secretos ni detalles técnicos sin sanitizar.
     """
+    _ = business_id
     if not smtp_configured():
         return False, "smtp_not_configured"
 

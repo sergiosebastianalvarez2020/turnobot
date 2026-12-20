@@ -765,26 +765,35 @@ class TestExternalValidations(AgendaModuleBase):
         """Valida que el dispatcher de email maneje SMTP mock correctamente."""
         from services.email_dispatcher import send_email_notification
 
-        with mock.patch("services.email_dispatcher.smtplib.SMTP") as mock_smtp:
-            mock_server = mock.MagicMock()
-            mock_smtp.return_value.__enter__.return_value = mock_server
-            mock_server.ehlo.return_value = None
-            mock_server.starttls.return_value = None
-            mock_server.login.return_value = None
-            mock_server.sendmail.return_value = {}
+        with mock.patch.dict(
+            os.environ,
+            {
+                "SMTP_HOST": "smtp.test.local",
+                "SMTP_PORT": "587",
+                "SMTP_USER": "test@test.local",
+                "SMTP_PASSWORD": "test-password",
+                "EMAIL_FROM": "test@test.local",
+            },
+            clear=False,
+        ):
+            with mock.patch("services.email_dispatcher.smtplib.SMTP") as mock_smtp:
+                mock_server = mock.MagicMock()
+                mock_smtp.return_value.__enter__.return_value = mock_server
+                mock_server.ehlo.return_value = None
+                mock_server.starttls.return_value = None
+                mock_server.login.return_value = None
+                mock_server.sendmail.return_value = {}
 
-            os.environ["SMTP_HOST"] = "smtp.test.local"
-            os.environ["SMTP_PORT"] = "587"
-            os.environ["SMTP_USER"] = "test@test.local"
-            os.environ["SMTP_PASSWORD"] = "test-password"
-            os.environ["EMAIL_FROM"] = "test@test.local"
-
-            ok, reason = send_email_notification(
-                1, destination="dest@test.local", subject="Test", html="<p>Hola</p>", text="Hola"
-            )
-            self.assertTrue(ok)
-            self.assertIsNone(reason)
-            mock_server.sendmail.assert_called_once()
+                ok, reason = send_email_notification(
+                    1,
+                    destination="dest@test.local",
+                    subject="Test",
+                    html="<p>Hola</p>",
+                    text="Hola",
+                )
+                self.assertTrue(ok)
+                self.assertIsNone(reason)
+                mock_server.sendmail.assert_called_once()
 
     def test_email_dispatcher_smtp_failure(self):
         """Valida que fallos de SMTP se manejen sin revelar secretos."""
@@ -805,45 +814,53 @@ class TestExternalValidations(AgendaModuleBase):
         """Valida que Google Calendar rechace sin credenciales."""
         from services.google_calendar import google_oauth_configured
 
-        # Limpiar variables de entorno
-        for key in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"):
-            os.environ.pop(key, None)
-
-        self.assertFalse(google_oauth_configured())
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GOOGLE_CLIENT_ID", None)
+            os.environ.pop("GOOGLE_CLIENT_SECRET", None)
+            self.assertFalse(google_oauth_configured())
 
     def test_google_calendar_configured(self):
         """Valida que Google Calendar detecte credenciales."""
         from services.google_calendar import google_oauth_configured
 
-        os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
-        os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
-
-        self.assertTrue(google_oauth_configured())
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            self.assertTrue(google_oauth_configured())
 
     def test_google_calendar_generate_oauth_url(self):
         """Valida generación de URL de autorización OAuth."""
         from services.google_calendar import generate_google_oauth_url
 
-        os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
-        os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
-        os.environ["GOOGLE_REDIRECT_URI"] = "https://test.local/callback"
-
-        result = generate_google_oauth_url(1)
-        self.assertIn("authorization_url", result)
-        self.assertIn("state", result)
-        self.assertIn("accounts.google.com", result["authorization_url"])
-        self.assertIn("scope", result["authorization_url"])
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GOOGLE_CLIENT_ID": "test-client-id",
+                "GOOGLE_CLIENT_SECRET": "test-client-secret",
+                "GOOGLE_REDIRECT_URI": "https://test.local/callback",
+            },
+            clear=False,
+        ):
+            result = generate_google_oauth_url(1)
+            self.assertIn("authorization_url", result)
+            self.assertIn("state", result)
+            self.assertIn("accounts.google.com", result["authorization_url"])
+            self.assertIn("scope", result["authorization_url"])
 
     def test_google_calendar_parse_state_valid(self):
         """Valida que el state de OAuth se parsee correctamente."""
         from services.google_calendar import generate_google_oauth_url, parse_google_oauth_state
 
-        os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
-        os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
-
-        result = generate_google_oauth_url(1)
-        parsed = parse_google_oauth_state(result["state"])
-        self.assertEqual(parsed, 1)
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            result = generate_google_oauth_url(1)
+            parsed = parse_google_oauth_state(result["state"])
+            self.assertEqual(parsed, 1)
 
     def test_google_calendar_parse_state_invalid(self):
         """Valida que un state corrupto retorne None."""
@@ -931,19 +948,22 @@ class TestGoogleCalendarServiceMore(AgendaModuleBase):
     def test_make_oauth_state_roundtrip(self):
         from services.google_calendar import generate_google_oauth_url, parse_google_oauth_state
 
-        os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
-        os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
-
-        result = generate_google_oauth_url(42)
-        parsed = parse_google_oauth_state(result["state"])
-        self.assertEqual(parsed, 42)
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "test-client-id", "GOOGLE_CLIENT_SECRET": "test-client-secret"},
+            clear=False,
+        ):
+            result = generate_google_oauth_url(42)
+            parsed = parse_google_oauth_state(result["state"])
+            self.assertEqual(parsed, 42)
 
     def test_parse_google_oauth_state_tampered(self):
         from services.google_calendar import parse_google_oauth_state
 
-        os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
-
-        self.assertIsNone(parse_google_oauth_state("invalid-state"))
+        with mock.patch.dict(
+            os.environ, {"GOOGLE_CLIENT_SECRET": "test-client-secret"}, clear=False
+        ):
+            self.assertIsNone(parse_google_oauth_state("invalid-state"))
         self.assertIsNone(parse_google_oauth_state(""))
 
     def test_sync_appointment_not_configured(self):
@@ -1162,6 +1182,284 @@ class TestAIAssistantMore(AgendaModuleBase):
 
         self.assertFalse(result["success"])
         handler.assert_not_called()
+
+
+class TestAgendaRoutesExtended(AgendaModuleBase):
+    """Cobertura adicional de ramas de routes/agenda.py."""
+
+    # --- Canales -----------------------------------------------------------
+
+    def test_channels_status_route(self):
+        response = self.client.get("/admin/agenda/canales")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("channels", data)
+        self.assertEqual(data["business_id"], 1)
+
+    def test_channels_toggle_rejects_invalid_enabled(self):
+        response = self.client.post(
+            "/admin/agenda/canales/toggle",
+            data=json.dumps({"channel": "email", "enabled": "quizas"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Estado", response.get_json()["error"])
+
+    # --- Reportes programados ---------------------------------------------
+
+    def test_save_reports_rejects_invalid_frequency(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps({"report_type": "pdf", "frequency": "monthly"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_save_reports_rejects_invalid_type(self):
+        response = self.client.post(
+            "/admin/agenda/reportes/guardar",
+            data=json.dumps({"report_type": "word", "frequency": "daily"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_save_reports_returns_500_on_persistence_error(self):
+        with mock.patch(
+            "routes.agenda.upsert_scheduled_reports", side_effect=RuntimeError("db rota")
+        ):
+            response = self.client.post(
+                "/admin/agenda/reportes/guardar",
+                data=json.dumps({"report_type": "pdf", "frequency": "daily"}),
+                content_type="application/json",
+                headers={"X-CSRF-Token": self.csrf_token},
+            )
+        self.assertEqual(response.status_code, 500)
+
+    # --- Descarga de reportes ---------------------------------------------
+
+    def test_download_report_rejects_invalid_type(self):
+        response = self.client.get("/admin/agenda/reportes/descargar?type=docx")
+        self.assertEqual(response.status_code, 400)
+
+    def test_download_report_excel(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
+        response = self.client.get("/admin/agenda/reportes/descargar?type=excel")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/csv", response.content_type)
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+
+    # --- Cola de notificaciones -------------------------------------------
+
+    def test_requeue_errors_route(self):
+        response = self.client.post(
+            "/admin/agenda/cola/reencolar", headers={"X-CSRF-Token": self.csrf_token}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("requeued", response.get_json())
+
+    def test_requeue_errors_requires_csrf(self):
+        response = self.client.post("/admin/agenda/cola/reencolar")
+        self.assertEqual(response.status_code, 400)
+
+    # --- Google Calendar OAuth --------------------------------------------
+
+    def test_google_calendar_connect_success(self):
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            response = self.client.post(
+                "/admin/agenda/google-calendar/conectar",
+                content_type="application/json",
+                headers={"X-CSRF-Token": self.csrf_token},
+            )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("authorization_url", data)
+        self.assertIn("state", data)
+
+    def test_google_calendar_callback_requires_params(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback")
+        self.assertEqual(response.status_code, 400)
+
+    def test_google_calendar_callback_denied_by_google(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback?error=access_denied")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("denegado", response.get_json()["error"])
+
+    def test_google_calendar_callback_rejects_invalid_state(self):
+        response = self.client.get("/admin/agenda/google-calendar/callback?code=abc&state=forged")
+        self.assertEqual(response.status_code, 403)
+
+    def test_google_calendar_callback_success(self):
+        from services.google_calendar import _make_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            state = _make_oauth_state(1)
+            with mock.patch(
+                "routes.agenda.exchange_google_oauth_code",
+                return_value={"connected": True, "google_calendar_id": "cal-1"},
+            ) as exchange:
+                response = self.client.get(
+                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["connected"])
+        exchange.assert_called_once_with(1, code="abc")
+
+    def test_google_calendar_callback_exchange_error(self):
+        from services.google_calendar import _make_oauth_state
+
+        with mock.patch.dict(
+            os.environ,
+            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
+            clear=False,
+        ):
+            state = _make_oauth_state(1)
+            with mock.patch(
+                "routes.agenda.exchange_google_oauth_code",
+                side_effect=RuntimeError("Google no respondió"),
+            ):
+                response = self.client.get(
+                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
+                )
+        self.assertEqual(response.status_code, 500)
+
+    def test_google_calendar_status_route(self):
+        response = self.client.get("/admin/agenda/google-calendar/estado")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertIn("connected", data)
+        self.assertIn("configured", data)
+
+    def test_google_calendar_disconnect_route(self):
+        response = self.client.post(
+            "/admin/agenda/google-calendar/desconectar", headers={"X-CSRF-Token": self.csrf_token}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("disconnected", response.get_json())
+
+    def test_google_calendar_disconnect_requires_csrf(self):
+        response = self.client.post("/admin/agenda/google-calendar/desconectar")
+        self.assertEqual(response.status_code, 400)
+
+    # --- Consultas WhatsApp del administrador ------------------------------
+
+    def test_whatsapp_query_tomorrow_without_appointments(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "Envíame la agenda de mañana"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("mañana", response.get_json()["response"])
+
+    def test_whatsapp_query_three_pm_with_match(self):
+        _insert_appointment(1, "Ana", "Corte", _today_iso, "15:00", "confirmed")
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "¿Quién viene a las 3 PM?"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("A las 3 PM hoy: Ana", response.get_json()["response"])
+
+    def test_whatsapp_query_three_pm_without_match(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "citas a las 3 pm"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("No hay citas a las 3 PM hoy", response.get_json()["response"])
+
+    def test_whatsapp_query_summary_branch(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "dame un resumen general"}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Resumen de hoy", response.get_json()["response"])
+
+    def test_whatsapp_query_rejects_empty_query(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "   "}),
+            content_type="application/json",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_whatsapp_query_requires_csrf(self):
+        response = self.client.post(
+            "/admin/agenda/whatsapp/query",
+            data=json.dumps({"query": "hoy"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    # --- Denegación sin membresía administrativa --------------------------
+
+    def test_agenda_routes_denied_without_membership(self):
+        from werkzeug.security import generate_password_hash
+
+        from database.database import create_user_scoped
+
+        create_user_scoped(
+            "sin-membresia@test.local", generate_password_hash("clave-valida-1"), active=True
+        )
+        client = self.app.test_client()
+        page = client.get("/login")
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        client.post(
+            "/login",
+            data={
+                "email": "sin-membresia@test.local",
+                "password": "clave-valida-1",
+                "csrf_token": token,
+            },
+        )
+
+        get_routes = [
+            "/admin/agenda",
+            "/admin/agenda/canales",
+            "/admin/agenda/reportes/config",
+            "/admin/agenda/reportes/descargar",
+            "/admin/agenda/notificaciones",
+            "/admin/agenda/cola/estadisticas",
+            "/admin/agenda/google-calendar/callback",
+            "/admin/agenda/google-calendar/estado",
+            "/admin/agenda/ia/config",
+            "/admin/agenda/whatsapp/estado",
+        ]
+        for path in get_routes:
+            response = client.get(path)
+            self.assertIn(response.status_code, (301, 302, 401, 403), path)
+
+        post_routes = [
+            "/admin/agenda/canales/toggle",
+            "/admin/agenda/reportes/guardar",
+            "/admin/agenda/cola/reencolar",
+            "/admin/agenda/google-calendar/conectar",
+            "/admin/agenda/google-calendar/desconectar",
+            "/admin/agenda/whatsapp/query",
+        ]
+        for path in post_routes:
+            response = client.post(path, json={})
+            self.assertIn(response.status_code, (301, 302, 401, 403), path)
 
 
 if __name__ == "__main__":

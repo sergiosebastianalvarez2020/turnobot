@@ -23,6 +23,8 @@ from google.genai import types  # noqa: E402
 
 from database.database import get_connection
 
+DEFAULT_SERVICE_NAME = "Sin servicio"
+
 
 def _positive_business_id(business_id: int) -> int:
     try:
@@ -65,11 +67,11 @@ def get_appointment_summary(
         by_service: dict[str, int] = {}
         by_professional: dict[str, int] = {}
 
+        default_service = DEFAULT_SERVICE_NAME
         for r in rows:
+            service_name = r["service"] or default_service
             by_status[r["status"]] = by_status.get(r["status"], 0) + 1
-            by_service[r["service"] or "Sin servicio"] = (
-                by_service.get(r["service"] or "Sin servicio", 0) + 1
-            )
+            by_service[service_name] = by_service.get(service_name, 0) + 1
             prof = "Sin asignar"
             by_professional[prof] = by_professional.get(prof, 0) + 1
 
@@ -221,7 +223,7 @@ def get_service_popularity(business_id: int) -> dict[str, Any]:
             "total_appointments": total,
             "services": [
                 {
-                    "name": r["service"] or "Sin servicio",
+                    "name": r["service"] or DEFAULT_SERVICE_NAME,
                     "total_appointments": r["total_citas"],
                     "confirmed": r["confirmadas"],
                     "cancelled": r["canceladas"],

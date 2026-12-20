@@ -17,7 +17,7 @@ from __future__ import annotations
 from flask import abort, jsonify, render_template, request
 
 from extensions import valid_csrf_token
-from routes.admin import _require_admin_membership
+from routes.admin import _check_route_slug, _require_admin_membership
 from routes.auth import get_current_business_id
 from services.agenda import (
     get_ai_assistant_config,
@@ -69,6 +69,7 @@ def _csrf_ok():
 
 def agenda_dashboard(slug=None):
     """Panel principal "Mi agenda y avisos"."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -97,6 +98,7 @@ def agenda_dashboard(slug=None):
 
 def agenda_channels(slug=None):
     """Devuelve el estado de todos los canales de notificación."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -107,6 +109,7 @@ def agenda_channels(slug=None):
 
 def agenda_toggle_channel(slug=None):
     """Habilita/deshabilita un canal de notificación."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -173,6 +176,7 @@ def agenda_toggle_channel(slug=None):
 
 def agenda_reports_config(slug=None):
     """Devuelve la configuración de reportes programados."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -183,6 +187,7 @@ def agenda_reports_config(slug=None):
 
 def agenda_save_reports_config(slug=None):
     """Guarda la configuración de reportes programados."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -228,6 +233,7 @@ def agenda_save_reports_config(slug=None):
 
 def agenda_download_report(slug=None):
     """Genera y devuelve un reporte PDF o Excel para descarga."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -269,6 +275,7 @@ def agenda_download_report(slug=None):
 
 def agenda_notification_history(slug=None):
     """Devuelve el historial de notificaciones con paginación."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -286,6 +293,7 @@ def agenda_notification_history(slug=None):
 
 def agenda_queue_stats(slug=None):
     """Devuelve estadísticas de la cola de notificaciones."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -295,7 +303,8 @@ def agenda_queue_stats(slug=None):
 
 def agenda_requeue_errors(slug=None):
     """Reencola tareas en estado error cuyo retry venció."""
-    business_id, denied = _admin_business()
+    _check_route_slug(slug)
+    _, denied = _admin_business()
     if denied:
         return denied
 
@@ -314,6 +323,7 @@ def agenda_requeue_errors(slug=None):
 
 def agenda_google_calendar_connect(slug=None):
     """Inicia el flujo de conexión OAuth con Google Calendar."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -330,6 +340,7 @@ def agenda_google_calendar_connect(slug=None):
 
 def agenda_google_calendar_callback(slug=None):
     """Callback de OAuth de Google Calendar."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -356,6 +367,7 @@ def agenda_google_calendar_callback(slug=None):
 
 def agenda_google_calendar_status(slug=None):
     """Devuelve el estado de la conexión Google Calendar."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -373,6 +385,7 @@ def agenda_google_calendar_status(slug=None):
 
 def agenda_google_calendar_disconnect(slug=None):
     """Desconecta Google Calendar del comercio."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -397,6 +410,7 @@ def agenda_google_calendar_disconnect(slug=None):
 
 def agenda_ai_config(slug=None):
     """Devuelve la configuración del asistente IA."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -407,6 +421,7 @@ def agenda_ai_config(slug=None):
 
 def agenda_ai_tools(slug=None):
     """Devuelve las declaraciones de herramientas disponibles para el asistente IA."""
+    _check_route_slug(slug)
     return jsonify(
         {
             "tools": [
@@ -425,6 +440,68 @@ def agenda_ai_tools(slug=None):
 # ============================================================
 
 
+def _format_appointments(title: str, rows) -> str:
+    if not rows:
+        return f"No hay citas programadas para {title.lower()}."
+    lines = [f"Citas de {title.lower()} ({len(rows)}):"]
+    for row in rows:
+        lines.append(
+            f"- {row['appointment_time']}: {row['customer_name']} - {row['service']} ({row['status']})"
+        )
+    return "\n".join(lines)
+
+
+def _tomorrow_appointments(business_id: int):
+    from datetime import date, timedelta
+
+    from database.database import get_connection
+
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    connection = get_connection()
+    try:
+        return connection.execute(
+            """
+            SELECT id, customer_name, service, appointment_time, status
+            FROM appointments
+            WHERE business_id = ? AND appointment_date = ?
+            ORDER BY appointment_time ASC
+            """,
+            (business_id, tomorrow),
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def _agenda_query_response(business_id: int, query: str) -> str:
+    from services.agenda import get_today_appointments
+
+    q_lower = query.lower()
+    appointments = get_today_appointments(business_id)
+
+    if "hoy" in q_lower or "today" in q_lower:
+        return _format_appointments("hoy", appointments)
+    if "mañana" in q_lower or "tomorrow" in q_lower:
+        try:
+            return _format_appointments("mañana", _tomorrow_appointments(business_id))
+        except Exception:
+            return "Error consultando la agenda de mañana."
+    if "3 pm" in q_lower or "15:00" in q_lower or "tres" in q_lower:
+        matches = [a for a in appointments if a["appointment_time"] in ("15:00", "3:00 PM")]
+        if not matches:
+            return "No hay citas a las 3 PM hoy."
+        names = ", ".join(a["customer_name"] or "Cliente" for a in matches)
+        return f"A las 3 PM hoy: {names}."
+
+    summary = get_dashboard_summary(business_id)
+    return (
+        f"Resumen de hoy ({summary['date']}): "
+        f"{summary['total_appointments_today']} citas, "
+        f"{summary['confirmed_today']} confirmadas, "
+        f"{summary['pending_today']} pendientes, "
+        f"{summary['cancelled_today']} canceladas."
+    )
+
+
 def agenda_whatsapp_query(slug=None):
     """Consulta de agenda mediante WhatsApp para administradores autorizados.
 
@@ -435,6 +512,7 @@ def agenda_whatsapp_query(slug=None):
 
     Responde con un resumen de texto plano apto para reenviar por WhatsApp.
     """
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
@@ -445,81 +523,15 @@ def agenda_whatsapp_query(slug=None):
 
     data = request.get_json(silent=True) or {}
     query = data.get("query", "").strip()
-
     if not query:
         return jsonify(error="Query vacío"), 400
 
-    q_lower = query.lower()
-
-    from datetime import date, timedelta
-
-    from services.agenda import get_today_appointments
-
-    appointments = get_today_appointments(business_id)
-
-    if "hoy" in q_lower or "today" in q_lower:
-        if not appointments:
-            response = "No hay citas programadas para hoy."
-        else:
-            lines = [f"Citas de hoy ({len(appointments)}):"]
-            for a in appointments:
-                lines.append(
-                    f"- {a['appointment_time']}: {a['customer_name']} - {a['service']} ({a['status']})"
-                )
-            response = "\n".join(lines)
-    elif "mañana" in q_lower or "tomorrow" in q_lower:
-        tomorrow = (date.today() + timedelta(days=1)).isoformat()
-        connection = None
-        try:
-            from database.database import get_connection
-
-            connection = get_connection()
-            rows = connection.execute(
-                """
-                SELECT id, customer_name, service, appointment_time, status
-                FROM appointments
-                WHERE business_id = ? AND appointment_date = ?
-                ORDER BY appointment_time ASC
-                """,
-                (business_id, tomorrow),
-            ).fetchall()
-            if not rows:
-                response = "No hay citas programadas para mañana."
-            else:
-                lines = [f"Citas de mañana ({len(rows)}):"]
-                for r in rows:
-                    lines.append(
-                        f"- {r['appointment_time']}: {r['customer_name']} - {r['service']} ({r['status']})"
-                    )
-                response = "\n".join(lines)
-        except Exception:
-            response = "Error consultando la agenda de mañana."
-        finally:
-            if connection:
-                connection.close()
-    elif "3 pm" in q_lower or "15:00" in q_lower or "tres" in q_lower:
-        matches = [a for a in appointments if a["appointment_time"] in ("15:00", "3:00 PM")]
-        if not matches:
-            response = "No hay citas a las 3 PM hoy."
-        else:
-            names = ", ".join(a["customer_name"] or "Cliente" for a in matches)
-            response = f"A las 3 PM hoy: {names}."
-    else:
-        # Consulta general: devolver resumen del día
-        summary = get_dashboard_summary(business_id)
-        response = (
-            f"Resumen de hoy ({summary['date']}): "
-            f"{summary['total_appointments_today']} citas, "
-            f"{summary['confirmed_today']} confirmadas, "
-            f"{summary['pending_today']} pendientes, "
-            f"{summary['cancelled_today']} canceladas."
-        )
-
-    return jsonify({"query": query, "response": response})
+    return jsonify({"query": query, "response": _agenda_query_response(business_id, query)})
 
 
 def agenda_whatsapp_status(slug=None):
     """Devuelve el estado de configuración de WhatsApp para el negocio."""
+    _check_route_slug(slug)
     business_id, denied = _admin_business()
     if denied:
         return denied
