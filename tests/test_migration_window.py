@@ -33,7 +33,7 @@ def _hash(path: Path) -> str:
     return migration_checksum(path.read_text(encoding="utf-8"))
 
 
-def test_prepare_exactly_ten_with_manifest_and_no_011_012_013(tmp_path):
+def test_prepare_exactly_ten_with_manifest_and_no_011_to_014(tmp_path):
     destination = tmp_path / "window"
     original_hash = _hash(SOURCE / "010_customer_identity.sql")
 
@@ -49,6 +49,7 @@ def test_prepare_exactly_ten_with_manifest_and_no_011_012_013(tmp_path):
     assert mw.EXCLUDED_NAMES[11] not in sql_names
     assert mw.EXCLUDED_NAMES[12] not in sql_names
     assert mw.EXCLUDED_NAMES[13] not in sql_names
+    assert mw.EXCLUDED_NAMES[14] not in sql_names
     assert _hash(destination / "010_customer_identity.sql") == mw.APPROVED_SHA256_010
     assert _hash(SOURCE / "010_customer_identity.sql") == original_hash
 
@@ -159,7 +160,7 @@ def test_prepare_cli_creates_window(tmp_path, capsys):
     assert code == 0
     captured = capsys.readouterr().out
     assert "Ventana preparada" in captured
-    assert "011, 012 y 013 excluidas" in captured
+    assert "011 a 014 excluidas" in captured
     assert (destination / mw.MANIFEST_FILENAME).is_file()
 
 

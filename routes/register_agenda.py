@@ -85,7 +85,7 @@ def register(app):
         "/admin/agenda/google-calendar/callback",
         "agenda_google_calendar_callback",
         agenda_google_calendar_callback,
-        ["GET"],
+        ["GET", "POST"],
     )
     _add(
         "/admin/agenda/google-calendar/estado",

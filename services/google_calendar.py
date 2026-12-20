@@ -23,8 +23,10 @@ import json
 import os
 import urllib.parse
 from datetime import UTC, datetime, timedelta
+from time import time
 from typing import Any
 
+from application.session_crypto import _hash_session_token, _now_iso
 from database.database import get_connection
 from services.whatsapp.crypto import decrypt_secret, encrypt_secret
 
@@ -49,7 +51,7 @@ def generate_google_oauth_url(business_id: int, *, state: str | None = None) -> 
     """Genera la URL de autorización de Google OAuth para un comercio.
 
     Devuelve { authorization_url, state }. El state incluye el business_id
-    cifrado para prevenir CSRF y asegurar multi-tenant.
+    firmado. La ruta vincula el intento a la sesión administrativa.
     """
     business_id = _positive_business_id(business_id)
     if not google_oauth_configured():
@@ -102,6 +104,56 @@ def parse_google_oauth_state(state: str) -> int | None:
         return int(business_id_str)
     except Exception:
         return None
+
+
+_OAUTH_TTL_SECONDS = 600
+
+
+def save_google_oauth_state(user_id: int, session_token: str, state: str) -> bool:
+    """Reemplaza el intento anterior sin guardar el estado en claro."""
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """UPDATE sessions SET google_oauth_state_hash = ?, google_oauth_expires_at = ?
+               WHERE user_id = ? AND token_hash = ? AND revoked = 0 AND expires_at > ?""",
+            (
+                hashlib.sha256(state.encode("ascii")).hexdigest(),
+                int(time()) + _OAUTH_TTL_SECONDS,
+                user_id,
+                _hash_session_token(session_token),
+                _now_iso(),
+            ),
+        )
+        connection.commit()
+        return cursor.rowcount == 1
+    finally:
+        connection.close()
+
+
+def consume_google_oauth_state(
+    business_id: int, user_id: int, session_token: str, state: str
+) -> bool:
+    """Un único UPDATE decide el ganador entre procesos antes de contactar a Google."""
+    if not state.isascii() or parse_google_oauth_state(state) != business_id:
+        return False
+    connection = get_connection()
+    try:
+        cursor = connection.execute(
+            """UPDATE sessions SET google_oauth_state_hash = NULL, google_oauth_expires_at = NULL
+               WHERE user_id = ? AND token_hash = ? AND revoked = 0 AND expires_at > ?
+                 AND google_oauth_state_hash = ? AND google_oauth_expires_at > ?""",
+            (
+                user_id,
+                _hash_session_token(session_token),
+                _now_iso(),
+                hashlib.sha256(state.encode("ascii")).hexdigest(),
+                int(time()),
+            ),
+        )
+        connection.commit()
+        return cursor.rowcount == 1
+    finally:
+        connection.close()
 
 
 def exchange_google_oauth_code(

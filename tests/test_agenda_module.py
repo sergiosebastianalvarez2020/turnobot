@@ -17,8 +17,10 @@ import re
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from threading import Barrier
 from unittest import mock
 
 import app as application
@@ -1184,6 +1186,52 @@ class TestAIAssistantMore(AgendaModuleBase):
         handler.assert_not_called()
 
 
+_CALLBACK = "/admin/agenda/google-calendar/callback"
+
+
+def _assert_single_calendar_exchange(app, client, state):
+    """Dos peticiones independientes parten de una copia idéntica de la cookie."""
+    cookie_name = app.config["SESSION_COOKIE_NAME"]
+    cookie = client.get_cookie(cookie_name).value
+    ready = Barrier(2, timeout=10)
+
+    def submit(code):
+        worker = app.test_client()
+        worker.set_cookie(cookie_name, cookie)
+        ready.wait()
+        return worker.post(_CALLBACK, data={"code": code, "state": state}).status_code
+
+    with (
+        mock.patch("routes.agenda.exchange_google_oauth_code", return_value={}) as exchange,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        assert sorted(pool.map(submit, ("first", "second"))) == [200, 403]
+        exchange.assert_called_once()
+
+
+def test_google_calendar_callback_concurrent_postgresql(app, client, monkeypatch):
+    from werkzeug.security import generate_password_hash
+
+    from database.seed_auth import provision_owner_from_bootstrap
+
+    application.rate_limit_state.clear()
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "cid-test")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "csecret-test")
+    with app.app_context():
+        provision_owner_from_bootstrap(1, "owner@test.local", generate_password_hash("testpass123"))
+    client.get("/login")
+    with client.session_transaction() as sess:
+        token = sess["csrf_token"]
+    client.post(
+        "/login", data={"email": "owner@test.local", "password": "testpass123", "csrf_token": token}
+    )
+    with client.session_transaction() as sess:
+        token = sess["csrf_token"]
+    start = client.post("/admin/agenda/google-calendar/conectar", data={"csrf_token": token})
+    assert start.status_code == 200
+    _assert_single_calendar_exchange(app, client, start.get_json()["state"])
+
+
 class TestAgendaRoutesExtended(AgendaModuleBase):
     """Cobertura adicional de ramas de routes/agenda.py."""
 
@@ -1266,6 +1314,45 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
 
     # --- Google Calendar OAuth --------------------------------------------
 
+    def _start_calendar_oauth(self, prefix=""):
+        response = self.client.post(
+            f"{prefix}/admin/agenda/google-calendar/conectar", data={"csrf_token": self.csrf_token}
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.get_json()["state"]
+
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
+    def test_google_calendar_connect_requires_valid_csrf(self):
+        for prefix in ("", "/b/el-corte"):
+            for data in ({}, {"csrf_token": "invalid"}):
+                with self.subTest(prefix=prefix, missing=not data):
+                    response = self.client.post(
+                        f"{prefix}/admin/agenda/google-calendar/conectar", data=data
+                    )
+                    self.assertEqual(response.status_code, 400)
+
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
+    def test_google_calendar_callback_rejects_other_session(self):
+        state = self._start_calendar_oauth("/b/el-corte")
+        other = self.app.test_client()
+        other.get("/login")
+        with other.session_transaction() as sess:
+            token = sess["csrf_token"]
+        other.post(
+            "/login",
+            data={"email": "owner@test.local", "password": "testpass123", "csrf_token": token},
+        )
+        with other.session_transaction() as sess:
+            self.assertIn("user_id", sess)
+        path = "/b/el-corte/admin/agenda/google-calendar/callback"
+        with mock.patch("routes.agenda.exchange_google_oauth_code", return_value={}) as exchange:
+            response = other.post(path, data={"code": "abc", "state": state})
+            self.assertEqual(response.status_code, 403)
+            exchange.assert_not_called()
+            response = self.client.post(path, data={"code": "abc", "state": state})
+            self.assertEqual(response.status_code, 200)
+            exchange.assert_called_once_with(1, code="abc")
+
     def test_google_calendar_connect_success(self):
         with mock.patch.dict(
             os.environ,
@@ -1283,55 +1370,74 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
         self.assertIn("state", data)
 
     def test_google_calendar_callback_requires_params(self):
-        response = self.client.get("/admin/agenda/google-calendar/callback")
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get(_CALLBACK).status_code, 400)
+        self.assertEqual(self.client.post(_CALLBACK, data={"code": "abc"}).status_code, 400)
 
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
     def test_google_calendar_callback_denied_by_google(self):
-        response = self.client.get("/admin/agenda/google-calendar/callback?error=access_denied")
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("denegado", response.get_json()["error"])
+        state = self._start_calendar_oauth()
+        with mock.patch("routes.agenda.exchange_google_oauth_code") as exchange:
+            denied = self.client.post(_CALLBACK, data={"error": "access_denied", "state": state})
+            self.assertEqual(denied.status_code, 400)
+            self.assertIn("denegado", denied.get_json()["error"])
+            retry = self.client.post(_CALLBACK, data={"code": "abc", "state": state})
+            self.assertEqual(retry.status_code, 403)
+            exchange.assert_not_called()
 
     def test_google_calendar_callback_rejects_invalid_state(self):
-        response = self.client.get("/admin/agenda/google-calendar/callback?code=abc&state=forged")
+        response = self.client.post(_CALLBACK, data={"code": "abc", "state": "invalid"})
         self.assertEqual(response.status_code, 403)
 
-    def test_google_calendar_callback_success(self):
-        from services.google_calendar import _make_oauth_state
-
-        with mock.patch.dict(
-            os.environ,
-            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
-            clear=False,
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
+    def test_google_calendar_callback_rejects_expired_state(self):
+        with mock.patch("services.google_calendar.time", return_value=1000):
+            state = self._start_calendar_oauth()
+        with (
+            mock.patch("services.google_calendar.time", return_value=1600),
+            mock.patch("routes.agenda.exchange_google_oauth_code") as exchange,
         ):
-            state = _make_oauth_state(1)
-            with mock.patch(
-                "routes.agenda.exchange_google_oauth_code",
-                return_value={"connected": True, "google_calendar_id": "cal-1"},
-            ) as exchange:
-                response = self.client.get(
-                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
-                )
+            response = self.client.post(_CALLBACK, data={"code": "abc", "state": state})
+            self.assertEqual(response.status_code, 403)
+            exchange.assert_not_called()
+
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
+    def test_google_calendar_callback_concurrent_sqlite(self):
+        _assert_single_calendar_exchange(self.app, self.client, self._start_calendar_oauth())
+
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
+    def test_google_calendar_callback_success(self):
+        state = self._start_calendar_oauth()
+        data = {"code": "abc", "state": state}
+        with mock.patch(
+            "routes.agenda.exchange_google_oauth_code",
+            return_value={"connected": True, "google_calendar_id": "cal-1"},
+        ) as exchange:
+            # El navegador no envía la cookie Strict en el primer GET externo.
+            landing = self.app.test_client().get(_CALLBACK, query_string=data)
+            self.assertEqual(landing.status_code, 200)
+            self.assertNotIn("Set-Cookie", landing.headers)
+            self.assertEqual(landing.headers["Referrer-Policy"], "no-referrer")
+            self.assertTrue(landing.cache_control.no_store)
+            self.assertIn('method="post"', landing.text)
+            exchange.assert_not_called()
+            response = self.client.post(_CALLBACK, data=data)
+            repeated = self.client.post(_CALLBACK, data={"code": "second", "state": state})
+        self.assertEqual(repeated.status_code, 403)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.get_json()["connected"])
         exchange.assert_called_once_with(1, code="abc")
 
+    @mock.patch.dict(os.environ, GOOGLE_CLIENT_ID="cid-test", GOOGLE_CLIENT_SECRET="csecret-test")
     def test_google_calendar_callback_exchange_error(self):
-        from services.google_calendar import _make_oauth_state
-
-        with mock.patch.dict(
-            os.environ,
-            {"GOOGLE_CLIENT_ID": "cid-test", "GOOGLE_CLIENT_SECRET": "csecret-test"},
-            clear=False,
-        ):
-            state = _make_oauth_state(1)
-            with mock.patch(
-                "routes.agenda.exchange_google_oauth_code",
-                side_effect=RuntimeError("Google no respondió"),
-            ):
-                response = self.client.get(
-                    f"/admin/agenda/google-calendar/callback?code=abc&state={state}"
-                )
-        self.assertEqual(response.status_code, 500)
+        data = {"code": "abc", "state": self._start_calendar_oauth()}
+        with mock.patch(
+            "routes.agenda.exchange_google_oauth_code",
+            side_effect=RuntimeError("Google no respondió"),
+        ) as exchange:
+            response = self.client.post(_CALLBACK, data=data)
+            self.assertEqual(response.status_code, 500)
+            self.assertEqual(self.client.post(_CALLBACK, data=data).status_code, 403)
+            exchange.assert_called_once()
 
     def test_google_calendar_status_route(self):
         response = self.client.get("/admin/agenda/google-calendar/estado")
@@ -1440,7 +1546,6 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
             "/admin/agenda/reportes/descargar",
             "/admin/agenda/notificaciones",
             "/admin/agenda/cola/estadisticas",
-            "/admin/agenda/google-calendar/callback",
             "/admin/agenda/google-calendar/estado",
             "/admin/agenda/ia/config",
             "/admin/agenda/whatsapp/estado",
@@ -1454,6 +1559,7 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
             "/admin/agenda/reportes/guardar",
             "/admin/agenda/cola/reencolar",
             "/admin/agenda/google-calendar/conectar",
+            _CALLBACK,
             "/admin/agenda/google-calendar/desconectar",
             "/admin/agenda/whatsapp/query",
         ]
