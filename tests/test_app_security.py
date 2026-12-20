@@ -156,13 +156,13 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
                 return_value={"reset_token": "reset-secret"},
             ),
             patch("routes.auth_public.notifications.send_password_reset_email") as send_email,
+            patch.object(_reset_executor, "submit", side_effect=lambda task: task()),
         ):
             response = self.client.post(
                 "/forgot",
                 data={"csrf_token": csrf, "email": "owner@example.test"},
                 headers={"Host": "evil.example"},
             )
-            _reset_executor.submit(lambda: None).result(timeout=10)
         self.assertEqual(response.status_code, 302)
         sent_link = send_email.call_args.args[1]
         self.assertTrue(sent_link.startswith(self.app.config["PUBLIC_BASE_URL"] + "/reset/"))
@@ -179,13 +179,13 @@ class TestAdminSecurity(unittest.TestCase, PostgreSQLTestCase):
                 return_value={"reset_token": "reset-secret"},
             ),
             patch("routes.auth_public.notifications.send_password_reset_email") as send_email,
+            patch.object(_reset_executor, "submit", side_effect=lambda task: task()),
         ):
             response = client.post(
                 "/forgot",
                 data={"csrf_token": csrf, "email": "owner@example.test"},
                 headers={"Host": host},
             )
-            _reset_executor.submit(lambda: None).result(timeout=10)
 
         self.assertEqual(response.status_code, 302)
         sent_link = send_email.call_args.args[1]

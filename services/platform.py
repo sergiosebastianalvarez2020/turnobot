@@ -309,28 +309,17 @@ def reset_password(token, password, ip_address=""):
     """
     if not password or len(password) < 12:
         return {"success": False, "reason": "weak_password", "user_id": None}
-    user_id = consume_password_reset_token(hash_token(token), generate_password_hash(password))
-    if user_id is None:
+    changed = consume_password_reset_token(
+        hash_token(token), generate_password_hash(password), ip_address
+    )
+    if changed is None:
         return {"success": False, "reason": "invalid_token", "user_id": None}
-    _notify_password_change(user_id, ip_address)
+    user_id, email = changed
+    _notify_password_change(email)
     return {"success": True, "reason": None, "user_id": user_id}
 
 
-def _notify_password_change(user_id, ip_address):
-    try:
-        user = get_user_by_id_scoped(user_id)
-        email = user["email"]
-    except Exception:
-        logger.error("No se pudo obtener el usuario para auditar y notificar password_changed")
-        return
-
-    try:
-        log_platform_action(
-            None, email, None, "password_changed", "Contraseña restablecida", ip_address
-        )
-    except Exception:
-        logger.error("No se pudo auditar password_changed")
-
+def _notify_password_change(email):
     try:
         from services.notifications import send_password_changed_email
 

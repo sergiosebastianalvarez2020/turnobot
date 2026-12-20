@@ -2321,10 +2321,19 @@ def count_owners_scoped(business_id):
         connection.close()
 
 
-def create_session_scoped(user_id, token_hash, expires_at):
-    """Crea una sesión persistente. Devuelve el id de sesión."""
+def create_session_scoped(user_id, token_hash, expires_at, *, checked_hash=None):
+    """Devuelve None si cambió la credencial comprobada antes de crear la sesión."""
     connection = get_connection()
     try:
+        if checked_hash is not None:
+            connection.execute(_BEGIN_IMMEDIATE)
+            sql = "SELECT password_hash, active FROM users WHERE id = ?"
+            if get_backend() == "postgresql":
+                sql += " FOR SHARE"
+            user = connection.execute(sql, (user_id,)).fetchone()
+            if not user or not user["active"] or user["password_hash"] != checked_hash:
+                connection.rollback()
+                return None
         cursor = connection.execute(
             """
             INSERT INTO sessions (user_id, token_hash, expires_at, revoked)
@@ -2334,6 +2343,9 @@ def create_session_scoped(user_id, token_hash, expires_at):
         )
         connection.commit()
         return cursor.lastrowid
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
@@ -2526,19 +2538,27 @@ def is_platform_session_valid(platform_user_id, token_hash, now_iso):
         connection.close()
 
 
+def _insert_platform_action(
+    connection, platform_user_id, actor_email, business_id, action, detail, ip_address
+):
+    return connection.execute(
+        """
+        INSERT INTO audit_log
+        (platform_user_id, actor_email, business_id, action, detail, ip_address)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (platform_user_id, (actor_email or ""), business_id, action, detail, ip_address),
+    )
+
+
 def log_platform_action(
     platform_user_id, actor_email, business_id, action, detail="", ip_address=""
 ):
     """Registra una acción de plataforma en audit_log (nunca secretos)."""
     connection = get_connection()
     try:
-        cursor = connection.execute(
-            """
-            INSERT INTO audit_log
-            (platform_user_id, actor_email, business_id, action, detail, ip_address)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (platform_user_id, (actor_email or ""), business_id, action, detail, ip_address),
+        cursor = _insert_platform_action(
+            connection, platform_user_id, actor_email, business_id, action, detail, ip_address
         )
         connection.commit()
         return cursor.lastrowid
@@ -2895,18 +2915,18 @@ def get_password_reset_token(token_hash):
         connection.close()
 
 
-def consume_password_reset_token(token_hash, password_hash):
+def consume_password_reset_token(token_hash, password_hash, ip_address=""):
     """Consume un token de reset, establece la contraseña y marca el token como usado.
 
     El UPDATE condicional es el lock lógico: exactamente una conexión puede
-    obtener rowcount=1 para un token vigente. Devuelve el user_id o None.
+    obtener rowcount=1 para un token vigente. Devuelve (user_id, email) o None.
 
     Bloquea primero el usuario, igual que la emisión, para serializar bajas y resets.
     """
     connection = get_connection()
     try:
         connection.execute(_BEGIN_IMMEDIATE)
-        sql = """SELECT prt.user_id FROM password_reset_tokens prt
+        sql = """SELECT prt.user_id, u.email FROM password_reset_tokens prt
                  JOIN users u ON u.id = prt.user_id
                  WHERE prt.token_hash = ? AND prt.used_at IS NULL AND u.active = TRUE"""
         if get_backend() == "postgresql":
@@ -2935,10 +2955,20 @@ def consume_password_reset_token(token_hash, password_hash):
             "UPDATE sessions SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE",
             (row["user_id"],),
         )
+        _insert_platform_action(
+            connection,
+            None,
+            row["email"],
+            None,
+            "password_changed",
+            "Contraseña restablecida",
+            ip_address,
+        )
         connection.commit()
-        return row["user_id"]
+        return row["user_id"], row["email"]
     except Exception:
         connection.rollback()
+        logger.error("No se pudo confirmar el cambio de contraseña y su auditoría")
         raise
     finally:
         connection.close()

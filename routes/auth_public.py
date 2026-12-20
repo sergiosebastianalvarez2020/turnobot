@@ -10,7 +10,7 @@ Estas rutas son públicas (no requieren autenticación ni tenant context).
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from flask import current_app, g, redirect, render_template, request, url_for
 
@@ -27,9 +27,12 @@ _INVALID_REQUEST = "Solicitud no válida"
 _RESET_TEMPLATE = "reset.html"
 
 
-# Un consumidor por proceso conserva el orden de emisión y envío.
-_reset_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="password-reset")
-_reset_slots = BoundedSemaphore(32)
+# Cada solicitud admitida dispone de un hilo, sin una cola adicional detrás de SMTP.
+_RESET_CAPACITY = 32
+_reset_executor = ThreadPoolExecutor(
+    max_workers=_RESET_CAPACITY, thread_name_prefix="password-reset"
+)
+_reset_slots = BoundedSemaphore(_RESET_CAPACITY)
 
 
 def _process_reset_request(app, email, link_prefix):
@@ -52,10 +55,19 @@ def _queue_reset_request(email):
     if not _reset_slots.acquire(blocking=False):
         app.logger.warning("Cola de recuperación de contraseña llena")
         return
+    # submit puede fallar después de encolar. Solo quien obtiene el permiso
+    # de ejecución puede procesar la solicitud o cancelarla y devolver el cupo.
+    claimed = Lock()
+
+    def run_once():
+        if claimed.acquire(blocking=False):
+            _process_reset_request(app, email, prefix)
+
     try:
-        _reset_executor.submit(_process_reset_request, app, email, prefix)
+        _reset_executor.submit(run_once)
     except RuntimeError:
-        _reset_slots.release()
+        if claimed.acquire(blocking=False):
+            _reset_slots.release()
         app.logger.error("No se pudo encolar la solicitud de recuperación")
 
 

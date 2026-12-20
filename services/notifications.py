@@ -228,7 +228,7 @@ def _send_email(to_addr, subject, html, text, *, sensitive=False):
             server.ehlo()
             if cfg["port"] == 587 or cfg.get("user"):
                 try:
-                    server.starttls()
+                    server.starttls(context=ssl.create_default_context())
                     server.ehlo()
 
                 except (smtplib.SMTPException, ssl.SSLError) as error:

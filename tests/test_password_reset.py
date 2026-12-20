@@ -7,9 +7,11 @@
 - El mismo token usado/consumido no puede reutilizarse.
 """
 
+import os
 import re
 import smtplib
 import sqlite3
+import ssl
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_string
@@ -21,6 +23,7 @@ import pytest
 from werkzeug.security import check_password_hash
 
 import app as application
+from database import database
 from database.database import create_session_scoped, get_connection, is_session_valid_scoped
 from routes import auth_public
 from services import platform as platform_service
@@ -38,14 +41,26 @@ class PasswordResetBase(unittest.TestCase):
         monkeypatch.setenv("SMTP_USER", "")
         monkeypatch.setenv("EMAIL_FROM", "test@example.org")
         monkeypatch.setenv("SMTP_PORT", "587")
+        self.pending = []
+        submit = auth_public._reset_executor.submit
+
+        def track(task):
+            future = submit(task)
+            self.pending.append(future)
+            return future
+
+        monkeypatch.setattr(auth_public._reset_executor, "submit", track)
         with patch("services.notifications.smtplib.SMTP") as smtp:
             self.smtp = smtp.return_value.__enter__.return_value
-            yield
+            try:
+                yield
+            finally:
+                self._wait_for_reset()
 
-    @staticmethod
-    def _wait_for_reset():
-        # El consumidor es FIFO. Esperar aquí mantiene activos los mocks y la base temporal.
-        auth_public._reset_executor.submit(lambda: None).result(timeout=10)
+    def _wait_for_reset(self):
+        for future in self.pending:
+            future.result(timeout=10)
+        self.pending.clear()
 
     def setUp(self):
         application.rate_limit_state.clear()
@@ -283,13 +298,82 @@ class TestResetRouteIntegration(PasswordResetBase):
                         (response.status_code, response.location), (302, "/forgot?sent=1")
                     )
                     self.assertTrue(entered.wait(timeout=5))
-                    self.assertEqual(request_reset.call_count, 1)
+                    self.assertFalse(release.is_set())
             finally:
                 release.set()
                 self._wait_for_reset()
             self.assertFalse(timed_out.is_set())
             self.assertEqual(request_reset.call_count, 3)
         self.smtp.sendmail.assert_called_once()
+
+    def test_slow_smtp_does_not_block_other_account(self):
+        self._full_setup()
+        other = "other@example.org"
+        result = platform_service.provision_business("Other", "other-reset", other)
+        approval = platform_service.approve_business(result["business_id"])
+        self._set_owner_password(
+            result["business_id"], approval["invitation_url"].rsplit("/", 1)[-1]
+        )
+        blocked, release, delivered = Event(), Event(), Event()
+
+        def send(sender, recipients, message):
+            if recipients == [self.OWNER_EMAIL]:
+                blocked.set()
+                release.wait(timeout=15)
+            elif recipients == [other]:
+                delivered.set()
+
+        self.smtp.sendmail.side_effect = send
+        try:
+            for email, signal in [(self.OWNER_EMAIL, blocked), (other, delivered)]:
+                csrf = self._csrf(self.client.get("/forgot"))
+                response = self.client.post("/forgot", data={"email": email, "csrf_token": csrf})
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(signal.wait(timeout=5))
+            self.assertFalse(self.pending[0].done())
+        finally:
+            release.set()
+            self._wait_for_reset()
+        self.assertEqual(self.smtp.sendmail.call_count, 2)
+
+    def test_submit_failure_after_enqueue_releases_only_once(self):
+        csrf = self._csrf(self.client.get("/forgot"))
+        queued = []
+
+        def failed_start(task):
+            queued.append(task)
+            raise RuntimeError("thread unavailable")
+
+        with (
+            patch.object(auth_public, "_reset_slots") as slots,
+            patch.object(auth_public._reset_executor, "submit", side_effect=failed_start),
+            patch.object(platform_service, "request_password_reset") as issue,
+            self.assertLogs(application.app.logger, level="ERROR"),
+        ):
+            response = self.client.post(
+                "/forgot", data={"email": self.OWNER_EMAIL, "csrf_token": csrf}
+            )
+            queued[0]()
+            slots.release.assert_called_once_with()
+            issue.assert_not_called()
+        self.assertEqual((response.status_code, response.location), (302, "/forgot?sent=1"))
+
+    def test_rejected_certificate_stops_before_login(self):
+        self.smtp.starttls.side_effect = ssl.SSLCertVerificationError("hostname mismatch")
+        with (
+            patch.dict(os.environ, {"SMTP_USER": "smtp@example.org"}),
+            self.assertLogs("turnobot.notifications", level="ERROR"),
+        ):
+            sent, reason = auth_public.notifications.send_password_reset_email(
+                self.OWNER_EMAIL, "https://example.org/reset/example"
+            )
+        self.assertFalse(sent)
+        self.assertEqual(reason, "send_failed")
+        context = self.smtp.starttls.call_args.kwargs["context"]
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.smtp.login.assert_not_called()
+        self.smtp.sendmail.assert_not_called()
 
     def test_forgot_queue_full_returns_generic_response(self):
         csrf = self._csrf(self.client.get("/forgot"))
@@ -473,16 +557,93 @@ class TestResetRouteIntegration(PasswordResetBase):
         for secret in (token, password, platform_service.hash_token(token), user["password_hash"]):
             self.assertNotIn(secret, data)
 
-    def test_audit_failure_still_notifies(self):
-        _, token = self._full_setup()
+    def test_audit_failure_rolls_back_and_allows_retry(self):
+        result, token = self._full_setup()
+        uid = result["user_id"]
+        create_session_scoped(uid, "prior", "2099-01-01 00:00:00")
         with (
-            patch.object(platform_service, "log_platform_action", side_effect=RuntimeError(token)),
-            self.assertLogs(platform_service.logger, level="ERROR") as logs,
+            patch.object(database, "_insert_platform_action", side_effect=RuntimeError(token)),
+            self.assertLogs(database.logger, level="ERROR") as logs,
+            self.assertRaises(RuntimeError),
         ):
-            result = platform_service.reset_password(token, "nueva-clave-segura")
-        self.assertTrue(result["success"])
+            platform_service.reset_password(token, "nueva-clave-segura")
         self.assertNotIn(token, str(logs.output))
+        self.assertTrue(is_session_valid_scoped(uid, "prior", "2026-01-01 00:00:00"))
+        self.assertIsNotNone(platform_service.get_reset_token(token))
+        user = platform_service.get_user_by_email_scoped(self.OWNER_EMAIL)
+        self.assertTrue(check_password_hash(user["password_hash"], self.OWNER_PASSWORD))
+        self.smtp.sendmail.assert_not_called()
+        self.assertTrue(platform_service.reset_password(token, "nueva-clave-segura")["success"])
         self.smtp.sendmail.assert_called_once()
+        self.assertEqual(
+            len(self._query("SELECT id FROM audit_log WHERE action = 'password_changed'")), 1
+        )
+
+    def test_failed_session_insert_releases_user_lock_for_reset(self):
+        result, token = self._full_setup()
+        user = platform_service.get_user_by_email_scoped(self.OWNER_EMAIL)
+        # La restricción NOT NULL fuerza un error después de adquirir el bloqueo.
+        with self.assertRaises((sqlite3.IntegrityError, psycopg.IntegrityError)):
+            create_session_scoped(
+                result["user_id"], None, "2099-01-01 00:00:00", checked_hash=user["password_hash"]
+            )
+        self.assertFalse(
+            self._query("SELECT id FROM sessions WHERE user_id = ?", (result["user_id"],))
+        )
+        self.assertTrue(platform_service.reset_password(token, "nueva-clave-segura")["success"])
+
+    def test_login_with_old_hash_racing_reset_cannot_create_session(self):
+        result, token = self._full_setup()
+        url = "/b/test-reset-biz/login"
+        csrf = self._csrf(self.client.get(url))
+        audit_ready, commit, inserting = Event(), Event(), Event()
+        insert_audit = database._insert_platform_action
+
+        def pause_before_commit(*args):
+            insert_audit(*args)
+            audit_ready.set()
+            if not commit.wait(15):
+                raise TimeoutError("commit")
+
+        def start_session(*args, **kwargs):
+            inserting.set()
+            return create_session_scoped(*args, **kwargs)
+
+        def login(password):
+            return self.client.post(
+                url, data={"email": self.OWNER_EMAIL, "password": password, "csrf_token": csrf}
+            )
+
+        with (
+            patch.object(database, "_insert_platform_action", side_effect=pause_before_commit),
+            patch("routes.auth.create_session_scoped", side_effect=start_session),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            reset = pool.submit(platform_service.reset_password, token, "nueva-clave-segura")
+            try:
+                self.assertTrue(audit_ready.wait(5))
+                old_login = pool.submit(login, self.OWNER_PASSWORD)
+                self.assertTrue(inserting.wait(5))
+                if database.get_backend() == "postgresql":
+                    for _ in range(100):
+                        if self._query("""SELECT pid FROM pg_stat_activity
+                            WHERE datname = current_database() AND wait_event_type = 'Lock'
+                            AND query LIKE 'SELECT password_hash, active FROM users%FOR SHARE%'"""):
+                            break
+                        commit.wait(0.02)
+                    else:
+                        self.fail("El login no esperó el bloqueo de la fila de usuario")
+                self.assertFalse(old_login.done())
+            finally:
+                commit.set()
+            self.assertTrue(reset.result(timeout=10)["success"])
+            self.assertEqual(old_login.result(timeout=10).status_code, 200)
+        self.assertFalse(
+            self._query("SELECT id FROM sessions WHERE user_id = ?", (result["user_id"],))
+        )
+        with self.client.session_transaction() as session:
+            self.assertNotIn("session_token", session)
+        self.assertEqual(login("nueva-clave-segura").status_code, 302)
 
     def test_concurrent_deactivation_blocks_reset(self):
         _, token = self._full_setup()
