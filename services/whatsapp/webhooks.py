@@ -154,6 +154,18 @@ def _handle_messages_change(
     if not isinstance(metadata, dict) or not isinstance(metadata.get("phone_number_id"), str):
         return 0
     phone_number_id = metadata["phone_number_id"]
+    return _enqueue_message_changes(
+        connection, messaging_account_id, phone_number_id, value, digest
+    )
+
+
+def _enqueue_message_changes(
+    connection: Any,
+    messaging_account_id: str,
+    phone_number_id: str,
+    value: dict[str, Any],
+    digest: str,
+) -> int:
     inserted = 0
     messages = value.get("messages")
     if isinstance(messages, list):
