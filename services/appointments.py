@@ -893,7 +893,7 @@ def _resolve_secondary_identity(
     return identity_resolution.get("customer_id"), identity_resolution
 
 
-def _insert_and_build_result(
+def _insert_appointment_row(
     connection,
     *,
     customer_name,
@@ -909,8 +909,12 @@ def _insert_and_build_result(
     idempotency_key,
     clean_external_id,
     resolved_customer_id,
-    identity_resolution,
 ):
+    """Inserta la fila de turno y devuelve el token en claro y su id.
+
+    El token en claro NO se persiste: solo se almacena su SHA-256. Debe
+    invocarse dentro de la transacción del llamador.
+    """
     management_token = secrets.token_urlsafe(32)
     management_token_hash = hashlib.sha256(management_token.encode("utf-8")).hexdigest()
     cursor = connection.execute(
@@ -940,10 +944,28 @@ def _insert_and_build_result(
         ),
     )
     connection.commit()
+    return cursor.lastrowid, management_token
 
+
+def _build_appointment_result(
+    appointment_id,
+    management_token,
+    customer_name,
+    customer_email,
+    service,
+    appointment_date,
+    appointment_time,
+    appointment_end,
+    duration,
+    business_id,
+    resource_id_validated,
+    resolved_customer_id,
+    identity_resolution,
+):
+    """Construye el diccionario de respuesta de creación exitosa."""
     result = {
         "success": True,
-        "appointment_id": cursor.lastrowid,
+        "appointment_id": appointment_id,
         "management_token": management_token,
         "customer_email": customer_email or None,
         "customer_name": customer_name,
@@ -960,6 +982,58 @@ def _insert_and_build_result(
     if identity_resolution is not None:
         result["identity_resolution"] = identity_resolution
     return result
+
+
+def _insert_and_build_result(
+    connection,
+    *,
+    customer_name,
+    normalized_phone,
+    customer_email,
+    service,
+    appointment_date,
+    appointment_time,
+    appointment_end,
+    duration,
+    business_id,
+    resource_id_validated,
+    idempotency_key,
+    clean_external_id,
+    resolved_customer_id,
+    identity_resolution,
+):
+    """Inserta el turno y devuelve la respuesta completa (frontera de `create_appointment`)."""
+    appointment_id, management_token = _insert_appointment_row(
+        connection,
+        customer_name=customer_name,
+        normalized_phone=normalized_phone,
+        customer_email=customer_email,
+        service=service,
+        appointment_date=appointment_date,
+        appointment_time=appointment_time,
+        appointment_end=appointment_end,
+        duration=duration,
+        business_id=business_id,
+        resource_id_validated=resource_id_validated,
+        idempotency_key=idempotency_key,
+        clean_external_id=clean_external_id,
+        resolved_customer_id=resolved_customer_id,
+    )
+    return _build_appointment_result(
+        appointment_id,
+        management_token,
+        customer_name,
+        customer_email,
+        service,
+        appointment_date,
+        appointment_time,
+        appointment_end,
+        duration,
+        business_id,
+        resource_id_validated,
+        resolved_customer_id,
+        identity_resolution,
+    )
 
 
 def _handle_insert_integrity_error(connection, business_id, idempotency_key):
@@ -1870,12 +1944,20 @@ def reschedule_appointment(
     `appointment_id` (incremental y enumerable) NO alcanza y tampoco se
     autoriza por teléfono + nombre: el token es el único factor de gestión.
 
+    `phone` y `customer_name` se aceptan por compatibilidad con la herramienta
+    de IA y con clientes que los envían, pero NO se usan para autorizar ni para
+    validar: se ignoran deliberadamente (el token manda) para que un cambio de
+    nombre o de contacto no pueda usarse como factor alternativo. Se declaran
+    explícitamente no-usadas para que el linter no las marque como residuos.
+
     Valida además: datetime, fecha no pasada, no domingo, horario de atención,
     cupo (slot disponible) y cierre.
 
     Usa BEGIN IMMEDIATE para transacción atómica.
     Hace ROLLBACK si algo falla.
     """
+    # Compatibilidad de firma (IA/clientes): no se usan para autorizar.
+    _ = phone, customer_name
 
     if business_id is None:
         raise ValueError(_BUSINESS_ID_REQUIRED)

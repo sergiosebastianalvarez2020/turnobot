@@ -108,7 +108,15 @@ def send_report_email(
     """Envía un email con un reporte adjunto (PDF o Excel/CSV).
 
     Usa SMTP directamente para poder incluir el adjunto binario.
+
+    `business_id` se acepta por compatibilidad de firma con los clientes que
+    ya lo pasan, pero la entrega no lo usa: el destino es siempre `destination`
+    y el envío va por la configuración SMTP global. Se declara explícitamente
+    no-usada para que el linter no lo marque como residuo.
     """
+    # Compatibilidad de firma: el envío es por SMTP global, no por negocio.
+    _ = business_id
+
     if not smtp_configured():
         return False, "smtp_not_configured"
 

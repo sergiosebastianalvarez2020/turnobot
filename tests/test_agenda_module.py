@@ -23,6 +23,8 @@ from pathlib import Path
 from threading import Barrier
 from unittest import mock
 
+import pytest
+
 import app as application
 import database.database as database
 from database.database import get_connection
@@ -296,6 +298,10 @@ class TestReportsService(AgendaModuleBase):
         pdf = generate_appointment_report_pdf(1)
         self.assertIsInstance(pdf, bytes)
         self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertIn(b"/F2 5 0 R", pdf)
+        # El título usa negrita y está centrado (antes se ignoraban style/align).
+        self.assertIn(b"/F2", pdf)
+        self.assertNotIn(b"/F1 16 Tf", pdf)
 
     def test_generate_excel_report(self):
         _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
@@ -1566,6 +1572,77 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
         for path in post_routes:
             response = client.post(path, json={})
             self.assertIn(response.status_code, (301, 302, 401, 403), path)
+
+
+@pytest.mark.no_pg
+class TestPDFWriterFormatting(unittest.TestCase):
+    """Cubre _PDFWriter sin BD: negrita (style) y alineación (align) reales."""
+
+    def _stream(self, out: bytes) -> str:
+        match = re.search(rb"stream\n(.*?)\nendstream", out, re.S)
+        return match.group(1).decode("latin-1") if match else ""
+
+    def test_bold_uses_helvetica_bold_font(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 16)
+        pdf.cell(0, 12, "Titulo", ln=True, align="C")
+        stream = self._stream(pdf.output())
+        self.assertIn("/F2 16 Tf", stream)
+        self.assertNotIn("/F1 16 Tf", stream)
+
+    def test_regular_uses_helvetica_font(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 11)
+        pdf.cell(0, 8, "Normal", ln=True)
+        stream = self._stream(pdf.output())
+        self.assertIn("/F1 11 Tf", stream)
+
+    def test_center_alignment_offsets_text(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 10)
+        # Celda de ancho 0 alineada a la derecha del área (ancho 0 -> centrado
+        # equivale a desplazar a la mitad del ancho del texto).
+        pdf.cell(0, 8, "Centrado", ln=True, align="C")
+        stream = self._stream(pdf.output())
+        # "Centrado" tiene 9 caracteres x 10pt -> ancho aprox 90; tx = 54 - 45 = 9.
+        self.assertRegex(stream, r"BT /F1 10 Tf 10 TL ([\d.]+) 720 Td \(Centrado\)")
+        tx = float(re.search(r"BT /F1 10 Tf 10 TL ([\d.]+) 720 Td \(Centrado\)", stream).group(1))
+        self.assertLess(tx, 54, "el texto centrado debe empezar antes del margen izquierdo")
+
+    def test_right_alignment_offsets_text(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(100, 8, "Derecha", ln=True, align="R")
+        stream = self._stream(pdf.output())
+        self.assertRegex(stream, r"BT /F1 10 Tf 10 TL ([\d.]+) 720 Td \(Derecha\)")
+        tx = float(re.search(r"BT /F1 10 Tf 10 TL ([\d.]+) 720 Td \(Derecha\)", stream).group(1))
+        # Derecha: tx = 54 + 100 - (7 chars * 10) = 84
+        self.assertAlmostEqual(tx, 84.0, places=1)
+
+    def test_pages_are_emitted(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.cell(0, 8, "Pagina 1")
+        pdf.add_page()
+        pdf.cell(0, 8, "Pagina 2")
+        out = pdf.output()
+        self.assertIn(b"/Count 2", out)
+        self.assertIn(b"(Pagina 1)", out)
+        self.assertIn(b"(Pagina 2)", out)
 
 
 if __name__ == "__main__":

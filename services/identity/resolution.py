@@ -302,6 +302,12 @@ def verify_and_link_customer(
 ) -> dict[str, Any]:
     """Verifica un cliente y crea/actualiza el vínculo con el comercio.
 
+    `consent_source` se conserva como parámetro de la API pública (exportada en
+    `services.identity`) para compatibilidad con llamadas por keyword; el
+    consentimiento real se exige por `consent_purpose` y nunca por el origen
+    declarado por el llamador, por lo que este valor se ignora deliberadamente
+    y se marca explícitamente como no-usado (compatibilidad A-11.40).
+
     El orden lógico es:
     1. Comprobar que el comercio tiene habilitada Identidad TurnoBot.
     2. Validar la existencia y el estado de la identidad.
@@ -333,6 +339,9 @@ def verify_and_link_customer(
         ChannelError: Si la evidencia de verificación es inválida.
     """
     from database.customer_identity import is_identity_enabled
+
+    # Compatibilidad de firma (A-11.40): el origen no autoriza nada; se ignora.
+    _ = consent_source
 
     # 1. Comprobar que el comercio tiene habilitada Identidad TurnoBot
     if not is_identity_enabled(conn, business_id):

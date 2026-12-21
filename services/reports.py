@@ -190,9 +190,10 @@ class _PDFWriter:
     """
 
     def __init__(self) -> None:
-        self._pages: list[list[str]] = [[]]
+        self._pages: list[list[str]] = []
         self._page_num = 1
         self._font = "Helvetica"
+        self._font_style = ""
         self._font_size = 12
         self._y: float = 720.0  # Punto de inicio (alto de página A4 en puntos)
         self._x: float = 54.0  # Margen izquierdo
@@ -204,12 +205,14 @@ class _PDFWriter:
 
     def set_font(self, font: str, style: str, size: int) -> None:
         self._font = font
+        self._font_style = style
         self._font_size = size
 
     def add_page(self) -> None:
+        # Vuelca el contenido acumulado en la página actual antes de abrir otra.
         if self._content:
-            self._pages.append([])
-            self._page_num += 1
+            self._pages.append(self._content)
+            self._content = []
         self._y = 720
         self._x = 54
 
@@ -223,8 +226,15 @@ class _PDFWriter:
         ln: bool = False,
     ) -> None:
         text = _esc_pdf_text(text)
+        if align == "C":
+            tx = self._x + (w - self._font_size * len(text) * 0.5) / 2
+        elif align == "R":
+            tx = self._x + w - self._font_size * len(text)
+        else:
+            tx = self._x
+        font = "/F2" if self._font_style else "/F1"
         self._content.append(
-            f"BT /{self._font} {self._font_size} Tf {self._font_size} TL {self._x} {self._y} Td ({text}) Tj ET"
+            f"BT {font} {self._font_size} Tf {self._font_size} TL {tx} {self._y} Td ({text}) Tj ET"
         )
         if border:
             self._content.append(f"{self._x} {self._y} {w} {h} re S")
@@ -243,31 +253,34 @@ class _PDFWriter:
         objects: list[bytes] = []
         xref_offsets: list[int] = []
 
+        # Todas las páginas: las ya volcadas más el contenido actual.
+        page_contents = self._pages + [self._content]
+
         # Object 1: Catalog
         obj1 = b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
         objects.append(obj1)
         xref_offsets.append(len(header))
 
         # Object 2: Pages
-        kids = " ".join(f"{i + 3} 0 R" for i in range(self._page_num))
-        obj2 = (
-            f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {self._page_num} >>\nendobj\n".encode()
-        )
+        page_count = len(page_contents)
+        kids = " ".join(f"{i + 3} 0 R" for i in range(page_count))
+        obj2 = f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n".encode()
         objects.append(obj2)
         xref_offsets.append(len(header) + sum(len(o) for o in objects[:1]))
 
         # Build page objects and content streams
-        for page_idx in range(self._page_num):
+        for page_idx in range(page_count):
             # Content stream
-            content = "\n".join(self._pages[page_idx] if page_idx < len(self._pages) else [])
+            content = "\n".join(page_contents[page_idx])
             content_stream = f"stream\n{content}\nendstream\n".encode()
             content_len = len(content_stream)
             # Page object references content stream
-            cs_obj_num = 3 + self._page_num + page_idx
+            cs_obj_num = 3 + page_count + page_idx
             page_obj = (
                 f"{3 + page_idx} 0 obj\n"
                 f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-                f"/Contents {cs_obj_num} 0 R /Resources << /Font << /F1 4 0 R >> >> >>\n"
+                f"/Contents {cs_obj_num} 0 R "
+                f"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>\n"
                 f"endobj\n"
             ).encode()
             objects.append(page_obj)
@@ -282,9 +295,14 @@ class _PDFWriter:
             objects.append(cs_obj)
             xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
 
-        # Object 4: Font
+        # Object 4: regular font, Object 5: bold font
         font_obj = b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
         objects.append(font_obj)
+        xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
+        font_obj_bold = (
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n"
+        )
+        objects.append(font_obj_bold)
         xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
 
         # Assemble
