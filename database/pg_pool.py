@@ -2001,9 +2001,9 @@ def _adapt_update_boolean_params(sql: str, params: Any = None) -> tuple[str, Any
 def _update_boolean_value(value: Any) -> Any:
     if isinstance(value, bool):
         return value
-    if value is True or value == 1:
+    if value == 1:
         return True
-    if value is False or value == 0:
+    if value == 0:
         return False
     return value
 

@@ -1211,7 +1211,7 @@ def _validate_weekly_schedule_entry(entry):
         return
 
     ranges = [(morning_start, morning_end), (afternoon_start, afternoon_end)]
-    has_any = any([_validate_schedule_range(start, end) for start, end in ranges])
+    has_any = any(_validate_schedule_range(start, end) for start, end in ranges)
     if not has_any:
         raise ValueError("is_open=True requiere al menos un rango horario")
 
