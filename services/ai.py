@@ -1749,12 +1749,10 @@ NOMBRE DEL NEGOCIO
 {context["business_name"]}
 
 TIPO DE NEGOCIO
-============================================================
 
 {context["business_type"]}
 
 DESCRIPCIÓN DEL NEGOCIO
-============================================================
 
 {context["business_description"]}
 
