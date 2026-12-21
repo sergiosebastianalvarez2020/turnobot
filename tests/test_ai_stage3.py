@@ -1390,9 +1390,9 @@ class TestReservationSecurity:
         """C: Tras mutación confirmada, ask_ai no llama al router nuevamente."""
         import inspect
 
-        from services.ai import ask_ai
+        from services.ai import _run_tool_iteration
 
-        source = inspect.getsource(ask_ai)
+        source = inspect.getsource(_run_tool_iteration)
         assert "confirmed_mutations" in source
         assert "if confirmed_mutations:" in source
 
@@ -1400,21 +1400,22 @@ class TestReservationSecurity:
         """C: Cada herramienta se ejecuta una vez por function_call."""
         import inspect
 
-        from services.ai import ask_ai
+        from services.ai import _execute_function_call, _tool_result_response
 
-        source = inspect.getsource(ask_ai)
+        source = inspect.getsource(_execute_function_call)
+        result_source = inspect.getsource(_tool_result_response)
         assert "execute_tool(" in source
         assert "tool_name, arguments, business_id, session_id" in source
         assert "idempotency_key=idempotency_key" in source
-        assert "confirmed_mutations.add(" in source
+        assert "confirmed_mutations.add(" in result_source
 
     def test_rejected_reservation_not_confirmed(self):
         """C: Reserva rechazada no se confirma."""
         import inspect
 
-        from services.ai import ask_ai
+        from services.ai import _reservation_result_response
 
-        source = inspect.getsource(ask_ai)
+        source = inspect.getsource(_reservation_result_response)
         assert 'result.get("success") is False' in source
         assert "format_reservation_error" in source
 
@@ -1422,11 +1423,40 @@ class TestReservationSecurity:
         """C: Bucle de herramientas ejecuta cada tool una vez por iteración."""
         import inspect
 
-        from services.ai import ask_ai
+        from services.ai import _execute_function_call, _execute_function_calls
 
-        source = inspect.getsource(ask_ai)
-        assert "for function_call in function_calls:" in source
-        assert "result = execute_tool(" in source
+        loop_source = inspect.getsource(_execute_function_calls)
+        call_source = inspect.getsource(_execute_function_call)
+        assert "for function_call in function_calls:" in loop_source
+        assert "result = execute_tool(" in call_source
+
+    def test_public_session_lookup_keeps_business_scope(self):
+        from services.ai import _persist_user_message
+
+        session = {"id": 17, "public_token": "token-17"}
+        with (
+            patch(
+                "services.ai.get_or_create_public_conversation_session_scoped", return_value=session
+            ) as lookup,
+            patch("services.ai.add_conversation_message_scoped"),
+            patch("services.ai.track_question_scoped"),
+        ):
+            result = _persist_user_message("hola", 23, None, None, None, "token-in")
+
+        lookup.assert_called_once_with(23, "token-in")
+        assert result[:2] == (17, "token-17")
+
+    def test_cancel_confirmation_is_deterministic_and_does_not_need_router(self):
+        from services.ai import _tool_result_response
+
+        outcome = _tool_result_response(
+            "cancelar_turno", {}, {"success": True}, 23, 17, "token-17", set()
+        )
+
+        assert outcome["return"][0] == (
+            "Listo. Tu turno fue cancelado correctamente. El horario quedó nuevamente disponible."
+        )
+        assert outcome["return"][1:] == (17, "token-17")
 
 
 HTTP_STATUS_POLICY_CASES = [

@@ -1669,6 +1669,417 @@ def format_customer_appointments(turnos):
 # ============================================================
 
 
+def _get_request_id():
+    try:
+        from flask import g
+
+        return getattr(g, "request_id", None)
+    except Exception:
+        return None
+
+
+def _persist_user_message(
+    message, business_id, customer_phone, customer_name, customer_email, public_token
+):
+    if customer_phone:
+        session = get_or_create_conversation_session_scoped(
+            business_id, customer_phone, customer_name, customer_email
+        )
+    else:
+        session = get_or_create_public_conversation_session_scoped(business_id, public_token)
+    if not session:
+        return None, public_token, False
+
+    session_id = session["id"]
+    if not customer_phone:
+        public_token = session.get("public_token")
+    add_conversation_message_scoped(session_id, business_id, "user", message)
+    track_question_scoped(business_id, message)
+    human_intent_detected = _detect_human_intent(message)
+    if human_intent_detected:
+        request_human_handoff_scoped(session_id, business_id)
+    return session_id, public_token, human_intent_detected
+
+
+def _build_knowledge_text(business_id, message):
+    entries = search_knowledge_scoped(business_id, message, limit=3)
+    if not entries:
+        return ""
+    lines = [
+        f"[INFO NEGOCIO] Pregunta: {entry['question']}\nRespuesta: {entry['answer']}"
+        for entry in entries
+    ]
+    return "\n\n--- CONOCIMIENTO DEL NEGOCIO ---\n\n" + "\n\n".join(lines)
+
+
+def _business_prompt_context(business_id, message, human_intent_detected):
+    settings = get_business_settings_scoped(business_id)
+    timezone_name = settings["timezone"] if settings else DEFAULT_TIMEZONE
+    try:
+        timezone = ZoneInfo(timezone_name)
+    except Exception:
+        timezone_name = DEFAULT_TIMEZONE
+        timezone = ZoneInfo(DEFAULT_TIMEZONE)
+    now = datetime.now(timezone)
+    human_note = ""
+    if human_intent_detected:
+        human_note = "\n\n--- NOTA: El cliente ha solicitado hablar con una persona. La derivación ya fue registrada. Informa al cliente que una persona se pondrá en contacto con él. ---"
+    return {
+        "business_name": settings["business_name"] if settings else "Mi negocio",
+        "business_type": settings["business_type"] if settings else "Negocio",
+        "business_description": settings["business_description"] if settings else "",
+        "timezone_name": timezone_name,
+        "current_date": now.strftime("%Y-%m-%d"),
+        "current_day": now.strftime("%A"),
+        "services_text": get_services_prompt(business_id),
+        "business_hours_text": get_business_hours_prompt(business_id),
+        "knowledge_text": _build_knowledge_text(business_id, message),
+        "human_intent_note": human_note,
+    }
+
+
+def _build_instructions(context):
+    return f"""
+{SYSTEM_PROMPT}
+
+============================================================
+NOMBRE DEL NEGOCIO
+============================================================
+
+{context["business_name"]}
+
+TIPO DE NEGOCIO
+============================================================
+
+{context["business_type"]}
+
+DESCRIPCIÓN DEL NEGOCIO
+============================================================
+
+{context["business_description"]}
+
+============================================================
+SERVICIOS ACTUALES
+============================================================
+
+{context["services_text"]}
+
+============================================================
+HORARIOS ACTUALES
+============================================================
+
+{context["business_hours_text"]}
+{context["knowledge_text"]}
+{context["human_intent_note"]}
+
+============================================================
+FECHA ACTUAL
+============================================================
+
+{context["current_date"]}
+
+DÍA ACTUAL:
+
+{context["current_day"]}
+
+ZONA HORARIA:
+
+{context["timezone_name"]}
+
+Utilizá esta fecha para interpretar:
+"hoy", "mañana", "pasado mañana",
+días de la semana y fechas relativas.
+"""
+
+
+def _build_generate_config(instructions):
+    return types.GenerateContentConfig(
+        system_instruction=instructions,
+        tools=[BARBERIA_TOOL],
+        temperature=0.2,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+
+
+def _generate_with_router(contents, config, request_id, business_id, idempotency_key, log_prefix):
+    response, attempt, error_info = ai_router.generate(
+        contents,
+        config,
+        request_id=request_id,
+        business_id=business_id,
+        idempotency_key=idempotency_key,
+    )
+    if response is None:
+        category, error_type = error_info or ("unknown", "UnknownError")
+        if log_prefix:
+            logger.error(
+                "Router falló durante tool-calling loop tras %d intento(s): category=%s error_type=%s",
+                attempt,
+                category,
+                error_type,
+            )
+        else:
+            logger.error(
+                "Router falló tras %d intento(s): category=%s error_type=%s",
+                attempt,
+                category,
+                error_type,
+            )
+    return response
+
+
+def _extract_function_calls(response):
+    if not response.candidates or not response.candidates[0].content:
+        return []
+    return [
+        part.function_call for part in response.candidates[0].content.parts if part.function_call
+    ]
+
+
+def _assistant_text_response(
+    response, confirmed_mutations, session_id, business_id, public_token, request_id, iteration
+):
+    try:
+        safe_text = _safe_text_response(response.text, confirmed_mutations)
+        logger.info(
+            "ask_ai_complete request_id=%s business_id=%s tool_iterations=%d",
+            request_id or "-",
+            business_id or "-",
+            iteration,
+        )
+        if session_id:
+            add_conversation_message_scoped(session_id, business_id, "assistant", safe_text)
+            if _detect_needs_human(safe_text):
+                request_human_handoff_scoped(session_id, business_id)
+        return safe_text, session_id, public_token
+    except Exception:
+        logger.exception("No se pudo obtener texto de Gemini.")
+        return "Disculpá, no pude generar una respuesta.", session_id, public_token
+
+
+def _reservation_result_response(
+    tool_name, arguments, result, business_id, session_id, public_token
+):
+    if tool_name == "reservar_turno" and result.get("success") is True:
+        confirmation = format_reservation_confirmation(
+            nombre=arguments["nombre"],
+            servicio=arguments["servicio"],
+            fecha=arguments["fecha"],
+            hora=arguments["hora"],
+            business_id=business_id,
+            resource_nombre=result.get("resource_nombre"),
+        )
+        return {"return": (confirmation, session_id, public_token)}
+    if tool_name == "reservar_turno" and result.get("success") is False:
+        return {"return": (format_reservation_error(arguments, result), session_id, public_token)}
+    return None
+
+
+def _confirmed_mutation_response(tool_name, result, business_id, session_id, public_token):
+    if tool_name == "cancelar_turno" and result.get("success") is True:
+        logger.info("CANCELACIÓN CONFIRMADA.")
+        return {"return": (format_cancellation_confirmation(), session_id, public_token)}
+    if tool_name == "reprogramar_turno" and result.get("success") is True:
+        logger.info("REPROGRAMACIÓN CONFIRMADA.")
+        confirmation = format_reschedule_confirmation(
+            fecha=result["nueva_fecha"], hora=result["nueva_hora"], business_id=business_id
+        )
+        return {"return": (confirmation, session_id, public_token)}
+    return None
+
+
+def _failed_mutation_response(tool_name, result, session_id, public_token):
+    if tool_name not in {"cancelar_turno", "reprogramar_turno"}:
+        return None
+    if result.get("success") is not False:
+        return None
+    if result.get("reason") == "missing_management_token":
+        return {
+            "part": types.Part.from_function_response(name=tool_name, response={"result": result})
+        }
+    if tool_name == "cancelar_turno":
+        logger.info("CANCELACIÓN FALLIDA.")
+        action = "cancelar"
+    else:
+        logger.info("REPROGRAMACIÓN FALLIDA.")
+        action = "reprogramar"
+    message = result.get("message")
+    default = f"Disculpá, no se pudo {action} el turno. Verificá los datos e intentá nuevamente."
+    return {"return": (f"Disculpá, {message}" if message else default, session_id, public_token)}
+
+
+def _invalid_mutation_response(tool_name, result, session_id, public_token):
+    if tool_name not in _MUTATING_TOOLS or isinstance(result.get("success"), bool):
+        return None
+    logger.error(
+        "Herramienta mutadora %s devolvió un resultado sin 'success' booleano; "
+        "no se confirma la operación ni se alimenta el resultado a Gemini.",
+        tool_name,
+    )
+    return {
+        "return": (
+            "Disculpá, no se pudo confirmar la operación en este momento. "
+            "Por favor, verificá los datos e intentá nuevamente.",
+            session_id,
+            public_token,
+        )
+    }
+
+
+def _tool_result_response(
+    tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
+):
+    if (
+        tool_name == "buscar_turnos_cliente"
+        and result.get("success") is True
+        and not result.get("turnos")
+    ):
+        return {"return": (format_customer_appointments([]), session_id, public_token)}
+    outcome = _reservation_result_response(
+        tool_name, arguments, result, business_id, session_id, public_token
+    )
+    if outcome:
+        if result.get("success") is True:
+            confirmed_mutations.add(tool_name)
+            logger.info("RESERVA CONFIRMADA. No se realiza una segunda llamada a Gemini.")
+        return outcome
+    outcome = _confirmed_mutation_response(tool_name, result, business_id, session_id, public_token)
+    if outcome:
+        confirmed_mutations.add(tool_name)
+        return outcome
+    outcome = _failed_mutation_response(tool_name, result, session_id, public_token)
+    if outcome:
+        return outcome
+    outcome = _invalid_mutation_response(tool_name, result, session_id, public_token)
+    if outcome:
+        return outcome
+    return {"part": types.Part.from_function_response(name=tool_name, response={"result": result})}
+
+
+def _execute_function_call(
+    function_call, business_id, session_id, idempotency_key, public_token, confirmed_mutations
+):
+    tool_name = function_call.name
+    arguments = dict(function_call.args or {})
+    logger.info("Herramienta solicitada: %s", tool_name)
+    try:
+        result = execute_tool(
+            tool_name, arguments, business_id, session_id, idempotency_key=idempotency_key
+        )
+    except Exception:
+        logger.exception("Error ejecutando herramienta.")
+        result = {"success": False, "error": "No se pudo procesar la respuesta del servicio de IA."}
+    logger.info(
+        "Resultado de %s: success=%s reason=%s",
+        tool_name,
+        result.get("success"),
+        result.get("reason"),
+    )
+    return _tool_result_response(
+        tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
+    )
+
+
+def _execute_function_calls(
+    function_calls, business_id, session_id, idempotency_key, public_token, confirmed_mutations
+):
+    parts = []
+    for function_call in function_calls:
+        outcome = _execute_function_call(
+            function_call,
+            business_id,
+            session_id,
+            idempotency_key,
+            public_token,
+            confirmed_mutations,
+        )
+        if "return" in outcome:
+            return outcome["return"], None
+        parts.append(outcome["part"])
+    return None, parts
+
+
+def _run_tool_iteration(
+    response,
+    contents,
+    config,
+    request_id,
+    business_id,
+    session_id,
+    public_token,
+    idempotency_key,
+    confirmed_mutations,
+    iteration,
+):
+    function_calls = _extract_function_calls(response)
+    if not function_calls:
+        return _assistant_text_response(
+            response,
+            confirmed_mutations,
+            session_id,
+            business_id,
+            public_token,
+            request_id,
+            iteration,
+        ), None
+    if response.candidates:
+        contents.append(response.candidates[0].content)
+    result, parts = _execute_function_calls(
+        function_calls, business_id, session_id, idempotency_key, public_token, confirmed_mutations
+    )
+    if result:
+        return result, None
+    if confirmed_mutations:
+        return (
+            "Su operación se procesó correctamente. Si no recibe la confirmación completa, verifique su estado contactando al negocio.",
+            session_id,
+            public_token,
+        ), None
+    contents.append(types.Content(role="user", parts=parts))
+    response = _generate_with_router(
+        contents, config, request_id, business_id, idempotency_key, "durante tool-calling loop"
+    )
+    if response is None:
+        return ai_router.contingency_message(), None
+    return None, response
+
+
+def _run_tool_loop(
+    response, contents, config, request_id, business_id, session_id, public_token, idempotency_key
+):
+    confirmed_mutations = set()
+    for iteration in range(1, MAX_TOOL_ITERATIONS + 2):
+        logger.info(
+            "tool_loop request_id=%s business_id=%s iteration=%d",
+            request_id or "-",
+            business_id or "-",
+            iteration,
+        )
+        if iteration > MAX_TOOL_ITERATIONS:
+            logger.error("Se alcanzó el límite de iteraciones.")
+            return (
+                "Disculpá, estoy teniendo dificultades para resolver tu consulta. Por favor, intentá nuevamente.",
+                session_id,
+                public_token,
+            )
+        result, next_response = _run_tool_iteration(
+            response,
+            contents,
+            config,
+            request_id,
+            business_id,
+            session_id,
+            public_token,
+            idempotency_key,
+            confirmed_mutations,
+            iteration,
+        )
+        if result:
+            return result
+        response = next_response
+
+
 def ask_ai(
     message,
     conversation=None,
@@ -1679,477 +2090,29 @@ def ask_ai(
     public_token=None,
     idempotency_key=None,
 ):
-
-    request_id = None
-    try:
-        from flask import g
-
-        request_id = getattr(g, "request_id", None)
-    except Exception:
-        pass
-
+    request_id = _get_request_id()
     if business_id is None:
         return "Disculpá, no se pudo identificar el negocio solicitado.", None, None
-
-    if conversation is None:
-        conversation = []
-
-    # ========================================================
-    # PERSISTENCIA DE CONVERSACIÓN
-    # ========================================================
-
-    session = None
-    session_id = None
-    # Preserve the anonymous visitor token supplied by the public route. The
-    # route derives it from Flask's signed session, scoped to the business.
-    human_intent_detected = False
-    if customer_phone:
-        session = get_or_create_conversation_session_scoped(
-            business_id, customer_phone, customer_name, customer_email
-        )
-        if session:
-            session_id = session["id"]
-            # Guardar mensaje del usuario
-            add_conversation_message_scoped(session_id, business_id, "user", message)
-            # Registrar pregunta para analytics
-            track_question_scoped(business_id, message)
-            # Detectar intención de hablar con humano
-            if _detect_human_intent(message):
-                human_intent_detected = True
-                request_human_handoff_scoped(session_id, business_id)
-    else:
-        session = get_or_create_public_conversation_session_scoped(business_id, public_token)
-        if session:
-            session_id = session["id"]
-            public_token = session.get("public_token")
-            # Guardar mensaje del usuario
-            add_conversation_message_scoped(session_id, business_id, "user", message)
-            # Registrar pregunta para analytics
-            track_question_scoped(business_id, message)
-            # Detectar intención de hablar con humano
-            if _detect_human_intent(message):
-                human_intent_detected = True
-                request_human_handoff_scoped(session_id, business_id)
-
-    # ========================================================
-    # FECHA ACTUAL
-    # ========================================================
-
-    settings = get_business_settings_scoped(business_id)
-    business_name = settings["business_name"] if settings else "Mi negocio"
-    business_type = settings["business_type"] if settings else "Negocio"
-    business_description = settings["business_description"] if settings else ""
-    timezone_name = settings["timezone"] if settings else DEFAULT_TIMEZONE
-    try:
-        timezone = ZoneInfo(timezone_name)
-    except Exception:
-        timezone_name = DEFAULT_TIMEZONE
-        timezone = ZoneInfo(DEFAULT_TIMEZONE)
-
-    now = datetime.now(timezone)
-
-    current_date = now.strftime("%Y-%m-%d")
-
-    current_day = now.strftime("%A")
-
-    # ========================================================
-    # INSTRUCCIONES
-    # ========================================================
-
-    services_text = get_services_prompt(business_id)
-    business_hours_text = get_business_hours_prompt(business_id)
-
-    # Buscar conocimiento relevante del negocio para la pregunta del usuario
-    knowledge_entries = search_knowledge_scoped(business_id, message, limit=3)
-    knowledge_text = ""
-    if knowledge_entries:
-        knowledge_lines = []
-        for entry in knowledge_entries:
-            knowledge_lines.append(
-                f"[INFO NEGOCIO] Pregunta: {entry['question']}\nRespuesta: {entry['answer']}"
-            )
-        knowledge_text = "\n\n--- CONOCIMIENTO DEL NEGOCIO ---\n\n" + "\n\n".join(knowledge_lines)
-
-    human_intent_note = ""
-    if human_intent_detected:
-        human_intent_note = "\n\n--- NOTA: El cliente ha solicitado hablar con una persona. La derivación ya fue registrada. Informa al cliente que una persona se pondrá en contacto con él. ---"
-
-    instructions = f"""
-{SYSTEM_PROMPT}
-
-============================================================
-NOMBRE DEL NEGOCIO
-============================================================
-
-{business_name}
-
-TIPO DE NEGOCIO
-
-{business_type}
-
-DESCRIPCIÓN DEL NEGOCIO
-
-{business_description}
-
-============================================================
-SERVICIOS ACTUALES
-============================================================
-
-{services_text}
-
-============================================================
-HORARIOS ACTUALES
-============================================================
-
-{business_hours_text}
-{knowledge_text}
-{human_intent_note}
-
-============================================================
-FECHA ACTUAL
-============================================================
-
-{current_date}
-
-DÍA ACTUAL:
-
-{current_day}
-
-ZONA HORARIA:
-
-{timezone_name}
-
-Utilizá esta fecha para interpretar:
-"hoy", "mañana", "pasado mañana",
-días de la semana y fechas relativas.
-"""
-
-    # ========================================================
-    # CONSTRUIR HISTORIAL
-    # ========================================================
-
-    contents = build_contents(conversation, message)
-    contents = truncate_history_by_total_chars(contents)
-
-    # ========================================================
-    # CONFIGURACIÓN GEMINI
-    # ========================================================
-
-    config = types.GenerateContentConfig(
-        system_instruction=instructions,
-        tools=[BARBERIA_TOOL],
-        temperature=0.2,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
-        automatic_function_calling=(types.AutomaticFunctionCallingConfig(disable=True)),
+    conversation = conversation or []
+    session_id, public_token, human_intent_detected = _persist_user_message(
+        message, business_id, customer_phone, customer_name, customer_email, public_token
     )
-
-    # ========================================================
-    # PRIMERA LLAMADA
-    # ========================================================
-
-    response, attempt, error_info = ai_router.generate(
+    context = _business_prompt_context(business_id, message, human_intent_detected)
+    contents = truncate_history_by_total_chars(build_contents(conversation, message))
+    config = _build_generate_config(_build_instructions(context))
+    response = _generate_with_router(contents, config, request_id, business_id, idempotency_key, "")
+    if response is None:
+        return ai_router.contingency_message(), session_id, public_token
+    return _run_tool_loop(
+        response,
         contents,
         config,
-        request_id=request_id,
-        business_id=business_id,
-        idempotency_key=idempotency_key,
+        request_id,
+        business_id,
+        session_id,
+        public_token,
+        idempotency_key,
     )
-
-    if response is None:
-        category, error_type = error_info or ("unknown", "UnknownError")
-        logger.error(
-            "Router falló tras %d intento(s): category=%s error_type=%s",
-            attempt,
-            category,
-            error_type,
-        )
-        return ai_router.contingency_message(), session_id, public_token
-
-    # ========================================================
-    # CICLO DE HERRAMIENTAS
-    # ========================================================
-
-    confirmed_mutations = set()
-
-    iteration = 0
-
-    while True:
-        iteration += 1
-
-        logger.info(
-            "tool_loop request_id=%s business_id=%s iteration=%d",
-            request_id or "-",
-            business_id or "-",
-            iteration,
-        )
-
-        if iteration > MAX_TOOL_ITERATIONS:
-            logger.error("Se alcanzó el límite de iteraciones.")
-
-            return (
-                "Disculpá, estoy teniendo dificultades "
-                "para resolver tu consulta. "
-                "Por favor, intentá nuevamente.",
-                session_id,
-                public_token,
-            )
-
-        function_calls = []
-
-        # ----------------------------------------------------
-        # DETECTAR FUNCTION CALLS
-        # ----------------------------------------------------
-
-        if response.candidates:
-            candidate = response.candidates[0]
-
-            if candidate.content:
-                for part in candidate.content.parts:
-                    if part.function_call:
-                        function_calls.append(part.function_call)
-
-        # ----------------------------------------------------
-        # SIN HERRAMIENTAS
-        # ----------------------------------------------------
-
-        if not function_calls:
-            try:
-                response_text = response.text
-                safe_text = _safe_text_response(response_text, confirmed_mutations)
-
-                logger.info(
-                    "ask_ai_complete request_id=%s business_id=%s tool_iterations=%d",
-                    request_id or "-",
-                    business_id or "-",
-                    iteration,
-                )
-
-                # Guardar respuesta del asistente
-                if session_id:
-                    add_conversation_message_scoped(session_id, business_id, "assistant", safe_text)
-                    # Detectar si la respuesta indica necesidad de humano
-                    if _detect_needs_human(safe_text):
-                        request_human_handoff_scoped(session_id, business_id)
-
-                return safe_text, session_id, public_token
-
-            except Exception:
-                logger.exception("No se pudo obtener texto de Gemini.")
-
-                return ("Disculpá, no pude generar una respuesta.", session_id, public_token)
-
-        # ----------------------------------------------------
-        # GUARDAR RESPUESTA DEL MODELO
-        # ----------------------------------------------------
-
-        if response.candidates:
-            contents.append(response.candidates[0].content)
-
-        # ====================================================
-        # EJECUTAR HERRAMIENTAS
-        # ====================================================
-
-        function_response_parts = []
-
-        for function_call in function_calls:
-            tool_name = function_call.name
-
-            arguments = dict(function_call.args or {})
-
-            logger.info("Herramienta solicitada: %s", tool_name)
-
-            # ------------------------------------------------
-            # EJECUTAR
-            # ------------------------------------------------
-
-            try:
-                result = execute_tool(
-                    tool_name, arguments, business_id, session_id, idempotency_key=idempotency_key
-                )
-
-            except Exception:
-                logger.exception("Error ejecutando herramienta.")
-
-                result = {
-                    "success": False,
-                    "error": "No se pudo procesar la respuesta del servicio de IA.",
-                }
-
-            logger.info(
-                "Resultado de %s: success=%s reason=%s",
-                tool_name,
-                result.get("success"),
-                result.get("reason"),
-            )
-
-            if (
-                tool_name == "buscar_turnos_cliente"
-                and result.get("success") is True
-                and not result.get("turnos")
-            ):
-                return format_customer_appointments([]), session_id, public_token
-
-            # =================================================
-            # RESERVA CONFIRMADA
-            # =================================================
-
-            if tool_name == "reservar_turno" and result.get("success") is True:
-                confirmed_mutations.add("reservar_turno")
-
-                logger.info("RESERVA CONFIRMADA. No se realiza una segunda llamada a Gemini.")
-
-                return (
-                    format_reservation_confirmation(
-                        nombre=arguments["nombre"],
-                        servicio=arguments["servicio"],
-                        fecha=arguments["fecha"],
-                        hora=arguments["hora"],
-                        business_id=business_id,
-                        resource_nombre=result.get("resource_nombre"),
-                    ),
-                    session_id,
-                    public_token,
-                )
-
-            # =================================================
-            # RESERVA FALLIDA
-            # =================================================
-
-            if tool_name == "reservar_turno" and result.get("success") is False:
-                return format_reservation_error(arguments, result), session_id, public_token
-
-            # =================================================
-            # CANCELACIÓN CONFIRMADA
-            # =================================================
-
-            if tool_name == "cancelar_turno" and result.get("success") is True:
-                confirmed_mutations.add("cancelar_turno")
-
-                logger.info("CANCELACIÓN CONFIRMADA.")
-
-                return format_cancellation_confirmation(), session_id, public_token
-
-            if (
-                tool_name == "cancelar_turno"
-                and result.get("success") is False
-                and result.get("reason") != "missing_management_token"
-            ):
-                logger.info("CANCELACIÓN FALLIDA.")
-
-                msg = result.get("message")
-                if msg:
-                    return f"Disculpá, {msg}", session_id, public_token
-                return (
-                    "Disculpá, no se pudo cancelar el turno. "
-                    "Verificá los datos e intentá nuevamente.",
-                    session_id,
-                    public_token,
-                )
-
-            # =================================================
-            # REPROGRAMACIÓN CONFIRMADA
-            # =================================================
-
-            if tool_name == "reprogramar_turno" and result.get("success") is True:
-                confirmed_mutations.add("reprogramar_turno")
-
-                logger.info("REPROGRAMACIÓN CONFIRMADA.")
-
-                return (
-                    format_reschedule_confirmation(
-                        fecha=result["nueva_fecha"],
-                        hora=result["nueva_hora"],
-                        business_id=business_id,
-                    ),
-                    session_id,
-                    public_token,
-                )
-
-            if (
-                tool_name == "reprogramar_turno"
-                and result.get("success") is False
-                and result.get("reason") != "missing_management_token"
-            ):
-                logger.info("REPROGRAMACIÓN FALLIDA.")
-
-                msg = result.get("message")
-                if msg:
-                    return f"Disculpá, {msg}", session_id, public_token
-                return (
-                    "Disculpá, no se pudo reprogramar el turno. "
-                    "Verificá los datos e intentá nuevamente.",
-                    session_id,
-                    public_token,
-                )
-
-            # =================================================
-            # RESPUESTAS DIRECTAS DE BÚSQUEDA
-            #
-            # En este punto dejamos que Gemini utilice
-            # los resultados para continuar la conversación.
-            # =================================================
-
-            if tool_name in _MUTATING_TOOLS and not isinstance(result.get("success"), bool):
-                logger.error(
-                    "Herramienta mutadora %s devolvió un resultado sin "
-                    "'success' booleano; no se confirma la operación ni se "
-                    "alimenta el resultado a Gemini.",
-                    tool_name,
-                )
-                return (
-                    "Disculpá, no se pudo confirmar la operación en este momento. "
-                    "Por favor, verificá los datos e intentá nuevamente.",
-                    session_id,
-                    public_token,
-                )
-
-            function_response_parts.append(
-                types.Part.from_function_response(name=tool_name, response={"result": result})
-            )
-
-        # ====================================================
-        # DEVOLVER RESULTADOS A GEMINI
-        # ====================================================
-
-        if function_response_parts:
-            contents.append(types.Content(role="user", parts=function_response_parts))
-
-        # ====================================================
-        # CONTINUAR CON GEMINI
-        # ====================================================
-
-        # Si se confirmó una mutación (reserva, cancelación, reprogramación)
-        # en alguna iteración previa del ciclo de herramientas, no volver a
-        # llamar al router. Retornar inmediatamente con la confirmación
-        # determinística ya generada. Esto evita que un fallo del router
-        # posterior a una operación exitosa haga que el usuario reciba una
-        # contingencia en lugar de la confirmación de su operación.
-        if confirmed_mutations:
-            return (
-                "Su operación se procesó correctamente. "
-                "Si no recibe la confirmación completa, verifique su estado "
-                "contactando al negocio.",
-                session_id,
-                public_token,
-            )
-
-        response, attempt, error_info = ai_router.generate(
-            contents,
-            config,
-            request_id=request_id,
-            business_id=business_id,
-            idempotency_key=idempotency_key,
-        )
-
-        if response is None:
-            category, error_type = error_info or ("unknown", "UnknownError")
-            logger.error(
-                "Router falló durante tool-calling loop tras %d intento(s): category=%s error_type=%s",
-                attempt,
-                category,
-                error_type,
-            )
-            return ai_router.contingency_message(), session_id, public_token
 
 
 def _detect_needs_human(text):
