@@ -476,6 +476,20 @@ def _init_postgresql():
         connection.close()
 
 
+def _provision_business_slug(connection, slug, base_slug):
+    if slug is not None:
+        if connection.execute("SELECT 1 FROM businesses WHERE slug = ?", (slug,)).fetchone():
+            connection.rollback()
+            raise ValueError("slug ya existe")
+        return slug
+    final_slug = base_slug
+    suffix = 2
+    while connection.execute("SELECT 1 FROM businesses WHERE slug = ?", (final_slug,)).fetchone():
+        final_slug = f"{base_slug}-{suffix}"
+        suffix += 1
+    return final_slug
+
+
 def create_business_with_owner(name, email, password=None, slug=None):
     """Provisiona un negocio completo en una única transacción.
 
@@ -511,19 +525,7 @@ def create_business_with_owner(name, email, password=None, slug=None):
     connection = get_connection()
     try:
         connection.execute(_BEGIN_IMMEDIATE)
-        if slug is not None:
-            if connection.execute("SELECT 1 FROM businesses WHERE slug = ?", (slug,)).fetchone():
-                connection.rollback()
-                raise ValueError("slug ya existe")
-            final_slug = slug
-        else:
-            final_slug = base_slug
-            suffix = 2
-            while connection.execute(
-                "SELECT 1 FROM businesses WHERE slug = ?", (final_slug,)
-            ).fetchone():
-                final_slug = f"{base_slug}-{suffix}"
-                suffix += 1
+        final_slug = _provision_business_slug(connection, slug, base_slug if slug is None else None)
 
         business_cursor = connection.execute(
             """INSERT INTO businesses (name, slug, active, pending, created_at)
@@ -1170,6 +1172,18 @@ def _parse_schedule_time(value):
     return hh * 60 + mm
 
 
+def _validate_schedule_range(start_val, end_val):
+    if not start_val and not end_val:
+        return False
+    if not start_val or not end_val:
+        raise ValueError("rango incompleto: falta start o end")
+    start = _parse_schedule_time(start_val)
+    end = _parse_schedule_time(end_val)
+    if start >= end:
+        raise ValueError(f"start debe ser < end: {start_val!r} >= {end_val!r}")
+    return True
+
+
 def _validate_weekly_schedule_entry(entry):
     """Valida una entrada de horario semanal antes de persistir.
 
@@ -1197,16 +1211,7 @@ def _validate_weekly_schedule_entry(entry):
         return
 
     ranges = [(morning_start, morning_end), (afternoon_start, afternoon_end)]
-    has_any = False
-    for start_val, end_val in ranges:
-        if start_val or end_val:
-            has_any = True
-            if not start_val or not end_val:
-                raise ValueError("rango incompleto: falta start o end")
-            s = _parse_schedule_time(start_val)
-            e = _parse_schedule_time(end_val)
-            if s >= e:
-                raise ValueError(f"start debe ser < end: {start_val!r} >= {end_val!r}")
+    has_any = any([_validate_schedule_range(start, end) for start, end in ranges])
     if not has_any:
         raise ValueError("is_open=True requiere al menos un rango horario")
 

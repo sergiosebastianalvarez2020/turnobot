@@ -514,6 +514,100 @@ def _verify_foreign_keys_pg(conn: psycopg.Connection) -> list[str]:
     return problems
 
 
+def _run_dry_migration(sqlite_conn, tables, report):
+    logger.info("Modo DRY-RUN: no se modificarán datos en PostgreSQL.")
+    for table_name in tables:
+        if table_name in SEED_TABLES:
+            result = TableMigrationResult(
+                table_name=table_name, rows_read=0, rows_inserted=0, rows_skipped=0, error=None
+            )
+            report.table_results.append(result)
+            logger.info("Tabla %s omitida (seed del esquema PG).", table_name)
+            continue
+        try:
+            row = sqlite_conn.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()
+            count = row[0] if row else 0
+            report.total_rows_read += count
+            result = TableMigrationResult(
+                table_name=table_name, rows_read=count, rows_inserted=count, rows_skipped=0
+            )
+            report.table_results.append(result)
+            report.tables_migrated += 1
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                result = TableMigrationResult(
+                    table_name=table_name,
+                    rows_read=0,
+                    rows_inserted=0,
+                    rows_skipped=0,
+                    error=f"Tabla no existe en SQLite: {table_name}",
+                )
+                report.table_results.append(result)
+                report.errors.append(f"{table_name}: {result.error}")
+            else:
+                raise
+
+
+def _write_tables(sqlite_conn, pg_conn, tables, batch_size, report):
+    for table_name in tables:
+        if table_name in SEED_TABLES:
+            result = TableMigrationResult(
+                table_name=table_name, rows_read=0, rows_inserted=0, rows_skipped=0, error=None
+            )
+            report.table_results.append(result)
+            logger.info("Tabla %s omitida (seed del esquema PG).", table_name)
+            continue
+        try:
+            result = _migrate_table(sqlite_conn, pg_conn, table_name, batch_size=batch_size)
+            report.table_results.append(result)
+            if result.rows_read > 0:
+                report.tables_migrated += 1
+            report.total_rows_read += result.rows_read
+            report.total_rows_inserted += result.rows_inserted
+            report.total_rows_skipped += result.rows_skipped
+        except sqlite3.OperationalError as e:
+            if "no such table" in str(e).lower():
+                result = TableMigrationResult(
+                    table_name=table_name,
+                    rows_read=0,
+                    rows_inserted=0,
+                    rows_skipped=0,
+                    error=f"Tabla no existe en SQLite: {table_name}",
+                )
+                report.table_results.append(result)
+                report.errors.append(f"{table_name}: {result.error}")
+                raise MigrationError(f"Tabla no existe en SQLite: {table_name}") from e
+            raise
+
+
+def _run_write_migration(sqlite_conn, pg_conn, tables, batch_size, report):
+    pg_conn.execute("BEGIN")
+    try:
+        _write_tables(sqlite_conn, pg_conn, tables, batch_size, report)
+
+        _migrate_self_fks(sqlite_conn, pg_conn, tables)
+
+        seq_messages = _reset_sequences_pg(pg_conn, tables)
+        for msg in seq_messages:
+            logger.debug("Sequence: %s", msg)
+
+        fk_problems = _verify_foreign_keys_pg(pg_conn)
+        if fk_problems:
+            raise MigrationError(f"Problemas de integridad de FKs: {fk_problems}")
+
+        pg_conn.commit()
+        logger.info(
+            "Migración completada: %d tablas, %d filas",
+            report.tables_migrated,
+            report.total_rows_inserted,
+        )
+    except Exception as e:
+        pg_conn.rollback()
+        logger.exception("Migración falló, rollback completo: %s", e)
+        report.errors.append(f"Rollback ejecutado. Error original: {e}")
+        raise MigrationError(f"Migración falló y fue revertida: {e}") from e
+
+
 def migrate_sqlite_to_postgres(
     sqlite_db_path: str | Path,
     pg_conninfo: str,
@@ -572,106 +666,9 @@ def migrate_sqlite_to_postgres(
                 )
 
             if dry_run:
-                logger.info("Modo DRY-RUN: no se modificarán datos en PostgreSQL.")
-                for table_name in tables:
-                    if table_name in SEED_TABLES:
-                        result = TableMigrationResult(
-                            table_name=table_name,
-                            rows_read=0,
-                            rows_inserted=0,
-                            rows_skipped=0,
-                            error=None,
-                        )
-                        report.table_results.append(result)
-                        logger.info("Tabla %s omitida (seed del esquema PG).", table_name)
-                        continue
-                    try:
-                        row = sqlite_conn.execute(f'SELECT COUNT(*) FROM "{table_name}"').fetchone()
-                        count = row[0] if row else 0
-                        report.total_rows_read += count
-                        result = TableMigrationResult(
-                            table_name=table_name,
-                            rows_read=count,
-                            rows_inserted=count,
-                            rows_skipped=0,
-                        )
-                        report.table_results.append(result)
-                        report.tables_migrated += 1
-                    except sqlite3.OperationalError as e:
-                        if "no such table" in str(e).lower():
-                            result = TableMigrationResult(
-                                table_name=table_name,
-                                rows_read=0,
-                                rows_inserted=0,
-                                rows_skipped=0,
-                                error=f"Tabla no existe en SQLite: {table_name}",
-                            )
-                            report.table_results.append(result)
-                            report.errors.append(f"{table_name}: {result.error}")
-                        else:
-                            raise
+                _run_dry_migration(sqlite_conn, tables, report)
             else:
-                pg_conn.execute("BEGIN")
-                try:
-                    for table_name in tables:
-                        if table_name in SEED_TABLES:
-                            result = TableMigrationResult(
-                                table_name=table_name,
-                                rows_read=0,
-                                rows_inserted=0,
-                                rows_skipped=0,
-                                error=None,
-                            )
-                            report.table_results.append(result)
-                            logger.info("Tabla %s omitida (seed del esquema PG).", table_name)
-                            continue
-                        try:
-                            result = _migrate_table(
-                                sqlite_conn, pg_conn, table_name, batch_size=batch_size
-                            )
-                            report.table_results.append(result)
-                            if result.rows_read > 0:
-                                report.tables_migrated += 1
-                            report.total_rows_read += result.rows_read
-                            report.total_rows_inserted += result.rows_inserted
-                            report.total_rows_skipped += result.rows_skipped
-                        except sqlite3.OperationalError as e:
-                            if "no such table" in str(e).lower():
-                                result = TableMigrationResult(
-                                    table_name=table_name,
-                                    rows_read=0,
-                                    rows_inserted=0,
-                                    rows_skipped=0,
-                                    error=f"Tabla no existe en SQLite: {table_name}",
-                                )
-                                report.table_results.append(result)
-                                report.errors.append(f"{table_name}: {result.error}")
-                                raise MigrationError(
-                                    f"Tabla no existe en SQLite: {table_name}"
-                                ) from e
-                            raise
-
-                    _migrate_self_fks(sqlite_conn, pg_conn, tables)
-
-                    seq_messages = _reset_sequences_pg(pg_conn, tables)
-                    for msg in seq_messages:
-                        logger.debug("Sequence: %s", msg)
-
-                    fk_problems = _verify_foreign_keys_pg(pg_conn)
-                    if fk_problems:
-                        raise MigrationError(f"Problemas de integridad de FKs: {fk_problems}")
-
-                    pg_conn.commit()
-                    logger.info(
-                        "Migración completada: %d tablas, %d filas",
-                        report.tables_migrated,
-                        report.total_rows_inserted,
-                    )
-                except Exception as e:
-                    pg_conn.rollback()
-                    logger.exception("Migración falló, rollback completo: %s", e)
-                    report.errors.append(f"Rollback ejecutado. Error original: {e}")
-                    raise MigrationError(f"Migración falló y fue revertida: {e}") from e
+                _run_write_migration(sqlite_conn, pg_conn, tables, batch_size, report)
         finally:
             pg_conn.close()
 
