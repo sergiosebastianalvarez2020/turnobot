@@ -152,7 +152,7 @@ nav {
     gap: 12px;
     font-size: 14px;
     font-weight: 500;
-    transition: all 0.2s;
+    transition: background-color 0.2s, color 0.2s, font-weight 0.2s;
     border: 0;
     background: transparent;
     width: 100%;
@@ -542,7 +542,7 @@ nav {
     padding: 9px 16px;
     border-radius: 10px;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
     font-family: inherit;
     font-size: 13px;
     font-weight: 500;
@@ -1002,7 +1002,7 @@ tbody tr:hover {
     padding: 9px 16px;
     border-radius: 10px;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
     font-family: inherit;
     font-size: 13px;
     font-weight: 600;
@@ -1031,7 +1031,7 @@ tbody tr:hover {
     align-items: center;
     justify-content: center;
     box-shadow: 0 1px 4px rgba(11,27,58,.05);
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, outline-color 0.2s, outline-offset 0.2s, outline-width 0.2s;
     flex-shrink: 0;
     margin-right: 12px;
 }
@@ -1260,7 +1260,6 @@ tbody tr:hover {
     td {
         padding: 10px 12px;
         font-size: 13px;
-        word-break: break-word;
         overflow-wrap: break-word;
         max-width: 220px;
     }
@@ -1268,7 +1267,6 @@ tbody tr:hover {
     th {
         padding: 10px 12px;
         font-size: 12px;
-        word-break: break-word;
         overflow-wrap: break-word;
     }
 
@@ -1466,7 +1464,7 @@ tbody tr:hover {
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
     border: 1px solid transparent;
 }
 
@@ -1631,7 +1629,7 @@ tbody tr:hover {
     text-align: center;
     text-decoration: none;
     color: #102A56;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, box-shadow 0.2s, color 0.2s, border-radius 0.2s, padding 0.2s, gap 0.2s, font-weight 0.2s;
 }
 
 .stat-card:hover {
@@ -1719,7 +1717,7 @@ tbody tr:hover {
     background: #FFFFFF;
     border: 1px solid #1463FF;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s;
 }
 
 .conv-btn:hover {
@@ -2159,7 +2157,7 @@ tr.needs-human td {
     font-weight: 600;
     font-size: 13px;
     text-decoration: none;
-    transition: all 0.2s;
+    transition: background-color 0.2s, border-color 0.2s, color 0.2s, opacity 0.2s;
 }
 
 .pagination-link:hover:not(.disabled) {
@@ -2827,7 +2825,7 @@ tr.needs-human td {
     font-weight: 500;
     text-decoration: none;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.2s, color 0.2s, border-color 0.2s;
     border: 1px solid transparent;
     white-space: nowrap;
 }

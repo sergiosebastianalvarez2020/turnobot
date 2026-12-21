@@ -90,7 +90,8 @@ def test_exchange_code_inserts_new_connection(monkeypatch):
     assert result["business_id"] == 5
     assert result["google_calendar_id"] == "cal-1"
     assert result["token_expires_at"] is not None
-    assert conn.committed and conn.closed
+    assert conn.committed
+    assert conn.closed
     insert_sql = [s for s, _ in conn.sql if "INSERT INTO google_calendar_connections" in s]
     assert len(insert_sql) == 1
 
@@ -110,7 +111,8 @@ def test_exchange_code_updates_existing_connection(monkeypatch):
     assert result["connected"] is True
     update_sql = [s for s, _ in conn.sql if "UPDATE google_calendar_connections" in s]
     assert len(update_sql) == 1
-    assert conn.committed and conn.closed
+    assert conn.committed
+    assert conn.closed
 
 
 def test_exchange_code_http_error(monkeypatch):
@@ -357,7 +359,8 @@ def test_disconnect_returns_rowcount_truth(monkeypatch):
     conn = _FakeConn(rowcount=1)
     monkeypatch.setattr(gc, "get_connection", lambda: conn)
     assert gc.disconnect_google_calendar(1) is True
-    assert conn.committed and conn.closed
+    assert conn.committed
+    assert conn.closed
 
     conn2 = _FakeConn(rowcount=0)
     monkeypatch.setattr(gc, "get_connection", lambda: conn2)

@@ -214,7 +214,8 @@ def test_verify_es_read_only_con_timeout(monkeypatch, tmp_path):
     # Solo pg_restore --list: no dropdb/createdb/psql/pg_restore(restore).
     assert len(calls) == 1
     assert calls[0][:2] == ["pg_restore", "--list"]
-    assert "timeout" in seen and seen["timeout"] is not None
+    assert "timeout" in seen
+    assert seen["timeout"] is not None
     # Sin credenciales en el entorno del verify.
     assert "PGPASSWORD" not in (seen.get("env") or {})
 

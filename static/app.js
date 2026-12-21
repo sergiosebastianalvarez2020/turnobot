@@ -729,7 +729,7 @@ function extractDate(text) {
 
         const regex =
             new RegExp(
-                `\\b${dayName}\\b`
+                String.raw`\b${dayName}\b`
             );
 
 
@@ -889,7 +889,7 @@ let afterMatch =
 if (afterMatch) {
 
     let hour =
-        parseInt(
+        Number.parseInt(
             afterMatch[1],
             10
         );
@@ -912,7 +912,7 @@ if (afterMatch) {
 
         const hour =
             adjustHour(
-                parseInt(match[1], 10)
+                Number.parseInt(match[1], 10)
             );
 
         return (
@@ -929,7 +929,7 @@ if (afterMatch) {
 
         const hour =
             adjustHour(
-                parseInt(match[1], 10)
+                Number.parseInt(match[1], 10)
             );
 
         return (
@@ -946,7 +946,7 @@ if (afterMatch) {
 
         const hour =
             adjustHour(
-                parseInt(match[1], 10)
+                Number.parseInt(match[1], 10)
             );
 
         return (
@@ -2615,8 +2615,7 @@ async function loadTimes(
 
 
         if (
-            !bookingIdempotency ||
-            bookingIdempotency.fingerprint !== fingerprint
+            bookingIdempotency?.fingerprint !== fingerprint
         ) {
 
             bookingIdempotency = {
@@ -2625,8 +2624,7 @@ async function loadTimes(
 
                 key:
                     (
-                        window.crypto &&
-                        window.crypto.randomUUID
+                        window.crypto?.randomUUID
                     ) ?
                         window.crypto.randomUUID() :
                             `b-${Date.now()}-${Array.from(
@@ -4631,9 +4629,6 @@ document
 
 
                         showMyAppointments();
-
-
-                        return;
                     }
 
                 }
@@ -4720,8 +4715,7 @@ async function restoreConversation() {
 
 
         if (
-            !data ||
-            !data.success ||
+            !data?.success ||
             !Array.isArray(data.messages)
         ) {
 
@@ -4836,7 +4830,7 @@ function setupModal(modalElement, triggerElement) {
 
 
         const lastElement =
-            focusableElements[focusableElements.length - 1];
+            focusableElements.at(-1);
 
 
         if (

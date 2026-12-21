@@ -113,7 +113,7 @@ def test_send_email_success(monkeypatch):
 def test_send_email_starttls_failure(monkeypatch):
     _set_smtp_env(monkeypatch)
     _patch_smtp(monkeypatch)
-    _FakeSMTP.starttls_error = smtplib.SMTPException("tls roto")
+    monkeypatch.setattr(_FakeSMTP, "starttls_error", smtplib.SMTPException("tls roto"))
 
     ok, err = ed.send_email_notification(
         1, destination="a@b.com", subject="S", html="<p>x</p>", text="x"
@@ -128,8 +128,10 @@ def test_send_email_starttls_failure(monkeypatch):
 def test_send_email_error_redacts_secret(monkeypatch):
     _set_smtp_env(monkeypatch)
     _patch_smtp(monkeypatch)
-    _FakeSMTP.sendmail_error = RuntimeError(
-        f"auth falló con {SMTP_ENV['SMTP_PASSWORD']}\r\ndetalle"
+    monkeypatch.setattr(
+        _FakeSMTP,
+        "sendmail_error",
+        RuntimeError(f"auth falló con {SMTP_ENV['SMTP_PASSWORD']}\r\ndetalle"),
     )
 
     ok, err = ed.send_email_notification(
@@ -139,7 +141,8 @@ def test_send_email_error_redacts_secret(monkeypatch):
     assert ok is False
     assert SMTP_ENV["SMTP_PASSWORD"] not in err
     assert "[REDACTED]" in err
-    assert "\r" not in err and "\n" not in err
+    assert "\r" not in err
+    assert "\n" not in err
 
 
 def test_send_email_sanitizes_headers(monkeypatch):
@@ -205,7 +208,7 @@ def test_send_report_email_success_with_attachment(monkeypatch):
 def test_send_report_email_starttls_failure(monkeypatch):
     _set_smtp_env(monkeypatch)
     _patch_smtp(monkeypatch)
-    _FakeSMTP.starttls_error = smtplib.SMTPServerDisconnected("desconectado")
+    monkeypatch.setattr(_FakeSMTP, "starttls_error", smtplib.SMTPServerDisconnected("desconectado"))
 
     ok, err = ed.send_report_email(
         1,
@@ -224,7 +227,9 @@ def test_send_report_email_starttls_failure(monkeypatch):
 def test_send_report_email_error_redacts_secret(monkeypatch):
     _set_smtp_env(monkeypatch)
     _patch_smtp(monkeypatch)
-    _FakeSMTP.sendmail_error = RuntimeError(f"causa {SMTP_ENV['SMTP_PASSWORD']} cruda")
+    monkeypatch.setattr(
+        _FakeSMTP, "sendmail_error", RuntimeError(f"causa {SMTP_ENV['SMTP_PASSWORD']} cruda")
+    )
 
     ok, err = ed.send_report_email(
         1,

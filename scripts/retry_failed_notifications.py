@@ -158,7 +158,7 @@ def _run_once(business_id=None, limit=100):
 
 
 if __name__ == "__main__":
-    args = [arg for arg in sys.argv[1:]]
+    args = list(sys.argv[1:])
     business_id = None
     limit = 100
     if args:
