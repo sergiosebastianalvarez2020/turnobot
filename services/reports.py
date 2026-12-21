@@ -189,16 +189,27 @@ class _PDFWriter:
     Suficiente para reportes tabulares simples.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self, page_width: float = 595.0, page_height: float = 842.0, margin: float = 54.0
+    ) -> None:
         self._pages: list[list[str]] = []
         self._page_num = 1
         self._font = "Helvetica"
         self._font_style = ""
         self._font_size = 12
-        self._y: float = 720.0  # Punto de inicio (alto de página A4 en puntos)
-        self._x: float = 54.0  # Margen izquierdo
+        self._page_width = page_width
+        self._page_height = page_height
+        self._margin = margin
+        self._y: float = page_height - margin  # Punto de inicio (alto de página A4)
+        self._x: float = margin  # Margen izquierdo
         self._content: list[str] = []
         self._resources: set = set()
+
+    def _cell_width(self, w: float) -> float:
+        """Ancho efectivo de celda: w=0 significa el ancho disponible en la página."""
+        if w == 0:
+            return self._page_width - 2 * self._margin
+        return w
 
     def set_title(self, title: str) -> None:
         self._title = title
@@ -213,8 +224,8 @@ class _PDFWriter:
         if self._content:
             self._pages.append(self._content)
             self._content = []
-        self._y = 720
-        self._x = 54
+        self._y = self._page_height - self._margin
+        self._x = self._margin
 
     def cell(
         self,
@@ -226,10 +237,14 @@ class _PDFWriter:
         ln: bool = False,
     ) -> None:
         text = _esc_pdf_text(text)
+        width = self._cell_width(w)
+        # Ancho de texto aproximado: Helvetica/Helvetica-Bold, 0.5 em por carácter
+        # de ancho medio. Suficiente para centrado/desplazamiento real.
+        text_width = self._font_size * len(text) * 0.5
         if align == "C":
-            tx = self._x + (w - self._font_size * len(text) * 0.5) / 2
+            tx = self._x + max(0.0, (width - text_width) / 2)
         elif align == "R":
-            tx = self._x + w - self._font_size * len(text)
+            tx = self._x + max(0.0, width - text_width)
         else:
             tx = self._x
         font = "/F2" if self._font_style else "/F1"
@@ -237,85 +252,106 @@ class _PDFWriter:
             f"BT {font} {self._font_size} Tf {self._font_size} TL {tx} {self._y} Td ({text}) Tj ET"
         )
         if border:
-            self._content.append(f"{self._x} {self._y} {w} {h} re S")
-        self._x += w
+            self._content.append(f"{self._x} {self._y} {width} {h} re S")
+        self._x += width
         if ln:
-            self._x = 54
+            self._x = self._margin
             self._y -= h
 
     def ln(self, h: float = 0) -> None:
-        self._x = 54
+        self._x = self._margin
         self._y -= h or self._font_size
 
     def output(self) -> bytes:
-        """Devuelve los bytes del PDF."""
+        """Devuelve los bytes del PDF.
+
+        Construye el PDF con numeración de objetos correlativa y sin colisiones
+        (catálogo, árbol de páginas, una página por contenido, un stream por
+        página y fuentes), longitudes de stream correctas y tabla xref con
+        offsets reales.
+        """
         header = b"%PDF-1.4\n"
-        objects: list[bytes] = []
-        xref_offsets: list[int] = []
 
         # Todas las páginas: las ya volcadas más el contenido actual.
         page_contents = self._pages + [self._content]
 
-        # Object 1: Catalog
-        obj1 = b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
-        objects.append(obj1)
-        xref_offsets.append(len(header))
+        # Asignación de objetos:
+        #   1: catálogo, 2: árbol de páginas,
+        #   por página: página (3,4,...) y su stream (siguiente rango),
+        #   al final: fuentes /F1 y /F2.
+        # Se preasignan los números para que las referencias (/F1, /F2,
+        # /Contents, /Parent) sean correctas antes de serializar.
+        num_pages = len(page_contents)
+        first_page_obj = 3
+        # streams ocupan [first_page_obj + num_pages, first_page_obj + 2*num_pages)
+        first_stream_obj = first_page_obj + num_pages
+        font_regular_obj = first_stream_obj + num_pages  # /F1
+        font_bold_obj = font_regular_obj + 1  # /F2
+        total_objects = font_bold_obj + 1  # último id + 1
 
-        # Object 2: Pages
-        page_count = len(page_contents)
-        kids = " ".join(f"{i + 3} 0 R" for i in range(page_count))
-        obj2 = f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {page_count} >>\nendobj\n".encode()
-        objects.append(obj2)
-        xref_offsets.append(len(header) + sum(len(o) for o in objects[:1]))
+        objects: list[bytes] = [b""] * total_objects
 
-        # Build page objects and content streams
-        for page_idx in range(page_count):
-            # Content stream
+        def place(obj_num: int, body: bytes) -> None:
+            objects[obj_num] = f"{obj_num} 0 obj\n".encode() + body + b"\nendobj\n"
+
+        # 1: catálogo
+        place(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+        # 2: árbol de páginas
+        kids = " ".join(f"{first_page_obj + i} 0 R" for i in range(num_pages))
+        place(2, f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode())
+
+        # Páginas y streams
+        for page_idx in range(num_pages):
+            page_num = first_page_obj + page_idx
+            stream_num = first_stream_obj + page_idx
             content = "\n".join(page_contents[page_idx])
-            content_stream = f"stream\n{content}\nendstream\n".encode()
-            content_len = len(content_stream)
-            # Page object references content stream
-            cs_obj_num = 3 + page_count + page_idx
-            page_obj = (
-                f"{3 + page_idx} 0 obj\n"
+            # /Length = bytes exactos entre "stream\n" y el "\n" previo a "endstream".
+            stream_data = content.encode("latin-1", errors="replace")
+            stream_len = len(stream_data)
+            place(
+                page_num,
                 f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
-                f"/Contents {cs_obj_num} 0 R "
-                f"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> >>\n"
-                f"endobj\n"
-            ).encode()
-            objects.append(page_obj)
-            xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
-            # Content stream object
-            cs_obj = (
-                f"{cs_obj_num} 0 obj\n"
-                f"<< /Length {content_len} >>\n"
-                f"{content_stream.decode('latin-1', errors='replace')}"
-                f"endobj\n"
-            ).encode()
-            objects.append(cs_obj)
-            xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
+                f"/Contents {stream_num} 0 R "
+                f"/Resources << /Font << /F1 {font_regular_obj} 0 R "
+                f"/F2 {font_bold_obj} 0 R >> >> >>".encode(),
+            )
+            place(
+                stream_num,
+                b"<< /Length "
+                + str(stream_len).encode()
+                + b" >>\nstream\n"
+                + stream_data
+                + b"\nendstream",
+            )
 
-        # Object 4: regular font, Object 5: bold font
-        font_obj = b"4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
-        objects.append(font_obj)
-        xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
-        font_obj_bold = (
-            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n"
+        # Fuentes
+        place(
+            font_regular_obj,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         )
-        objects.append(font_obj_bold)
-        xref_offsets.append(len(header) + sum(len(o) for o in objects[:-1]))
+        place(
+            font_bold_obj,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+        )
 
-        # Assemble
-        xref_start = len(header) + sum(len(o) for o in objects)
-        xref_entries = "\n".join(f"{i} {off} n" for i, off in enumerate(xref_offsets))
+        # xref con offsets reales de cada objeto
+        offsets = [0] * total_objects
+        offset = len(header)
+        for obj_num in range(1, total_objects):
+            offsets[obj_num] = offset
+            offset += len(objects[obj_num])
+
+        xref_start = offset
+        xref_lines = ["xref", f"0 {total_objects}", "0000000000 65535 f "]
+        for obj_num in range(1, total_objects):
+            xref_lines.append(f"{offsets[obj_num]:010d} 00000 n ")
         xref = (
-            f"xref\n0 {len(objects)}\n0000000000 65535 f \n"
-            f"{xref_entries}\n"
-            f"trailer\n<< /Size {len(objects)} /Root 1 0 R >>\n"
-            f"startxref\n{xref_start}\n%%EOF\n"
+            "\n".join(xref_lines)
+            + f"\ntrailer\n<< /Size {total_objects} /Root 1 0 R >>\n"
+            + f"startxref\n{xref_start}\n%%EOF\n"
         ).encode()
 
-        return header + b"".join(objects) + xref
+        return header + b"".join(objects[1:]) + xref
 
 
 def _esc_pdf_text(text: str) -> str:

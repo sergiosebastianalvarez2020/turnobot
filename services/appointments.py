@@ -2,6 +2,7 @@ import hashlib
 import re
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import date as dt_date
 from datetime import datetime, timedelta
 from datetime import time as dt_time
@@ -893,23 +894,31 @@ def _resolve_secondary_identity(
     return identity_resolution.get("customer_id"), identity_resolution
 
 
-def _insert_appointment_row(
-    connection,
-    *,
-    customer_name,
-    normalized_phone,
-    customer_email,
-    service,
-    appointment_date,
-    appointment_time,
-    appointment_end,
-    duration,
-    business_id,
-    resource_id_validated,
-    idempotency_key,
-    clean_external_id,
-    resolved_customer_id,
-):
+@dataclass(frozen=True)
+class AppointmentDraft:
+    """Datos ya validados de un turno a insertar (frontera de `create_appointment`).
+
+    Agrupa los campos de la fila y de la respuesta para que `_insert_and_build_result`
+    no exponga más de 13 parámetros. No contiene `identity_resolution` (metadato
+    opcional de respuesta) ni `connection` (contexto transaccional).
+    """
+
+    customer_name: str
+    normalized_phone: str
+    customer_email: str | None
+    service: str
+    appointment_date: str
+    appointment_time: str
+    appointment_end: str
+    duration: int
+    business_id: int
+    resource_id_validated: str | None
+    idempotency_key: str | None
+    clean_external_id: str | None
+    resolved_customer_id: int | None
+
+
+def _insert_appointment_row(connection, draft: AppointmentDraft):
     """Inserta la fila de turno y devuelve el token en claro y su id.
 
     El token en claro NO se persiste: solo se almacena su SHA-256. Debe
@@ -927,20 +936,20 @@ def _insert_appointment_row(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            customer_name,
-            normalized_phone,
-            customer_email or None,
-            service,
-            appointment_date,
-            appointment_time,
-            appointment_end,
-            duration,
-            business_id,
-            resource_id_validated,
+            draft.customer_name,
+            draft.normalized_phone,
+            draft.customer_email or None,
+            draft.service,
+            draft.appointment_date,
+            draft.appointment_time,
+            draft.appointment_end,
+            draft.duration,
+            draft.business_id,
+            draft.resource_id_validated,
             management_token_hash,
-            idempotency_key or None,
-            clean_external_id,
-            resolved_customer_id,
+            draft.idempotency_key or None,
+            draft.clean_external_id,
+            draft.resolved_customer_id,
         ),
     )
     connection.commit()
@@ -948,35 +957,23 @@ def _insert_appointment_row(
 
 
 def _build_appointment_result(
-    appointment_id,
-    management_token,
-    customer_name,
-    customer_email,
-    service,
-    appointment_date,
-    appointment_time,
-    appointment_end,
-    duration,
-    business_id,
-    resource_id_validated,
-    resolved_customer_id,
-    identity_resolution,
+    appointment_id, management_token, draft: AppointmentDraft, identity_resolution
 ):
     """Construye el diccionario de respuesta de creación exitosa."""
     result = {
         "success": True,
         "appointment_id": appointment_id,
         "management_token": management_token,
-        "customer_email": customer_email or None,
-        "customer_name": customer_name,
-        "service": service,
-        "appointment_date": appointment_date,
-        "appointment_time": appointment_time,
-        "appointment_end": appointment_end,
-        "duration": duration,
-        "business_id": business_id,
-        "resource_id": resource_id_validated,
-        "customer_id": resolved_customer_id,
+        "customer_email": draft.customer_email or None,
+        "customer_name": draft.customer_name,
+        "service": draft.service,
+        "appointment_date": draft.appointment_date,
+        "appointment_time": draft.appointment_time,
+        "appointment_end": draft.appointment_end,
+        "duration": draft.duration,
+        "business_id": draft.business_id,
+        "resource_id": draft.resource_id_validated,
+        "customer_id": draft.resolved_customer_id,
         "reason": "created",
     }
     if identity_resolution is not None:
@@ -984,56 +981,10 @@ def _build_appointment_result(
     return result
 
 
-def _insert_and_build_result(
-    connection,
-    *,
-    customer_name,
-    normalized_phone,
-    customer_email,
-    service,
-    appointment_date,
-    appointment_time,
-    appointment_end,
-    duration,
-    business_id,
-    resource_id_validated,
-    idempotency_key,
-    clean_external_id,
-    resolved_customer_id,
-    identity_resolution,
-):
+def _insert_and_build_result(connection, draft: AppointmentDraft, identity_resolution=None):
     """Inserta el turno y devuelve la respuesta completa (frontera de `create_appointment`)."""
-    appointment_id, management_token = _insert_appointment_row(
-        connection,
-        customer_name=customer_name,
-        normalized_phone=normalized_phone,
-        customer_email=customer_email,
-        service=service,
-        appointment_date=appointment_date,
-        appointment_time=appointment_time,
-        appointment_end=appointment_end,
-        duration=duration,
-        business_id=business_id,
-        resource_id_validated=resource_id_validated,
-        idempotency_key=idempotency_key,
-        clean_external_id=clean_external_id,
-        resolved_customer_id=resolved_customer_id,
-    )
-    return _build_appointment_result(
-        appointment_id,
-        management_token,
-        customer_name,
-        customer_email,
-        service,
-        appointment_date,
-        appointment_time,
-        appointment_end,
-        duration,
-        business_id,
-        resource_id_validated,
-        resolved_customer_id,
-        identity_resolution,
-    )
+    appointment_id, management_token = _insert_appointment_row(connection, draft)
+    return _build_appointment_result(appointment_id, management_token, draft, identity_resolution)
 
 
 def _handle_insert_integrity_error(connection, business_id, idempotency_key):
@@ -1347,8 +1298,7 @@ def create_appointment(
             # CREAR TURNO
             # ------------------------------------------------
 
-            return _insert_and_build_result(
-                connection,
+            draft = AppointmentDraft(
                 customer_name=customer_name,
                 normalized_phone=normalized_phone,
                 customer_email=customer_email,
@@ -1362,7 +1312,9 @@ def create_appointment(
                 idempotency_key=idempotency_key,
                 clean_external_id=clean_external_id,
                 resolved_customer_id=resolved_customer_id,
-                identity_resolution=identity_resolution,
+            )
+            return _insert_and_build_result(
+                connection, draft, identity_resolution=identity_resolution
             )
 
         except sqlite3.IntegrityError:
@@ -1624,7 +1576,16 @@ def cancel_appointment(
     Devuelve:
         True  -> cancelado correctamente
         False -> validación falló o no existe o ya no está confirmado
+
+    `phone` y `customer_name` se aceptan por compatibilidad con la herramienta
+    de IA y con clientes/routes que los envían, pero NO son factores de
+    autorización: la única fuente de verdad es el `management_token` (ver
+    docstring). Se marcan explícitamente como no-usados para que el linter no
+    las resalte, sin simular su uso.
     """
+
+    # Compatibilidad de firma (IA/routes): no autorizan; el token es el factor.
+    _ = phone, customer_name
 
     if business_id is None:
         raise ValueError(_BUSINESS_ID_REQUIRED)

@@ -7,17 +7,20 @@ Inventario consultado contra la API de SonarCloud (`/api/issues/search` con
 `statuses=OPEN,CONFIRMED`). En la base hay **15** hallazgos OPEN/CONFIRMED
 (1 VULNERABILITY + 14 MAJOR/CRITICAL), más 0 hotspots en revisión y 0 bugs.
 
-Esta PR resuelve **12** de los 15 (S3776 L493, S107 y 9× S1172). De los 3
-ítems que la consigna indica **no modificar**, 2 son los S1192 de
-`metric_views.sql` y 1 es `ask_ai` (S3776 L1672); además el CSRF S4502 ya estaba
-abierto y auditado. Total abierto tras esta PR: 4 (ask_ai, 2× S1192, S4502).
+Esta PR resuelve **11** de los 15 (S3776 L493, S107 y 9× S1172). El
+defecto estructural del PDF (xref/numeración/longitudes/centrado) era
+independiente de los 15 y también se corrigió. De los ítems que la consigna
+indica **no modificar**, 2 son los S1192 de `metric_views.sql` y 1 es `ask_ai`
+(S3776 L1672); además el CSRF S4502 ya estaba abierto y auditado. Total abierto
+tras esta PR: 4 (ask_ai, 2× S1192, S4502). 15 − 4 pendientes = 11 resueltos.
 
 ## Resumen por estado
 
 | Hallazgo | Regla | Ubicación | Estado tras esta PR |
 | --- | --- | --- | --- |
 | Complejidad 18 → 15 | `python:S3776` | `database/database.py::create_business_with_owner` | **Resuelto** (18 → 15; helper `…_provision_business_owner` = 3) |
-| 15 parámetros | `python:S107` | `services/appointments.py::_insert_and_build_result` | **Resuelto** (sin eliminar parámetros usados; se separó insert/response) |
+| 15 parámetros | `python:S107` | `services/appointments.py::_insert_and_build_result` | **Resuelto**: 15 → 3 vía `AppointmentDraft` (13 campos); auxiliares 2 y 4. Sin perder parámetros usados |
+| `phone`/`customer_name` sin uso (cancel) | `python:S1172` | `services/appointments.py::cancel_appointment` | **Resuelto**: marcados no-usados; NO son factores de autorización (el `management_token` sí). Justificado: IA/routes los envían por contrato, un test confirma que con token `None` rechaza aunque pasen phone/nombre |
 | `phone` sin uso | `python:S1172` | `services/appointments.py::reschedule_appointment` | **Resuelto** (marcado explícito; firma intacta por compatibilidad) |
 | `customer_name` sin uso | `python:S1172` | `services/appointments.py::reschedule_appointment` | **Resuelto** (idem) |
 | `business_id` sin uso | `python:S1172` | `services/email_dispatcher.py::send_report_email` | **Resuelto** (compatibilidad, `_ = business_id`) |
@@ -30,7 +33,27 @@ abierto y auditado. Total abierto tras esta PR: 4 (ask_ai, 2× S1192, S4502).
 Además, el análisis del PDF reveló un defecto previo no contemplado: el
 escritor acumulaba el contenido en `self._content` pero `output()` leía
 `self._pages`, de modo que los reportes PDF no volcaban texto. Se corrigió el
-volcado de páginas; se añadieron tests unitarios sin BD.
+volicado de páginas.
+
+### Corrección estructural del PDF (defecto independiente de los 15)
+
+La validación reveló que el PDF generado NO se abría: la tabla xref tenía
+offsets incorrectos y los objetos 4/5 de fuentes colisionaban con las
+páginas/streams (numeración no única), además de `/Length` inconsistente y
+centrado con `w=0` fuera del margen. Se reescribió `_PDFWriter.output()` con:
+
+- numeración de objetos correlativa y sin colisiones (catálogo, árbol, página+stream por página, fuentes al final);
+- `/Length` = bytes exactos entre `stream\n` y `\nendstream`;
+- tabla xref con offsets reales calculados tras serializar;
+- `w=0` = ancho disponible (`page_width - 2*margin`), centrado/desplazamiento dentro de los márgenes y rect de borde de ese ancho;
+- fuentes con `/Encoding /WinAnsiEncoding` para que los acentos (í, ñ, á) se extraen como Unicode correcto (sin `U+FFFD` ni `(cid:`).
+
+Validación con `pypdf.PdfReader(strict=True)` y `pdfminer`: PDF de 1 y varias
+páginas abre, extrae texto y acentos; un xref corrompido es rechazado en modo
+estricto (prueba de que el modo estricto es real). Tests unitarios sin BD
+(`TestPDFWriterStructure`) + test estricto de `generate_appointment_report_pdf`
+con `get_today_appointments` mockeado (sin bases descartables, `pypdf` opcional
+vía `importorskip`).
 
 ## Ítems que la consigna indica NO modificar todavía
 
