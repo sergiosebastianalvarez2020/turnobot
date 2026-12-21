@@ -593,6 +593,42 @@ _BOOKING_REASON_ERRORS = {
 }
 
 
+def _booking_contact_error(nombre, telefono, email, business_id):
+    if not nombre:
+        return (jsonify({"success": False, "error": "El nombre y apellido son obligatorios."}), 400)
+    if not telefono:
+        return (jsonify({"success": False, "error": _PHONE_REQUIRED}), 400)
+    if email and not validate_email(email):
+        return (jsonify({"success": False, "error": "El email no es válido."}), 400)
+    if not email and notifications_enabled(business_id):
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "code": "email_required",
+                    "reason": "email_required",
+                    "error": "El email es obligatorio para poder enviarte la confirmación del turno.",
+                }
+            ),
+            400,
+        )
+
+    return None
+
+
+def _booking_resource_id(resource_id_raw):
+    resource_id = None
+    if resource_id_raw is not None:
+        try:
+            resource_id = int(resource_id_raw)
+            if resource_id <= 0:
+                resource_id = None
+        except (ValueError, TypeError):
+            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
+
+    return resource_id, None
+
+
 def _validate_booking_payload(data, business_id):
     """Valida el cuerpo de /api/reservar; devuelve (valores, error)."""
     nombre = data.get("nombre", "")
@@ -614,27 +650,9 @@ def _validate_booking_payload(data, business_id):
     fecha = data.get("fecha")
     hora = data.get("hora")
 
-    if not nombre:
-        return None, (
-            jsonify({"success": False, "error": "El nombre y apellido son obligatorios."}),
-            400,
-        )
-    if not telefono:
-        return None, (jsonify({"success": False, "error": _PHONE_REQUIRED}), 400)
-    if email and not validate_email(email):
-        return None, (jsonify({"success": False, "error": "El email no es válido."}), 400)
-    if not email and notifications_enabled(business_id):
-        return None, (
-            jsonify(
-                {
-                    "success": False,
-                    "code": "email_required",
-                    "reason": "email_required",
-                    "error": "El email es obligatorio para poder enviarte la confirmación del turno.",
-                }
-            ),
-            400,
-        )
+    contact_error = _booking_contact_error(nombre, telefono, email, business_id)
+    if contact_error is not None:
+        return None, contact_error
 
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
@@ -652,15 +670,9 @@ def _validate_booking_payload(data, business_id):
             400,
         )
 
-    resource_id_raw = data.get("resource_id")
-    resource_id = None
-    if resource_id_raw is not None:
-        try:
-            resource_id = int(resource_id_raw)
-            if resource_id <= 0:
-                resource_id = None
-        except (ValueError, TypeError):
-            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
+    resource_id, resource_error = _booking_resource_id(data.get("resource_id"))
+    if resource_error is not None:
+        return None, resource_error
 
     idempotency_key = data.get("idempotency_key")
     if idempotency_key is not None and (

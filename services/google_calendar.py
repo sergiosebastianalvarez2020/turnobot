@@ -356,19 +356,7 @@ def sync_appointment_to_google_calendar(
         calendar_id = "primary"
 
     if action == "delete":
-        if not google_calendar_event_id:
-            return {"success": False, "reason": "missing_event_id"}
-        url = f"{GOOGLE_CALENDAR_API}/calendars/{calendar_id}/events/{google_calendar_event_id}"
-        req = urllib.request.Request(
-            url, headers={"Authorization": f"Bearer {access_token}"}, method="DELETE"
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                if resp.status in (200, 204):
-                    return {"success": True, "google_event_id": google_calendar_event_id}
-                return {"success": False, "reason": f"http_{resp.status}"}
-        except Exception as exc:
-            return {"success": False, "reason": str(exc)[:200]}
+        return _delete_calendar_event(calendar_id, access_token, google_calendar_event_id)
 
     # Build event body
     start_dt = f"{appointment_date}T{appointment_time}:00"
@@ -416,6 +404,26 @@ def sync_appointment_to_google_calendar(
             return {"success": False, "reason": str(exc)[:200]}
 
     return {"success": False, "reason": f"acción desconocida: {action}"}
+
+
+def _delete_calendar_event(
+    calendar_id: str, access_token: str, event_id: str | None
+) -> dict[str, Any]:
+    import urllib.request
+
+    if not event_id:
+        return {"success": False, "reason": "missing_event_id"}
+    url = f"{GOOGLE_CALENDAR_API}/calendars/{calendar_id}/events/{event_id}"
+    req = urllib.request.Request(
+        url, headers={"Authorization": f"Bearer {access_token}"}, method="DELETE"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status in (200, 204):
+                return {"success": True, "google_event_id": event_id}
+            return {"success": False, "reason": f"http_{resp.status}"}
+    except Exception as exc:
+        return {"success": False, "reason": str(exc)[:200]}
 
 
 def _get_calendar_id(business_id: int) -> str | None:

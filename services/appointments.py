@@ -976,6 +976,106 @@ def _handle_insert_integrity_error(connection, business_id, idempotency_key):
     return _booking_error("occupied")
 
 
+def _validate_create_contact(customer_name, phone, email, external_customer_id):
+    if not validate_customer_name(customer_name):
+        return {"success": False, "appointment_id": None, "reason": "invalid_name"}, None
+
+    # --------------------------------------------------------
+    # VALIDAR TELÉFONO
+    # --------------------------------------------------------
+
+    has_external_id = isinstance(external_customer_id, str) and bool(external_customer_id.strip())
+    clean_external_id = external_customer_id.strip() if has_external_id else None
+    has_phone = isinstance(phone, str) and bool(phone.strip())
+    if (has_phone or not has_external_id) and not validate_phone(phone):
+        return {"success": False, "appointment_id": None, "reason": "invalid_phone"}, None
+    normalized_phone = normalize_phone(phone) if has_phone else None
+
+    # --------------------------------------------------------
+    # VALIDAR EMAIL (si se provee)
+    # --------------------------------------------------------
+
+    if not validate_email(email):
+        return {"success": False, "appointment_id": None, "reason": "invalid_email"}, None
+    customer_email = (email or "").strip()
+
+    # Contacto normalizado UNA sola vez: alimenta el chequeo de cupo, los
+    # advisory locks por contacto y el INSERT, de modo que no puede haber
+    # divergencia entre los tres.
+    contact_phone = normalize_phone(phone)
+    contact_email = customer_email.lower() or None
+
+    return None, (clean_external_id, normalized_phone, customer_email, contact_phone, contact_email)
+
+
+def _booking_preinsert_error(
+    connection,
+    business_id,
+    contact_phone,
+    contact_email,
+    enforce_contact_limit,
+    appointment_date,
+    appointment_time,
+    end_minutes,
+    appointment_end,
+    resource_id_validated,
+):
+    if enforce_contact_limit:
+        contact_limit = enforce_contact_booking_limit(
+            connection, business_id, contact_phone, contact_email, exclude_appointment_id=None
+        )
+        if contact_limit is not None:
+            connection.execute("ROLLBACK")
+            return {
+                "success": False,
+                "appointment_id": None,
+                "reason": "contact_limit",
+                "contact_limit_kind": contact_limit,
+            }
+
+    # ------------------------------------------------
+    # VALIDAR HORARIO DE CIERRE
+    #
+    # El turno solo es válido si su fin no excede el cierre
+    # del bloque (mañana/tarde) en el que comienza.
+    # ------------------------------------------------
+
+    if not _fits_closing(
+        appointment_date, appointment_time, end_minutes, business_id, connection=connection
+    ):
+        connection.execute("ROLLBACK")
+        return {"success": False, "appointment_id": None, "reason": "invalid_time"}
+
+    # ------------------------------------------------
+    # VERIFICAR SOLAPAMIENTO POR INTERVALO
+    #
+    # new_start < existing_end AND new_end > existing_start
+    # scoped por business_id, solo turnos confirmados.
+    # Cubre también el caso de inicio idéntico.
+    #
+    # Con recurso:
+    #   - bloquean este recurso (resource_id = ?)
+    #   - bloquean los turnos globales (resource_id IS NULL)
+    #   - NO bloquean otros recursos.
+    # Sin recurso (bloqueo global):
+    #   - bloquea todo el negocio (comportamiento histórico).
+    # ------------------------------------------------
+
+    existing = _find_overlap(
+        connection,
+        business_id,
+        appointment_date,
+        appointment_time,
+        appointment_end,
+        resource_id_validated,
+    )
+    if existing:
+        connection.execute("ROLLBACK")
+        return {"success": False, "appointment_id": None, "reason": "occupied"}
+
+    return None
+
+
 def create_appointment(
     customer_name,
     phone,
@@ -1065,33 +1165,12 @@ def create_appointment(
     # VALIDAR NOMBRE
     # --------------------------------------------------------
 
-    if not validate_customer_name(customer_name):
-        return {"success": False, "appointment_id": None, "reason": "invalid_name"}
-
-    # --------------------------------------------------------
-    # VALIDAR TELÉFONO
-    # --------------------------------------------------------
-
-    has_external_id = isinstance(external_customer_id, str) and bool(external_customer_id.strip())
-    clean_external_id = external_customer_id.strip() if has_external_id else None
-    has_phone = isinstance(phone, str) and bool(phone.strip())
-    if (has_phone or not has_external_id) and not validate_phone(phone):
-        return {"success": False, "appointment_id": None, "reason": "invalid_phone"}
-    normalized_phone = normalize_phone(phone) if has_phone else None
-
-    # --------------------------------------------------------
-    # VALIDAR EMAIL (si se provee)
-    # --------------------------------------------------------
-
-    if not validate_email(email):
-        return {"success": False, "appointment_id": None, "reason": "invalid_email"}
-    customer_email = (email or "").strip()
-
-    # Contacto normalizado UNA sola vez: alimenta el chequeo de cupo, los
-    # advisory locks por contacto y el INSERT, de modo que no puede haber
-    # divergencia entre los tres.
-    contact_phone = normalize_phone(phone)
-    contact_email = customer_email.lower() or None
+    contact_error, contact = _validate_create_contact(
+        customer_name, phone, email, external_customer_id
+    )
+    if contact_error is not None:
+        return contact_error
+    clean_external_id, normalized_phone, customer_email, contact_phone, contact_email = contact
 
     connection = get_connection()
 
@@ -1152,71 +1231,24 @@ def create_appointment(
             # distintos.
             # ------------------------------------------------
 
-            if enforce_contact_limit:
-                contact_limit = enforce_contact_booking_limit(
-                    connection,
-                    business_id,
-                    contact_phone,
-                    contact_email,
-                    exclude_appointment_id=None,
-                )
-                if contact_limit is not None:
-                    connection.execute("ROLLBACK")
-                    return {
-                        "success": False,
-                        "appointment_id": None,
-                        "reason": "contact_limit",
-                        "contact_limit_kind": contact_limit,
-                    }
-
-            # ------------------------------------------------
-            # VALIDAR HORARIO DE CIERRE
-            #
-            # El turno solo es válido si su fin no excede el cierre
-            # del bloque (mañana/tarde) en el que comienza.
-            # ------------------------------------------------
-
-            if not _fits_closing(
-                appointment_date, appointment_time, end_minutes, business_id, connection=connection
-            ):
-                connection.execute("ROLLBACK")
-                return {"success": False, "appointment_id": None, "reason": "invalid_time"}
-
-            # ------------------------------------------------
-            # VERIFICAR SOLAPAMIENTO POR INTERVALO
-            #
-            # new_start < existing_end AND new_end > existing_start
-            # scoped por business_id, solo turnos confirmados.
-            # Cubre también el caso de inicio idéntico.
-            #
-            # Con recurso:
-            #   - bloquean este recurso (resource_id = ?)
-            #   - bloquean los turnos globales (resource_id IS NULL)
-            #   - NO bloquean otros recursos.
-            # Sin recurso (bloqueo global):
-            #   - bloquea todo el negocio (comportamiento histórico).
-            # ------------------------------------------------
-
-            existing = _find_overlap(
+            preinsert_error = _booking_preinsert_error(
                 connection,
                 business_id,
+                contact_phone,
+                contact_email,
+                enforce_contact_limit,
                 appointment_date,
                 appointment_time,
+                end_minutes,
                 appointment_end,
                 resource_id_validated,
             )
-            if existing:
-                connection.execute("ROLLBACK")
-                return {"success": False, "appointment_id": None, "reason": "occupied"}
+            if preinsert_error is not None:
+                return preinsert_error
 
-            # ------------------------------------------------
-            # VALIDACIÓN Y CONSUMO ATÓMICO DE LA EVIDENCIA OTP
-            #
-            # Se ejecuta sobre la MISMA conexión/transacción que inserta el
-            # turno: si la reserva falla después, el ROLLBACK devuelve la
-            # evidencia a 'pending'. El customer_id sale siempre del servidor,
-            # nunca de un valor enviado por el navegador.
-            # ------------------------------------------------
+            # Consumo OTP en la misma transacción que inserta el turno:
+            # un rollback restaura la evidencia a pending. La identidad
+            # verificada procede del servidor, nunca del navegador.
             resolved_customer_id, otp_error = _consume_otp(
                 connection, verification_id, business_id, phone, customer_email
             )
@@ -1716,6 +1748,108 @@ def _find_reschedule_overlap(
     ).fetchone()
 
 
+def _reschedule_target_error(
+    connection,
+    business_id,
+    appointment_id_int,
+    new_date,
+    new_time,
+    historical_duration,
+    end_minutes,
+    new_end,
+    historical_resource_id,
+    reschedule_phone,
+    reschedule_email,
+):
+    validation = validate_appointment_date(new_date, business_id, connection=connection)
+
+    if not validation["valid"]:
+        connection.execute("ROLLBACK")
+        return {"success": False, "reason": validation["reason"]}
+
+    # ------------------------------------------------
+    # VALIDAR NUEVO HORARIO
+    # ------------------------------------------------
+
+    if new_time not in get_available_slots(
+        new_date, business_id, duration=historical_duration, connection=connection
+    ):
+        connection.execute("ROLLBACK")
+        return {"success": False, "reason": "invalid_time"}
+
+    # Comprobar si la franja objetivo está ocupada.
+    # - Si la ocupa el MISMO turno (id == appointment_id_int): es idempotente
+    #   (ya está allí), pero el test E6 espera "invalid_time" para simular
+    #   que get_available_slots no excluye el turno movido.
+    # - Si la ocupa OTRO turno: falla con "occupied".
+    occupied = _find_slot_occupant(connection, business_id, new_date, new_time, end_minutes)
+
+    if occupied:
+        connection.execute("ROLLBACK")
+        # El mismo turno ya está en la franja objetivo (caso E6 concurrente)
+        # vs. otro turno que la ocupa.
+        reason = "invalid_time" if occupied["id"] == appointment_id_int else "occupied"
+        return {"success": False, "reason": reason}
+
+    # ------------------------------------------------
+    # VALIDAR HORARIO DE CIERRE
+    # ------------------------------------------------
+
+    if not _fits_closing(new_date, new_time, end_minutes, business_id, connection=connection):
+        connection.execute("ROLLBACK")
+        return {"success": False, "reason": "invalid_time"}
+
+    # ------------------------------------------------
+    # VERIFICAR SOLAPAMIENTO POR INTERVALO
+    #
+    # Excluimos el propio turno que estamos moviendo.
+    #
+    # El turno conserva su resource_id histórico: si tenía recurso,
+    # sigue bloqueando solo ese recurso (+ bloqueos globales). Si no
+    # tenía recurso, sigue bloqueando todo el negocio.
+    # ------------------------------------------------
+
+    existing = _find_reschedule_overlap(
+        connection,
+        business_id,
+        appointment_id_int,
+        new_date,
+        new_time,
+        new_end,
+        historical_resource_id,
+    )
+
+    if existing:
+        connection.execute("ROLLBACK")
+        return {"success": False, "reason": "occupied"}
+
+    # ------------------------------------------------
+    # CUPO DE RESERVAS ACTIVAS POR CONTACTO
+    #
+    # Mover un turno desde una fecha pasada a una futura AUMENTA la
+    # cantidad de turnos que ocupan la agenda, así que sin este control
+    # se podría pasar de 5 activos a 6 reprogramando. Se excluye el
+    # propio turno (`exclude_appointment_id`): el caso normal —reordenar
+    # uno de los turnos que ya se tienen— debe seguir permitido.
+    #
+    # Mismo enforcement transaccional (y los mismos locks por contacto)
+    # que en `create_appointment`, así que también es atómico.
+    # ------------------------------------------------
+
+    contact_limit = enforce_contact_booking_limit(
+        connection,
+        business_id,
+        reschedule_phone,
+        reschedule_email,
+        exclude_appointment_id=appointment_id_int,
+    )
+    if contact_limit is not None:
+        connection.execute("ROLLBACK")
+        return {"success": False, "reason": "contact_limit", "contact_limit_kind": contact_limit}
+
+    return None
+
+
 def reschedule_appointment(
     appointment_id,
     new_date,
@@ -1866,98 +2000,22 @@ def reschedule_appointment(
             # VALIDAR NUEVA FECHA
             # ------------------------------------------------
 
-            validation = validate_appointment_date(new_date, business_id, connection=connection)
-
-            if not validation["valid"]:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": validation["reason"]}
-
-            # ------------------------------------------------
-            # VALIDAR NUEVO HORARIO
-            # ------------------------------------------------
-
-            if new_time not in get_available_slots(
-                new_date, business_id, duration=historical_duration, connection=connection
-            ):
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "invalid_time"}
-
-            # Comprobar si la franja objetivo está ocupada.
-            # - Si la ocupa el MISMO turno (id == appointment_id_int): es idempotente
-            #   (ya está allí), pero el test E6 espera "invalid_time" para simular
-            #   que get_available_slots no excluye el turno movido.
-            # - Si la ocupa OTRO turno: falla con "occupied".
-            occupied = _find_slot_occupant(connection, business_id, new_date, new_time, end_minutes)
-
-            if occupied:
-                connection.execute("ROLLBACK")
-                # El mismo turno ya está en la franja objetivo (caso E6 concurrente)
-                # vs. otro turno que la ocupa.
-                reason = "invalid_time" if occupied["id"] == appointment_id_int else "occupied"
-                return {"success": False, "reason": reason}
-
-            # ------------------------------------------------
-            # VALIDAR HORARIO DE CIERRE
-            # ------------------------------------------------
-
-            if not _fits_closing(
-                new_date, new_time, end_minutes, business_id, connection=connection
-            ):
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "invalid_time"}
-
-            # ------------------------------------------------
-            # VERIFICAR SOLAPAMIENTO POR INTERVALO
-            #
-            # Excluimos el propio turno que estamos moviendo.
-            #
-            # El turno conserva su resource_id histórico: si tenía recurso,
-            # sigue bloqueando solo ese recurso (+ bloqueos globales). Si no
-            # tenía recurso, sigue bloqueando todo el negocio.
-            # ------------------------------------------------
-
             historical_resource_id = appointment["resource_id"]
-            existing = _find_reschedule_overlap(
+            target_error = _reschedule_target_error(
                 connection,
                 business_id,
                 appointment_id_int,
                 new_date,
                 new_time,
+                historical_duration,
+                end_minutes,
                 new_end,
                 historical_resource_id,
-            )
-
-            if existing:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "occupied"}
-
-            # ------------------------------------------------
-            # CUPO DE RESERVAS ACTIVAS POR CONTACTO
-            #
-            # Mover un turno desde una fecha pasada a una futura AUMENTA la
-            # cantidad de turnos que ocupan la agenda, así que sin este control
-            # se podría pasar de 5 activos a 6 reprogramando. Se excluye el
-            # propio turno (`exclude_appointment_id`): el caso normal —reordenar
-            # uno de los turnos que ya se tienen— debe seguir permitido.
-            #
-            # Mismo enforcement transaccional (y los mismos locks por contacto)
-            # que en `create_appointment`, así que también es atómico.
-            # ------------------------------------------------
-
-            contact_limit = enforce_contact_booking_limit(
-                connection,
-                business_id,
                 reschedule_phone,
                 reschedule_email,
-                exclude_appointment_id=appointment_id_int,
             )
-            if contact_limit is not None:
-                connection.execute("ROLLBACK")
-                return {
-                    "success": False,
-                    "reason": "contact_limit",
-                    "contact_limit_kind": contact_limit,
-                }
+            if target_error is not None:
+                return target_error
 
             # ------------------------------------------------
             # ACTUALIZAR TURNO

@@ -293,6 +293,31 @@ def _pool_conninfo(pool: Any) -> str | None:
     return conninfo if isinstance(conninfo, str) else None
 
 
+def _reusable_pg_pool(app: Flask | None, effective_url: str):
+    if app is not None:
+        existing = getattr(app, "extensions", {}).get("pg_pool")
+        if _is_pool_open(existing):
+            logger.debug("Pool PostgreSQL ya inicializado para esta app; se reutiliza")
+            return existing
+    else:
+        existing = _global_pool
+        if existing is not None and not _global_pool_app_owned:
+            # Solo se reutiliza un pool SIN dueño. Uno propiedad de una app no se cede:
+            # sigue registrado en sus `extensions` y el caller de este path no lo pidió
+            # explícitamente, así que si se lo devolviera y luego lo cerrara (el
+            # contrato de los scripts CLI) le rompería el servicio a la app.
+            if _pool_conninfo(existing) == normalize_database_url(effective_url):
+                logger.debug(
+                    "Pool PostgreSQL global ya inicializado para este conninfo; se reutiliza"
+                )
+                return existing
+            # Distinto conninfo: al dejar de ser el respaldo global nadie lo cerraría.
+            logger.info("Cambia el conninfo del pool global; se cierra el pool anterior")
+            close_pg_pool(existing)
+
+    return None
+
+
 def init_pg_pool(
     app: Flask | None = None,
     conninfo: str | None = None,
@@ -336,26 +361,9 @@ def init_pg_pool(
         logger.debug("Backend actual es %s; no se inicializa pool de PostgreSQL", backend)
         return None
 
-    if app is not None:
-        existing = getattr(app, "extensions", {}).get("pg_pool")
-        if _is_pool_open(existing):
-            logger.debug("Pool PostgreSQL ya inicializado para esta app; se reutiliza")
-            return existing
-    else:
-        existing = _global_pool
-        if existing is not None and not _global_pool_app_owned:
-            # Solo se reutiliza un pool SIN dueño. Uno propiedad de una app no se cede:
-            # sigue registrado en sus `extensions` y el caller de este path no lo pidió
-            # explícitamente, así que si se lo devolviera y luego lo cerrara (el
-            # contrato de los scripts CLI) le rompería el servicio a la app.
-            if _pool_conninfo(existing) == normalize_database_url(effective_url):
-                logger.debug(
-                    "Pool PostgreSQL global ya inicializado para este conninfo; se reutiliza"
-                )
-                return existing
-            # Distinto conninfo: al dejar de ser el respaldo global nadie lo cerraría.
-            logger.info("Cambia el conninfo del pool global; se cierra el pool anterior")
-            close_pg_pool(existing)
+    existing = _reusable_pg_pool(app, effective_url)
+    if existing is not None:
+        return existing
 
     pool = create_pg_pool(
         effective_url,
@@ -953,88 +961,59 @@ def replace_placeholders(sql: str) -> str:
     return "".join(result)
 
 
-def split_sql_statements(sql: str) -> list[str]:
-    """Divide un script SQL en sentencias individuales.
+def _script_dollar_end(sql: str, start: int) -> int | None:
+    close = sql.find("$", start + 1)
+    if close == -1:
+        return None
+    tag = sql[start + 1 : close]
+    if tag and not re.fullmatch(r"[A-Za-z_]\w*", tag, flags=re.ASCII):
+        return None
+    delimiter = sql[start : close + 1]
+    end = sql.find(delimiter, close + 1)
+    return len(sql) if end == -1 else end + len(delimiter)
 
-    Respeta literales de texto (comillas simples), comentarios de línea
-    (``--``) y comentarios de bloque (``/* */``).  Las sentencias se
-    separan por ``;`` solo cuando no están dentro de un literal.
-    """
+
+def _script_comment_end(sql: str, start: int) -> int | None:
+    if sql[start : start + 2] == "--":
+        end = sql.find("\n", start)
+        return len(sql) if end == -1 else end
+    if sql[start : start + 2] == "/*":
+        end = sql.find("*/", start + 2)
+        return len(sql) if end == -1 else end + 2
+    return None
+
+
+def split_sql_statements(sql: str) -> list[str]:
+    """Split scripts while preserving quoted text and removing comments."""
     result: list[str] = []
     current: list[str] = []
-    in_single = False
-    dollar_tag: str | None = None
     i = 0
-    n = len(sql)
-
-    while i < n:
+    while i < len(sql):
         char = sql[i]
-
-        if dollar_tag is not None:
-            end = sql.find(dollar_tag, i)
-            if end == -1:
-                current.append(sql[i:])
-                i = n
-            else:
-                end += len(dollar_tag)
-                current.append(sql[i:end])
-                i = end
-                dollar_tag = None
+        comment_end = _script_comment_end(sql, i)
+        if comment_end is not None:
+            i = comment_end
             continue
-
-        if char == "$" and not in_single:
-            close_tag = sql.find("$", i + 1)
-            if close_tag != -1:
-                tag = sql[i + 1 : close_tag]
-                if tag == "" or re.fullmatch(r"[A-Za-z_]\w*", tag, flags=re.ASCII):
-                    delimiter = f"${tag}$"
-                    end = sql.find(delimiter, close_tag + 1)
-                    if end != -1:
-                        end += len(delimiter)
-                        current.append(sql[i:end])
-                        i = end
-                        continue
-                    dollar_tag = delimiter
-                    current.append(sql[i : close_tag + 1])
-                    i = close_tag + 1
-                    continue
-
-        if char == "-" and not in_single and i + 1 < n and sql[i + 1] == "-":
-            while i < n and sql[i] != "\n":
-                i += 1
+        end = None
+        if char == "'":
+            end = _scan_single_quoted(sql, i)
+        elif char == "$":
+            end = _script_dollar_end(sql, i)
+        if end is not None:
+            current.append(sql[i:end])
+            i = end
             continue
-
-        if char == "/" and not in_single and i + 1 < n and sql[i + 1] == "*":
-            i += 2
-            while i < n - 1 and not (sql[i] == "*" and sql[i + 1] == "/"):
-                i += 1
-            i += 2
-            continue
-
-        if char == "'" and not in_single:
-            in_single = True
-            current.append(char)
-        elif char == "'" and in_single:
-            if i + 1 < n and sql[i + 1] == "'":
-                current.append("''")
-                i += 1
-            else:
-                in_single = False
-                current.append(char)
-        elif char == ";" and not in_single:
-            stmt = "".join(current).strip()
-            if stmt:
-                result.append(stmt)
+        if char == ";":
+            statement = "".join(current).strip()
+            if statement:
+                result.append(statement)
             current = []
         else:
             current.append(char)
-
         i += 1
-
-    stmt = "".join(current).strip()
-    if stmt:
-        result.append(stmt)
-
+    statement = "".join(current).strip()
+    if statement:
+        result.append(statement)
     return result
 
 
@@ -1067,6 +1046,43 @@ def escape_literal_percent(sql: str) -> str:
         result.append(char)
         i += 1
     return "".join(result)
+
+
+def _replace_conflict_clause(table: str) -> str:
+    if table == "schema_version":
+        return " ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version"
+    if table == "loyalty_settings":
+        return (
+            " ON CONFLICT (business_id) DO UPDATE SET enabled = EXCLUDED.enabled, "
+            "points_per_completed_appointment = EXCLUDED.points_per_completed_appointment, "
+            "updated_at = CURRENT_TIMESTAMP"
+        )
+    return " ON CONFLICT DO NOTHING"
+
+
+def _adapt_insert_conflicts(sql: str, uppercase_trimmed: str) -> str:
+    # 3. Transformar INSERT OR IGNORE
+    if "INSERT OR IGNORE INTO" in uppercase_trimmed:
+        pattern = re.compile(r"INSERT\s+OR\s+IGNORE\s+INTO", re.IGNORECASE)
+        sql = pattern.sub("INSERT INTO", sql)
+        if "ON CONFLICT" not in sql.upper():
+            sql = sql + " ON CONFLICT DO NOTHING"
+
+    # 4. Transformar INSERT OR REPLACE / REPLACE INTO
+    if "INSERT OR REPLACE INTO" in uppercase_trimmed or uppercase_trimmed.startswith(
+        "REPLACE INTO"
+    ):
+        pattern = re.compile(
+            r"(?:INSERT\s+OR\s+REPLACE|REPLACE)\s+INTO\s+(?a:(\w+))", re.IGNORECASE
+        )
+        match = pattern.search(sql)
+        if match:
+            tbl_name = match.group(1).lower()
+            sql = pattern.sub(f"INSERT INTO {tbl_name}", sql)
+            if "ON CONFLICT" not in sql.upper():
+                sql += _replace_conflict_clause(tbl_name)
+
+    return sql
 
 
 def adapt_query_for_postgres(query: str, params: Any = None) -> tuple[str | None, Any]:
@@ -1103,36 +1119,7 @@ def adapt_query_for_postgres(query: str, params: Any = None) -> tuple[str | None
 
     sql = query
 
-    # 3. Transformar INSERT OR IGNORE
-    if "INSERT OR IGNORE INTO" in uppercase_trimmed:
-        pattern = re.compile(r"INSERT\s+OR\s+IGNORE\s+INTO", re.IGNORECASE)
-        sql = pattern.sub("INSERT INTO", sql)
-        if "ON CONFLICT" not in sql.upper():
-            sql = sql + " ON CONFLICT DO NOTHING"
-
-    # 4. Transformar INSERT OR REPLACE / REPLACE INTO
-    if "INSERT OR REPLACE INTO" in uppercase_trimmed or uppercase_trimmed.startswith(
-        "REPLACE INTO"
-    ):
-        pattern = re.compile(
-            r"(?:INSERT\s+OR\s+REPLACE|REPLACE)\s+INTO\s+(?a:(\w+))", re.IGNORECASE
-        )
-        match = pattern.search(sql)
-        if match:
-            tbl_name = match.group(1).lower()
-            sql = pattern.sub(f"INSERT INTO {tbl_name}", sql)
-            if "ON CONFLICT" not in sql.upper():
-                if tbl_name == "schema_version":
-                    sql = sql + " ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version"
-                elif tbl_name == "loyalty_settings":
-                    sql = (
-                        sql
-                        + " ON CONFLICT (business_id) DO UPDATE SET enabled = EXCLUDED.enabled, "
-                        "points_per_completed_appointment = EXCLUDED.points_per_completed_appointment, "
-                        "updated_at = CURRENT_TIMESTAMP"
-                    )
-                else:
-                    sql = sql + " ON CONFLICT DO NOTHING"
+    sql = _adapt_insert_conflicts(sql, uppercase_trimmed)
 
     # 5. Transformar datetime('now', ...) y datetime('now')
     if "datetime('now'" in sql or "DATETIME('NOW'" in sql:
@@ -1218,6 +1205,35 @@ def _scan_single_quoted(sql: str, start: int, backslash_escapes: bool = False) -
     return n
 
 
+def _scan_double_quoted(sql: str, start: int) -> int:
+    i = start + 1
+    n = len(sql)
+    while i < n:
+        if sql[i] == '"':
+            if sql[i + 1 : i + 2] == '"':
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return n
+
+
+def _scan_nested_comment(sql: str, start: int) -> int:
+    depth = 1
+    i = start + 2
+    n = len(sql)
+    while i < n and depth:
+        if sql[i : i + 2] == "/*":
+            depth += 1
+            i += 2
+        elif sql[i : i + 2] == "*/":
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
 def _protected_sql_spans(sql: str) -> list[tuple[int, int]]:
     """Localiza los tramos de `sql` que NO son codigo SQL ejecutable.
 
@@ -1232,71 +1248,40 @@ def _protected_sql_spans(sql: str) -> list[tuple[int, int]]:
     invalido. El escape por comilla duplicada es justamente lo que rompe un
     escaner ingenuo que abra con `'` y cierre con el siguiente `'`.
     """
-    import re
-
     spans: list[tuple[int, int]] = []
-    n = len(sql)
     i = 0
-    while i < n:
-        char = sql[i]
-        if char == "'":
-            end = _scan_single_quoted(sql, i)
+    while i < len(sql):
+        if sql[i] == '"':
+            i = _scan_double_quoted(sql, i)
+            continue
+        end = _protected_span_end(sql, i)
+        if end is not None:
             spans.append((i, end))
             i = end
-            continue
-        if char in "eE" and sql[i + 1 : i + 2] == "'":
-            end = _scan_single_quoted(sql, i + 1, backslash_escapes=True)
-            spans.append((i, end))
-            i = end
-            continue
-        if sql[i : i + 3].upper() == "U&'":
-            end = _scan_single_quoted(sql, i + 2, backslash_escapes=True)
-            spans.append((i, end))
-            i = end
-            continue
-        if char == '"':
+        else:
             i += 1
-            while i < n:
-                if sql[i] == '"':
-                    if sql[i + 1 : i + 2] == '"':
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
-            continue
-        if char == "$":
-            tag = re.match(r"\$[A-Za-z_](?a:\w)*\$|\$\$", sql[i:])
-            if tag:
-                closing = sql.find(tag.group(0), i + len(tag.group(0)))
-                if closing != -1:
-                    end = closing + len(tag.group(0))
-                    spans.append((i, end))
-                    i = end
-                    continue
-        if sql[i : i + 2] == "--":
-            newline = sql.find("\n", i)
-            end = n if newline == -1 else newline
-            spans.append((i, end))
-            i = end
-            continue
-        if sql[i : i + 2] == "/*":
-            depth = 1
-            j = i + 2
-            while j < n and depth:
-                if sql[j : j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif sql[j : j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            spans.append((i, j))
-            i = j
-            continue
-        i += 1
     return spans
+
+
+def _protected_span_end(sql: str, i: int) -> int | None:
+    if sql[i] == "'":
+        return _scan_single_quoted(sql, i)
+    if sql[i] in "eE" and sql[i + 1 : i + 2] == "'":
+        return _scan_single_quoted(sql, i + 1, backslash_escapes=True)
+    if sql[i : i + 3].upper() == "U&'":
+        return _scan_single_quoted(sql, i + 2, backslash_escapes=True)
+    if sql[i] == "$":
+        tag = re.match(r"\$[A-Za-z_](?a:\w)*\$|\$\$", sql[i:])
+        if tag:
+            closing = sql.find(tag.group(0), i + len(tag.group(0)))
+            if closing != -1:
+                return closing + len(tag.group(0))
+    if sql[i : i + 2] == "--":
+        newline = sql.find("\n", i)
+        return len(sql) if newline == -1 else newline
+    if sql[i : i + 2] == "/*":
+        return _scan_nested_comment(sql, i)
+    return None
 
 
 def _mask_sql_literals(sql: str) -> tuple[str, dict[str, str]]:
@@ -1531,24 +1516,17 @@ def _split_top_level_items(text: str) -> list[str]:
     """
     items: list[str] = []
     current = ""
-    in_single = False
     depth = 0
     i = 0
     n = len(text)
     while i < n:
         char = text[i]
-        if in_single:
-            current += char
-            if char == "'":
-                if i + 1 < n and text[i + 1] == "'":
-                    current += text[i + 1]
-                    i += 2
-                    continue
-                in_single = False
-        elif char == "'":
-            in_single = True
-            current += char
-        elif char == "(":
+        if char == "'":
+            end = _scan_single_quoted(text, i)
+            current += text[i:end]
+            i = end
+            continue
+        if char == "(":
             depth += 1
             current += char
         elif char == ")":
@@ -1581,27 +1559,8 @@ def _scan_values_tuples(sql: str, start: int) -> list[tuple[int, int]]:
             continue
         if sql[i] != "(":
             break
-        depth = 0
-        in_single = False
-        j = i
-        while j < n:
-            char = sql[j]
-            if in_single:
-                if char == "'":
-                    if j + 1 < n and sql[j + 1] == "'":
-                        j += 2
-                        continue
-                    in_single = False
-            elif char == "'":
-                in_single = True
-            elif char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        if depth != 0:
+        j = _scan_values_tuple_end(sql, i)
+        if j is None:
             break
         tuples.append((i, j))
         i = j + 1
@@ -1612,6 +1571,25 @@ def _scan_values_tuples(sql: str, start: int) -> list[tuple[int, int]]:
             continue
         break
     return tuples
+
+
+def _scan_values_tuple_end(sql: str, start: int) -> int | None:
+    """Find the closing parenthesis of one VALUES row, respecting SQL quotes."""
+    depth = 0
+    j = start
+    while j < len(sql):
+        char = sql[j]
+        if char == "'":
+            j = _scan_single_quoted(sql, j)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return None
 
 
 def _skip_sql_space(sql: str, index: int) -> int:
@@ -1643,19 +1621,23 @@ def _scan_quoted_identifier(sql: str, index: int) -> int:
         close = sql.find("]", index + 1)
         return n if close == -1 else close + 1
     if opener in ('"', "'", "`"):
-        i = index + 1
-        while i < n:
-            if sql[i] == opener:
-                if i + 1 < n and sql[i + 1] == opener:
-                    i += 2
-                    continue
-                return i + 1
-            i += 1
-        return n
+        return _scan_escaped_identifier_end(sql, index + 1, opener)
     i = index
     while i < n and (sql[i].isalnum() or sql[i] in "_$"):
         i += 1
     return i
+
+
+def _scan_escaped_identifier_end(sql: str, index: int, quote: str) -> int:
+    """Skip a quoted identifier, including doubled quote escapes."""
+    while index < len(sql):
+        if sql[index] == quote:
+            if index + 1 < len(sql) and sql[index + 1] == quote:
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return len(sql)
 
 
 def _unquote_identifier(token: str) -> str:
@@ -2009,18 +1991,21 @@ def _adapt_update_boolean_params(sql: str, params: Any = None) -> tuple[str, Any
     param_offset = _count_placeholders(code_sql[:set_start])
 
     for col_name, local_index in assignments:
-        if col_name.lower() in boolean_columns:
-            param_idx = param_offset + local_index
-            if 0 <= param_idx < len(params_list):
-                val = params_list[param_idx]
-                if isinstance(val, bool):
-                    params_list[param_idx] = val
-                elif val is True or val == 1:
-                    params_list[param_idx] = True
-                elif val is False or val == 0:
-                    params_list[param_idx] = False
+        param_idx = param_offset + local_index
+        if col_name.lower() in boolean_columns and 0 <= param_idx < len(params_list):
+            params_list[param_idx] = _update_boolean_value(params_list[param_idx])
 
     return sql, tuple(params_list) if isinstance(params, tuple) else params_list
+
+
+def _update_boolean_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if value == 1:
+        return True
+    if value == 0:
+        return False
+    return value
 
 
 def _adapt_boolean_predicate_params(sql: str, params: Any = None) -> Any:

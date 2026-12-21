@@ -379,6 +379,14 @@ def _execute_metric_queries(conn, metric):
     return results, failures, database, schema_version
 
 
+def _metric_status(failures: int, query_count: int) -> str:
+    if failures == 0:
+        return "ok"
+    if failures == query_count:
+        return "error"
+    return "partial"
+
+
 def run_metrics(conn: Any, *, generated_at: _dt.datetime | None = None) -> dict[str, Any]:
     """Ejecuta A-G sobre una conexión de solo lectura y devuelve un payload JSON.
 
@@ -403,15 +411,10 @@ def run_metrics(conn: Any, *, generated_at: _dt.datetime | None = None) -> dict[
         if metric_schema_version is not None and schema_version is None:
             schema_version = metric_schema_version
 
-        if failures == 0:
-            status = "ok"
-            ok_metrics += 1
-        elif failures == len(metric.queries):
-            status = "error"
-            error_metrics += 1
-        else:
-            status = "partial"
-            partial_metrics += 1
+        status = _metric_status(failures, len(metric.queries))
+        ok_metrics += status == "ok"
+        partial_metrics += status == "partial"
+        error_metrics += status == "error"
         metrics_payload[metric.key] = {"title": metric.title, "status": status, "results": results}
 
     if partial_metrics or error_metrics:

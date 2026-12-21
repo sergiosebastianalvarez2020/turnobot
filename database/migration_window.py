@@ -163,6 +163,42 @@ def prepare_migration_window(
         raise
 
 
+def _manifest_files_by_version(raw_files: list[Any]) -> dict[int, dict[str, Any]]:
+    by_version: dict[int, dict[str, Any]] = {}
+    for item in raw_files:
+        if not isinstance(item, dict):
+            raise MigrationWindowError("Entrada de manifiesto inválida")
+        try:
+            version = int(item["version"])
+            name = str(item["name"])
+            checksum = str(item["sha256"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationWindowError("Entrada de manifiesto incompleta") from error
+        if version not in EXPECTED_NAMES or name != EXPECTED_NAMES[version]:
+            raise MigrationWindowError(f"Nombre/versión inesperada en manifiesto: {name}")
+        if version in by_version:
+            raise MigrationWindowError(f"Versión duplicada en manifiesto: {version}")
+        if len(checksum) != 64:
+            raise MigrationWindowError(f"Checksum inválido en manifiesto para {name}")
+        by_version[version] = item
+
+    return by_version
+
+
+def _window_sql_names(directory_path: Path) -> set[str]:
+    actual_names = set()
+    for path in sorted(directory_path.iterdir()):
+        if path.suffix != ".sql":
+            continue
+        if path.is_symlink():
+            raise MigrationWindowError(f"Archivo simbólico no permitido: {path.name}")
+        if path.name not in EXPECTED_NAMES.values():
+            raise MigrationWindowError(f"Migración fuera de la ventana: {path.name}")
+        actual_names.add(path.name)
+
+    return actual_names
+
+
 def validate_window_manifest(directory: Path | str, manifest_path: Path | str) -> dict[str, Any]:
     """Valida un directorio controlado contra su manifiesto.
 
@@ -187,23 +223,7 @@ def validate_window_manifest(directory: Path | str, manifest_path: Path | str) -
     if not isinstance(raw_files, list) or len(raw_files) != len(WINDOW_VERSIONS):
         raise MigrationWindowError("El manifiesto debe listar exactamente 10 migraciones")
 
-    by_version: dict[int, dict[str, Any]] = {}
-    for item in raw_files:
-        if not isinstance(item, dict):
-            raise MigrationWindowError("Entrada de manifiesto inválida")
-        try:
-            version = int(item["version"])
-            name = str(item["name"])
-            checksum = str(item["sha256"])
-        except (KeyError, TypeError, ValueError) as error:
-            raise MigrationWindowError("Entrada de manifiesto incompleta") from error
-        if version not in EXPECTED_NAMES or name != EXPECTED_NAMES[version]:
-            raise MigrationWindowError(f"Nombre/versión inesperada en manifiesto: {name}")
-        if version in by_version:
-            raise MigrationWindowError(f"Versión duplicada en manifiesto: {version}")
-        if len(checksum) != 64:
-            raise MigrationWindowError(f"Checksum inválido en manifiesto para {name}")
-        by_version[version] = item
+    by_version = _manifest_files_by_version(raw_files)
 
     if sorted(by_version) != list(WINDOW_VERSIONS):
         raise MigrationWindowError("El manifiesto no cubre exactamente 001-010")
@@ -213,15 +233,7 @@ def validate_window_manifest(directory: Path | str, manifest_path: Path | str) -
     if by_version[10]["sha256"] != approved["010"]:
         raise MigrationWindowError("El manifiesto no contiene el SHA aprobado de 010")
 
-    actual_names = set()
-    for path in sorted(directory_path.iterdir()):
-        if path.suffix != ".sql":
-            continue
-        if path.is_symlink():
-            raise MigrationWindowError(f"Archivo simbólico no permitido: {path.name}")
-        if path.name not in EXPECTED_NAMES.values():
-            raise MigrationWindowError(f"Migración fuera de la ventana: {path.name}")
-        actual_names.add(path.name)
+    actual_names = _window_sql_names(directory_path)
 
     expected_names = set(EXPECTED_NAMES.values())
     if actual_names != expected_names:

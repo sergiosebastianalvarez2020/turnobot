@@ -147,6 +147,26 @@ signal.signal(signal.SIGINT, _handle_signal)
 # ============================================================
 
 
+def _open_private_lock_file(lock_path: Path, flags: int, nofollow: int):
+    fd = os.open(str(lock_path), flags, 0o600)
+    try:
+        if not nofollow and os.path.islink(lock_path):
+            raise RuntimeError("Lock file inseguro (symlink)")
+        file_stat = os.fstat(fd)
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise RuntimeError("Lock file no es un archivo regular")
+        if os.name != "nt":
+            if file_stat.st_uid != os.getuid():
+                raise RuntimeError("Lock file con owner inesperado")
+            mode = stat.S_IMODE(file_stat.st_mode)
+            if mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_IRWXO):
+                os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "r+", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+
+
 class _AdvisoryLock:
     """Bloqueo de exclusión mutua entre procesos del worker.
 
@@ -227,23 +247,7 @@ class _AdvisoryLock:
             if nofollow:
                 flags |= nofollow
 
-            fd = os.open(str(lock_path), flags, 0o600)
-            try:
-                if not nofollow and os.path.islink(lock_path):
-                    raise RuntimeError("Lock file inseguro (symlink)")
-                file_stat = os.fstat(fd)
-                if not stat.S_ISREG(file_stat.st_mode):
-                    raise RuntimeError("Lock file no es un archivo regular")
-                if os.name != "nt":
-                    if file_stat.st_uid != os.getuid():
-                        raise RuntimeError("Lock file con owner inesperado")
-                    mode = stat.S_IMODE(file_stat.st_mode)
-                    if mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_IRWXO):
-                        os.fchmod(fd, 0o600)
-                self._lock_fd = os.fdopen(fd, "r+", encoding="utf-8")
-            except Exception:
-                os.close(fd)
-                raise
+            self._lock_fd = _open_private_lock_file(lock_path, flags, nofollow)
 
             fcntl.flock(  # type: ignore[attr-defined]
                 self._lock_fd,
@@ -633,6 +637,63 @@ def _enqueue_report_delivery(
         return False
 
 
+def _process_scheduled_report(connection, row, now_utc, date_str: str) -> int:
+    enqueued_count = 0
+    config = dict(row)
+    if not _should_send_report(now_utc, config):
+        return 0
+
+    business_id = config["business_id"]
+    report_type = config["report_type"]
+    contents = _build_report_contents(business_id, report_type)
+    if contents is None:
+        return 0
+
+    content = contents.get("pdf") or contents.get("excel")
+    if content is None:
+        return 0
+
+    report_sent = False
+    if config.get("recipient_email") and _enqueue_report_delivery(
+        business_id=business_id,
+        channel="email",
+        destination=config["recipient_email"],
+        report_type=report_type,
+        date_str=date_str,
+        content=content,
+        id_prefix="report",
+    ):
+        enqueued_count += 1
+        report_sent = True
+
+    if config.get("recipient_whatsapp") and _enqueue_report_delivery(
+        business_id=business_id,
+        channel="whatsapp",
+        destination=config["recipient_whatsapp"],
+        report_type=report_type,
+        date_str=date_str,
+        content=content,
+        id_prefix="report-whatsapp",
+    ):
+        enqueued_count += 1
+        report_sent = True
+
+    if report_sent:
+        next_send = _compute_next_send(
+            config["frequency"], config["delivery_time"], config["timezone"]
+        )
+        connection.execute(
+            """
+            UPDATE scheduled_reports
+            SET next_send_at = ?, last_sent_at = CURRENT_TIMESTAMP,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (next_send, config["id"]),
+        )
+    return enqueued_count
+
+
 def _process_scheduled_reports(connection) -> int:
     """Procesa reportes programados cuyo turno ha llegado.
 
@@ -656,58 +717,7 @@ def _process_scheduled_reports(connection) -> int:
     enqueued_count = 0
 
     for row in rows:
-        config = dict(row)
-        if not _should_send_report(now_utc, config):
-            continue
-
-        business_id = config["business_id"]
-        report_type = config["report_type"]
-        contents = _build_report_contents(business_id, report_type)
-        if contents is None:
-            continue
-
-        content = contents.get("pdf") or contents.get("excel")
-        if content is None:
-            continue
-
-        report_sent = False
-        if config.get("recipient_email") and _enqueue_report_delivery(
-            business_id=business_id,
-            channel="email",
-            destination=config["recipient_email"],
-            report_type=report_type,
-            date_str=date_str,
-            content=content,
-            id_prefix="report",
-        ):
-            enqueued_count += 1
-            report_sent = True
-
-        if config.get("recipient_whatsapp") and _enqueue_report_delivery(
-            business_id=business_id,
-            channel="whatsapp",
-            destination=config["recipient_whatsapp"],
-            report_type=report_type,
-            date_str=date_str,
-            content=content,
-            id_prefix="report-whatsapp",
-        ):
-            enqueued_count += 1
-            report_sent = True
-
-        if report_sent:
-            next_send = _compute_next_send(
-                config["frequency"], config["delivery_time"], config["timezone"]
-            )
-            connection.execute(
-                """
-                UPDATE scheduled_reports
-                SET next_send_at = ?, last_sent_at = CURRENT_TIMESTAMP,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (next_send, config["id"]),
-            )
+        enqueued_count += _process_scheduled_report(connection, row, now_utc, date_str)
 
     connection.commit()
     return enqueued_count
