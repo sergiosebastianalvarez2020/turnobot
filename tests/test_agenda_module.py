@@ -11,6 +11,7 @@ Cubre:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -298,10 +299,19 @@ class TestReportsService(AgendaModuleBase):
         pdf = generate_appointment_report_pdf(1)
         self.assertIsInstance(pdf, bytes)
         self.assertTrue(pdf.startswith(b"%PDF"))
-        self.assertIn(b"/F2 5 0 R", pdf)
-        # El título usa negrita y está centrado (antes se ignoraban style/align).
-        self.assertIn(b"/F2", pdf)
-        self.assertNotIn(b"/F1 16 Tf", pdf)
+
+        pypdf = pytest.importorskip("pypdf")
+        reader = pypdf.PdfReader(io.BytesIO(pdf), strict=True)
+        fonts = reader.pages[0]["/Resources"]["/Font"]
+        # /F2 debe resolver realmente a Helvetica-Bold (sin asumir número de objeto).
+        bold_font = fonts["/F2"].get_object()
+        self.assertEqual(bold_font["/BaseFont"], "/Helvetica-Bold")
+        regular_font = fonts["/F1"].get_object()
+        self.assertEqual(regular_font["/BaseFont"], "/Helvetica")
+        # El título usa negrita (F2) y no la fuente regular con tamaño de título.
+        contents = reader.pages[0].get_contents().get_data()
+        self.assertIn(b"/F2 16 Tf", contents)
+        self.assertNotIn(b"/F1 16 Tf", contents)
 
     def test_generate_excel_report(self):
         _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
@@ -1805,8 +1815,9 @@ class TestGenerateReportPdfStrict:
     """Valida generate_appointment_report_pdf con pypdf en modo estricto.
 
     No toca la BD: se sustituye get_today_appointments por datos sintéticos.
-    Se omite si pypdf no está instalado (no es dependencia del proyecto); la
-    validación estructural dependency-free vive en TestPDFWriterStructure.
+    pypdf es dependencia de desarrollo, así que en CI estos tests corren en
+    lugar de omitirse; la validación estructural dependency-free vive en
+    TestPDFWriterStructure.
     """
 
     @staticmethod
