@@ -50,8 +50,16 @@ REVOKE ALL ON public.appointments FROM turnobot_metrics_ro;
 REVOKE ALL ON public.schema_migrations FROM turnobot_metrics_ro;
 
 -- 5. Verificación de privilegios efectivos.
+WITH permisos AS (
+    SELECT
+        'turnobot_metrics_ro'::name AS metrics_role,
+        'turnobot_metrics_view_owner'::name AS view_owner,
+        'public.appointments'::text AS appointments_table,
+        'SELECT'::text AS select_privilege
+)
 SELECT
-    has_table_privilege('turnobot_metrics_ro', 'public.appointments', 'SELECT') AS metrics_puede_leer_appointments,
-    has_table_privilege('turnobot_metrics_ro', 'public.v_negocios_resumen', 'SELECT') AS metrics_puede_leer_vista,
-    has_table_privilege('turnobot_metrics_view_owner', 'public.appointments', 'SELECT') AS view_owner_puede_leer_appointments,
-    pg_is_in_role('turnobot_metrics_view_owner') AS rol_view_owner_existe;
+    has_table_privilege(metrics_role, appointments_table, select_privilege) AS metrics_puede_leer_appointments,
+    has_table_privilege(metrics_role, 'public.v_negocios_resumen', select_privilege) AS metrics_puede_leer_vista,
+    has_table_privilege(view_owner, appointments_table, select_privilege) AS view_owner_puede_leer_appointments,
+    pg_catalog.to_regrole(view_owner::text) IS NOT NULL AS rol_view_owner_existe
+FROM permisos;
