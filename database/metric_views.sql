@@ -61,5 +61,5 @@ SELECT
     has_table_privilege(metrics_role, appointments_table, select_privilege) AS metrics_puede_leer_appointments,
     has_table_privilege(metrics_role, 'public.v_negocios_resumen', select_privilege) AS metrics_puede_leer_vista,
     has_table_privilege(view_owner, appointments_table, select_privilege) AS view_owner_puede_leer_appointments,
-    EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = view_owner) AS rol_view_owner_existe
+    pg_catalog.to_regrole(view_owner::text) IS NOT NULL AS rol_view_owner_existe
 FROM permisos;
