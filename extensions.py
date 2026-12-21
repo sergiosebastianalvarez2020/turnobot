@@ -40,14 +40,16 @@ def _prune_rate_limit_state(now=None, max_keys=RATE_LIMIT_MAX_KEYS):
     with _RATE_LIMIT_LOCK:
         if now is None:
             now = monotonic()
-        for key in list(rate_limit_state.keys()):
-            requests = rate_limit_state.get(key)
+        stale_keys = []
+        for key, requests in rate_limit_state.items():
             if requests is None:
                 continue
             while requests and now - requests[0] > RATE_LIMIT_WINDOW_SECONDS:
                 requests.popleft()
             if not requests:
-                del rate_limit_state[key]
+                stale_keys.append(key)
+        for key in stale_keys:
+            del rate_limit_state[key]
         if len(rate_limit_state) > max_keys:
             oldest_by_key = []
             for key, requests in rate_limit_state.items():

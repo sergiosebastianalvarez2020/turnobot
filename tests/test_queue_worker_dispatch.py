@@ -52,7 +52,8 @@ class FakeConn:
 
 def test_dispatch_ai_assistant_returns_true():
     ok, err = qw._dispatch_ai_assistant(object(), _task(channel="ai_assistant"))
-    assert ok is True and err is None
+    assert ok is True
+    assert err is None
 
 
 def test_dispatch_email_success(monkeypatch):
@@ -68,7 +69,8 @@ def test_dispatch_email_success(monkeypatch):
         "services.notifications.send_appointment_notification", lambda *a, **k: (True, None)
     )
     ok, err = qw._dispatch_email(FakeConn(), _task())
-    assert ok is True and err is None
+    assert ok is True
+    assert err is None
 
 
 def test_dispatch_email_failure_reason(monkeypatch):
@@ -78,7 +80,8 @@ def test_dispatch_email_failure_reason(monkeypatch):
         "services.notifications.send_appointment_notification", lambda *a, **k: (False, "bad")
     )
     ok, err = qw._dispatch_email(FakeConn(), _task())
-    assert ok is False and err == "bad"
+    assert ok is False
+    assert err == "bad"
 
 
 def test_dispatch_email_bad_payload(monkeypatch):
@@ -93,7 +96,8 @@ def test_dispatch_email_bad_payload(monkeypatch):
 def test_dispatch_google_calendar_not_connected(monkeypatch):
     monkeypatch.setattr(qw, "is_google_calendar_connected", lambda business_id: False)
     ok, err = qw._dispatch_google_calendar(FakeConn(), _task())
-    assert ok is False and err == "google_calendar_not_connected"
+    assert ok is False
+    assert err == "google_calendar_not_connected"
 
 
 def test_dispatch_google_calendar_success(monkeypatch):
@@ -117,7 +121,8 @@ def test_dispatch_google_calendar_success(monkeypatch):
     ok, err = qw._dispatch_google_calendar(
         FakeConn(), _task(channel="google_calendar", notification_type="appointment_created")
     )
-    assert ok is True and err is None
+    assert ok is True
+    assert err is None
 
 
 def test_dispatch_google_calendar_failure(monkeypatch):
@@ -131,7 +136,8 @@ def test_dispatch_google_calendar_failure(monkeypatch):
     ok, err = qw._dispatch_google_calendar(
         FakeConn(), _task(channel="google_calendar", notification_type="appointment_updated")
     )
-    assert ok is False and err == "boom"
+    assert ok is False
+    assert err == "boom"
 
 
 def test_dispatch_whatsapp_success(monkeypatch):
@@ -150,7 +156,8 @@ def test_dispatch_whatsapp_success(monkeypatch):
     monkeypatch.setattr("services.whatsapp.messaging.record_whatsapp_message", lambda *a, **k: None)
     monkeypatch.setattr("services.whatsapp.outbox.enqueue_outbox_message", lambda **k: (1, True))
     ok, err = qw._dispatch_whatsapp(FakeConn(), _task(channel="whatsapp"))
-    assert ok is True and err is None
+    assert ok is True
+    assert err is None
 
 
 def test_dispatch_whatsapp_tolerates_failures(monkeypatch):
@@ -165,4 +172,5 @@ def test_dispatch_whatsapp_tolerates_failures(monkeypatch):
     monkeypatch.setattr("services.whatsapp.messaging.record_whatsapp_message", bad_record)
     monkeypatch.setattr("services.whatsapp.outbox.enqueue_outbox_message", bad_enqueue)
     ok, err = qw._dispatch_whatsapp(FakeConn(), _task(channel="whatsapp"))
-    assert ok is True and err is None
+    assert ok is True
+    assert err is None

@@ -62,7 +62,7 @@ def probe(url, timeout):
             return response.status, ""
     except urllib.error.HTTPError as error:
         return error.code, ""
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except OSError as error:
         return None, sanitize(str(error))
     except Exception as error:  # noqa: BLE001 - defensivo, mensaje sanitizado
         return None, sanitize(type(error).__name__)
