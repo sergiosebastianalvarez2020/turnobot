@@ -1458,6 +1458,37 @@ class TestReservationSecurity:
         )
         assert outcome["return"][1:] == (17, "token-17")
 
+    def test_router_failure_after_tool_call_returns_full_tuple(self):
+        """Si falla el router tras una herramienta no mutadora, ask_ai conserva sesión y token."""
+        from services.ai import ask_ai
+
+        function_call = MagicMock()
+        function_call.name = "buscar_turnos_cliente"
+        function_call.args = {}
+        part = MagicMock()
+        part.function_call = function_call
+        response = MagicMock()
+        response.candidates = [MagicMock(content=MagicMock(parts=[part]))]
+
+        with (
+            patch("services.ai._get_request_id", return_value="req-1"),
+            patch("services.ai._persist_user_message", return_value=(17, "token-17", False)),
+            patch("services.ai._business_prompt_context", return_value={}),
+            patch("services.ai._build_instructions", return_value="prompt"),
+            patch("services.ai._build_generate_config", return_value=None),
+            patch("services.ai.build_contents", return_value=[]),
+            patch("services.ai.truncate_history_by_total_chars", return_value=[]),
+            patch("services.ai._generate_with_router", side_effect=[response, None]) as generate,
+            patch(
+                "services.ai.execute_tool", return_value={"success": True, "turnos": [{"id": 1}]}
+            ),
+            patch("services.ai.ai_router.contingency_message", return_value="contingencia"),
+        ):
+            result = ask_ai("hola", business_id=23, public_token="token-17")
+
+        assert result == ("contingencia", 17, "token-17")
+        assert generate.call_count == 2
+
 
 HTTP_STATUS_POLICY_CASES = [
     (429, "upstream_unexpected", "quota", True, True),

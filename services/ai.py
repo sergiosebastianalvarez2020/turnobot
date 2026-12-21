@@ -2039,7 +2039,7 @@ def _run_tool_iteration(
         contents, config, request_id, business_id, idempotency_key, "durante tool-calling loop"
     )
     if response is None:
-        return ai_router.contingency_message(), None
+        return (ai_router.contingency_message(), session_id, public_token), None
     return None, response
 
 
