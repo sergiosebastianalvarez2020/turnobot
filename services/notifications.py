@@ -578,7 +578,14 @@ def send_apply_notice_to_superadmin(business_name, business_id=None):
 
     Destinatarios desde DB (nunca de la request). Si no hay SMTP configurado o
     no existe superadmin activo, no falla la operación.
+
+    `business_id` se acepta por compatibilidad de firma, pero la lista de
+    destinatarios es global (todos los superadmins activos) y el mensaje no lo
+    usa; se marca explícitamente como no-usado.
     """
+    # Compatibilidad de firma: el aviso va a todos los superadmins activos.
+    _ = business_id
+
     emails = _list_superadmin_emails()
     if not emails:
         return False, "no_superadmin_destination"
@@ -613,7 +620,16 @@ def send_approved_invitation_email(
     Un solo uso y vence a las 72 h (INVITATION_LIFETIME_HOURS). El enlace
     (token) viaja en este email al destinatario correcto; la aplicación NUNCA
     loguea el token (el superadmin lo ve en la respuesta HTTP de la aprobación).
+
+    `expires_at` se recibe por compatibilidad de firma con los clientes que ya
+    lo pasan (y el registro persistido de la invitación guarda el timestamp
+    exacto), pero el cuerpo ya informa la ventana vía `lifetime_hours` y la
+    validez se verifica en el servidor al aceptar la invitación. Se marca como
+    no-usado para que el linter no lo resalte.
     """
+    # Compatibilidad de firma: la expiración real vive en la invitación persistida.
+    _ = expires_at
+
     business_name = business_name or "tu negocio"
     lifetime = lifetime_hours or 72
     text = (

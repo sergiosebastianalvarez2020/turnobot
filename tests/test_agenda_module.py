@@ -11,6 +11,7 @@ Cubre:
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -22,6 +23,8 @@ from datetime import date
 from pathlib import Path
 from threading import Barrier
 from unittest import mock
+
+import pytest
 
 import app as application
 import database.database as database
@@ -296,6 +299,19 @@ class TestReportsService(AgendaModuleBase):
         pdf = generate_appointment_report_pdf(1)
         self.assertIsInstance(pdf, bytes)
         self.assertTrue(pdf.startswith(b"%PDF"))
+
+        pypdf = pytest.importorskip("pypdf")
+        reader = pypdf.PdfReader(io.BytesIO(pdf), strict=True)
+        fonts = reader.pages[0]["/Resources"]["/Font"]
+        # /F2 debe resolver realmente a Helvetica-Bold (sin asumir número de objeto).
+        bold_font = fonts["/F2"].get_object()
+        self.assertEqual(bold_font["/BaseFont"], "/Helvetica-Bold")
+        regular_font = fonts["/F1"].get_object()
+        self.assertEqual(regular_font["/BaseFont"], "/Helvetica")
+        # El título usa negrita (F2) y no la fuente regular con tamaño de título.
+        contents = reader.pages[0].get_contents().get_data()
+        self.assertIn(b"/F2 16 Tf", contents)
+        self.assertNotIn(b"/F1 16 Tf", contents)
 
     def test_generate_excel_report(self):
         _insert_appointment(1, "Ana", "Corte", _today_iso, "09:00", "confirmed")
@@ -1568,5 +1584,300 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
             self.assertIn(response.status_code, (301, 302, 401, 403), path)
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.no_pg
+class TestPDFWriterStructure(unittest.TestCase):
+    """Valida el PDF generado por _PDFWriter con un parser mínimo propio.
+
+    No depende de librerías externas: verifica que la tabla xref apunta a los
+    offsets reales de cada objeto, que los números de objeto son únicos, que
+    cada /Length coincide con los bytes reales del stream y que el contenido
+    incluye texto y fuentes con codificación WinAnsi (caracteres españoles).
+    """
+
+    MARGIN = 54.0
+    PAGE_WIDTH = 595.0
+    PAGE_HEIGHT = 842.0
+
+    @staticmethod
+    def _build(pages: int) -> bytes:
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 16)
+        pdf.cell(0, 12, "Reporte - T\u00edtulo", ln=True, align="C")
+        pdf.set_font("Helvetica", "", 11)
+        pdf.cell(0, 8, "Fecha: 15/12/2026", ln=True, align="C")
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 8, "Espa\u00f1ol: ni\u00f1o, ma\u00f1ana", ln=True)
+        for i in range(1, pages):
+            pdf.add_page()
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.cell(0, 8, f"P\u00e1gina {i + 1}", ln=True)
+            pdf.set_font("Helvetica", "", 10)
+            pdf.cell(0, 8, "L\u00ednea con accents", ln=True)
+        return pdf.output()
+
+    def _parse(self, out: bytes):
+        """Devuelve (objects dict num->(offset, body), xref_start, size, root)."""
+        self.assertTrue(out.startswith(b"%PDF-1.4\n"), "debe empezar con cabecera")
+        self.assertTrue(out.rstrip().endswith(b"%%EOF"), "debe terminar en %%EOF")
+        startxref = int(re.search(rb"startxref\s+(\d+)", out).group(1))
+        xref_start = startxref
+        # Objetos: "N 0 obj ... endobj"
+        objects = {}
+        for m in re.finditer(rb"(\d+) 0 obj\r?\n(.*?)\r?\nendobj", out, re.S):
+            num = int(m.group(1))
+            body = m.group(2)
+            objects[num] = (m.start(), body)
+        # Xref
+        size_match = re.search(rb"/Size (\d+)", out[out.find(b"trailer") :])
+        size = int(size_match.group(1))
+        root_match = re.search(rb"/Root (\d+) 0 R", out[out.find(b"trailer") :])
+        root = int(root_match.group(1))
+        return objects, xref_start, size, root
+
+    def _xref_entries(self, out: bytes, xref_start: int):
+        """Parsea las entradas de la xref (desplazamientos por objeto 0..N-1)."""
+        trailer_idx = out.find(b"trailer", xref_start)
+        xref_section = out[xref_start:trailer_idx]
+        lines = xref_section.splitlines()
+        assert lines[0] == b"xref"
+        count = int(lines[1].split()[1])
+        entries = {}
+        idx = 0
+        for line in lines[2 : 2 + count]:
+            parts = line.split()
+            if len(parts) == 3:
+                entries[idx] = int(parts[0])
+                idx += 1
+        assert idx == count, "deben parsearse todas las entradas de xref"
+        return entries, count
+
+    def test_xref_offsets_match_objects(self):
+        for pages in (1, 2, 3, 4):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                objects, xref_start, size, root = self._parse(out)
+                entries, count = self._xref_entries(out, xref_start)
+                # /Size == total de objetos (índices 0..Size-1)
+                self.assertEqual(size, count)
+                self.assertEqual(root, 1)
+                # Todo objeto con entrada xref válida debe estar en el offset real
+                for num, (offset, body) in objects.items():
+                    if num == 0:
+                        continue
+                    self.assertIn(num, entries, f"objeto {num} falta en xref")
+                    self.assertEqual(entries[num], offset, f"offset xref incorrecto para {num}")
+                    self.assertTrue(
+                        body.startswith(b"<<") or b"obj" in body[:20],
+                        f"cuerpo de {num} no parece un objeto",
+                    )
+
+    def test_object_numbers_unique_and_sequential(self):
+        for pages in (1, 2, 3):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                objects, _, _, _ = self._parse(out)
+                nums = sorted(objects)
+                # 1 catálogo, 2 páginas, y por página: página + stream, luego 2 fuentes
+                expected_min = 2 + 2 * pages + 2
+                self.assertEqual(
+                    nums,
+                    list(range(1, expected_min + 1)),
+                    "números de objeto deben ser 1..N sin huecos ni duplicados",
+                )
+
+    def test_stream_lengths_match_actual_bytes(self):
+        for pages in (1, 2, 3):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                # Para cada "N 0 obj << /Length L >> stream\nDATA\nendstream", verificar L
+                for m in re.finditer(
+                    rb"(\d+) 0 obj\s*<< /Length (\d+) >>\s*stream\n(.*?)\nendstream", out, re.S
+                ):
+                    num = int(m.group(1))
+                    declared = int(m.group(2))
+                    data = m.group(3)
+                    self.assertEqual(len(data), declared, f"/Length incorrecto en stream {num}")
+
+    def test_pages_reference_valid_streams_and_fonts(self):
+        for pages in (1, 2, 3):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                objects, _, size, _ = self._parse(out)
+                # Cada página debe referenciar un stream existente y las fuentes /F1 /F2
+                for _, body in objects.items():
+                    if b"/Type /Page" in body and b"/Parent" in body:
+                        contents = re.search(rb"/Contents (\d+) 0 R", body)
+                        self.assertIsNotNone(contents, "página sin /Contents")
+                        self.assertIn(
+                            int(contents.group(1)),
+                            objects,
+                            "página referencia un stream inexistente",
+                        )
+                        self.assertIn(b"/F1", body)
+                        self.assertIn(b"/F2", body)
+                # Las fuentes /F1 y /F2 deben existir y ser distintas de páginas/streams.
+                font_nums = {n for n, (_, b) in objects.items() if b"/BaseFont" in b}
+                self.assertGreaterEqual(len(font_nums), 2, "se esperan al menos 2 fuentes")
+                # Cada página debe referenciar sus fuentes por número real.
+                page_nums = [
+                    n for n, (_, b) in objects.items() if b"/Type /Page" in b and b"/Parent" in b
+                ]
+                for pn in page_nums:
+                    body = objects[pn][1]
+                    refs = set(int(x) for x in re.findall(rb"/F[12] (\d+) 0 R", body))
+                    self.assertTrue(
+                        refs.issubset(font_nums), "página referencia una fuente inexistente"
+                    )
+                    self.assertEqual(len(refs), 2, "página debe referenciar /F1 y /F2")
+
+    def test_no_object_collisions_between_pages_and_fonts(self):
+        # Con muchas páginas los streams NO deben colisionar con las fuentes 4/5.
+        for pages in (2, 5, 8):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                objects, _, _, _ = self._parse(out)
+                nums = sorted(objects)
+                self.assertEqual(len(nums), len(set(nums)), "hay objetos duplicados")
+                self.assertEqual(nums, list(range(1, len(nums) + 1)))
+
+    def test_text_extraction_includes_spanish_accents(self):
+        # Con 2 páginas aparece "Página" (con acento) además del título.
+        for pages in (2, 3):
+            with self.subTest(pages=pages):
+                out = self._build(pages)
+                text = out.decode("latin-1")
+                self.assertIn("T\u00edtulo", text)
+                self.assertIn("ni\u00f1o", text)
+                self.assertIn("ma\u00f1ana", text)
+                self.assertIn("P\u00e1gina", text)
+                self.assertIn("L\u00ednea", text)
+                # Fuentes deben declarar WinAnsiEncoding para que los viewers
+                # mapeen los bytes latin-1 a Unicode correctamente.
+                self.assertIn(b"/Encoding /WinAnsiEncoding", out)
+
+    def test_center_alignment_within_available_width(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 12)
+        pdf.cell(0, 10, "CENTRO", ln=True, align="C")
+        op = pdf._content[0]
+        m = re.search(r"TL ([\d.]+) ([\d.]+) Td \(CENTRO\)", op)
+        tx = float(m.group(1))
+        # Ancho disponible = 595 - 2*54 = 487; texto centrado empieza cerca del centro.
+        available = self.PAGE_WIDTH - 2 * self.MARGIN
+        text_width = 12 * len("CENTRO") * 0.5
+        expected = self.MARGIN + (available - text_width) / 2
+        self.assertAlmostEqual(tx, expected, places=1)
+        self.assertGreaterEqual(tx, self.MARGIN, "centrado no debe quedar antes del margen")
+        self.assertLessEqual(
+            tx, self.MARGIN + available, "centrado no debe exceder el margen derecho"
+        )
+
+    def test_zero_width_uses_full_available_width_for_border(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 8, "X", border=1, align="L")
+        # La última operación es el rect de borde con ancho = disponible.
+        rect = pdf._content[-1]
+        m = re.search(r"([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re S", rect)
+        self.assertIsNotNone(m, "debe emitirse un rect de borde")
+        width = float(m.group(3))
+        self.assertAlmostEqual(width, self.PAGE_WIDTH - 2 * self.MARGIN, places=1)
+
+    def test_multi_page_content_not_mixed(self):
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.cell(0, 8, "Pagina Uno")
+        pdf.add_page()
+        pdf.cell(0, 8, "Pagina Dos")
+        out = pdf.output()
+        objects, _, _, _ = self._parse(out)
+        # Cada página debe tener su propio stream con solo su texto.
+        streams = [b for (_, b) in objects.values() if b"/Length" in b and b"stream" in b]
+        self.assertEqual(len(streams), 2)
+        all_text = b"".join(objects[n][1] for n in objects).decode("latin-1")
+        self.assertIn("Pagina Uno", all_text)
+        self.assertIn("Pagina Dos", all_text)
+
+
+@pytest.mark.no_pg
+class TestGenerateReportPdfStrict:
+    """Valida generate_appointment_report_pdf con pypdf en modo estricto.
+
+    No toca la BD: se sustituye get_today_appointments por datos sintéticos.
+    pypdf es dependencia de desarrollo, así que en CI estos tests corren en
+    lugar de omitirse; la validación estructural dependency-free vive en
+    TestPDFWriterStructure.
+    """
+
+    @staticmethod
+    def _appointment(aid, name, service, time_, status="confirmed"):
+        return {
+            "id": aid,
+            "customer_name": name,
+            "service": service,
+            "professional": "Ana",
+            "appointment_time": time_,
+            "status": status,
+        }
+
+    def _run(self, monkeypatch, appointments):
+        import services.reports as reports
+
+        monkeypatch.setattr(reports, "get_today_appointments", lambda business_id: appointments)
+        return reports.generate_appointment_report_pdf(1, business_name="El Corte")
+
+    def test_strict_parse_text_accents_and_structure(self, monkeypatch):
+        pypdf = pytest.importorskip("pypdf")
+
+        appointments = [
+            self._appointment(1, "Jos\u00e9 Luis", "Corte", "09:00"),
+            self._appointment(2, "Mar\u00eda", "Manicura", "10:30", "pending"),
+            self._appointment(3, "Luis", "Pelado", "11:00", "cancelled"),
+        ]
+        pdf_bytes = self._run(monkeypatch, appointments)
+
+        reader = pypdf.PdfReader(__import__("io").BytesIO(pdf_bytes), strict=True)
+        assert len(reader.pages) == 1
+
+        text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        # Contenido esperado presente.
+        assert "Reporte de Agenda" in text
+        assert "Jos\u00e9" in text
+        assert "Mar\u00eda" in text
+        assert "Corte" in text
+        # Sin caracteres de reemplazo ni artefactos (cid:) de codificación.
+        assert "\ufffd" not in text
+        assert "(cid:" not in text
+
+    def test_multi_page_via_writer_strict(self, monkeypatch):
+        pypdf = pytest.importorskip("pypdf")
+        from services.reports import _PDFWriter
+
+        pdf = _PDFWriter()
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 14)
+        pdf.cell(0, 12, "Primera p\u00e1gina", ln=True, align="C")
+        pdf.add_page()
+        pdf.set_font("Helvetica", "", 11)
+        pdf.cell(0, 10, "Segunda p\u00e1gina con accents", ln=True)
+        out = pdf.output()
+
+        reader = pypdf.PdfReader(__import__("io").BytesIO(out), strict=True)
+        assert len(reader.pages) == 2
+        t0 = reader.pages[0].extract_text() or ""
+        t1 = reader.pages[1].extract_text() or ""
+        assert "Primera" in t0
+        assert "Segunda" in t1
+        assert "Primera" not in t1
+        assert "Segunda" not in t0

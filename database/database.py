@@ -490,6 +490,57 @@ def _provision_business_slug(connection, slug, base_slug):
     return final_slug
 
 
+def _provision_business_owner(connection, name, email, password, pending, business_id) -> int:
+    """Inserta el owner (con su rol), settings y agenda semanal de un negocio.
+
+    Devuelve el id del usuario creado. Debe invocarse dentro de la transacción
+    de `create_business_with_owner`.
+    """
+    if pending:
+        # Hash provisorio inutilizable: el owner aún no eligió contraseña.
+        password_hash = generate_password_hash(secrets.token_urlsafe(32))
+        active = False
+    else:
+        password_hash = generate_password_hash(password)
+        active = True
+    user_cursor = connection.execute(
+        "INSERT INTO users (email, password_hash, active) VALUES (?, ?, ?)",
+        (email, password_hash, active),
+    )
+    user_id = user_cursor.lastrowid
+    owner_role = connection.execute("SELECT id FROM roles WHERE name = 'owner'").fetchone()
+    connection.execute(
+        "INSERT INTO business_users (user_id, business_id, role_id) VALUES (?, ?, ?)",
+        (user_id, business_id, owner_role["id"]),
+    )
+    connection.execute(
+        """INSERT INTO business_settings
+           (business_name, slot_duration, break_between_slots, business_type,
+            business_initials, business_description, timezone, business_id)
+           VALUES (?, 60, 0, 'Negocio', ?, '', 'America/Argentina/Buenos_Aires', ?)""",
+        (name, "".join(word[0] for word in name.split())[:3].upper(), business_id),
+    )
+    connection.execute(
+        """INSERT INTO loyalty_settings
+           (business_id, enabled, points_per_completed_appointment)
+           VALUES (?, FALSE, 1)""",
+        (business_id,),
+    )
+    for day in range(6):
+        connection.execute(
+            """INSERT INTO weekly_schedules
+               (day_of_week, is_open, morning_start, morning_end,
+                afternoon_start, afternoon_end, business_id)
+               VALUES (?, TRUE, '09:00', '13:00', '15:00', '20:00', ?)""",
+            (day, business_id),
+        )
+    connection.execute(
+        "INSERT INTO weekly_schedules (day_of_week, is_open, business_id) VALUES (6, FALSE, ?)",
+        (business_id,),
+    )
+    return user_id
+
+
 def create_business_with_owner(name, email, password=None, slug=None):
     """Provisiona un negocio completo en una única transacción.
 
@@ -533,48 +584,7 @@ def create_business_with_owner(name, email, password=None, slug=None):
             (name, final_slug, not pending, pending),
         )
         business_id = business_cursor.lastrowid
-        if pending:
-            # Hash provisorio inutilizable: el owner aún no eligió contraseña.
-            password_hash = generate_password_hash(secrets.token_urlsafe(32))
-            active = False
-        else:
-            password_hash = generate_password_hash(password)
-            active = True
-        user_cursor = connection.execute(
-            "INSERT INTO users (email, password_hash, active) VALUES (?, ?, ?)",
-            (email, password_hash, active),
-        )
-        user_id = user_cursor.lastrowid
-        owner_role = connection.execute("SELECT id FROM roles WHERE name = 'owner'").fetchone()
-        connection.execute(
-            "INSERT INTO business_users (user_id, business_id, role_id) VALUES (?, ?, ?)",
-            (user_id, business_id, owner_role["id"]),
-        )
-        connection.execute(
-            """INSERT INTO business_settings
-               (business_name, slot_duration, break_between_slots, business_type,
-                business_initials, business_description, timezone, business_id)
-               VALUES (?, 60, 0, 'Negocio', ?, '', 'America/Argentina/Buenos_Aires', ?)""",
-            (name, "".join(word[0] for word in name.split())[:3].upper(), business_id),
-        )
-        connection.execute(
-            """INSERT INTO loyalty_settings
-               (business_id, enabled, points_per_completed_appointment)
-               VALUES (?, FALSE, 1)""",
-            (business_id,),
-        )
-        for day in range(6):
-            connection.execute(
-                """INSERT INTO weekly_schedules
-                   (day_of_week, is_open, morning_start, morning_end,
-                    afternoon_start, afternoon_end, business_id)
-                   VALUES (?, TRUE, '09:00', '13:00', '15:00', '20:00', ?)""",
-                (day, business_id),
-            )
-        connection.execute(
-            "INSERT INTO weekly_schedules (day_of_week, is_open, business_id) VALUES (6, FALSE, ?)",
-            (business_id,),
-        )
+        user_id = _provision_business_owner(connection, name, email, password, pending, business_id)
         connection.commit()
         return {
             "business_id": business_id,
