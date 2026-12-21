@@ -1,5 +1,50 @@
 # SonarCloud · revisión CSRF en application/__init__.py L100
 
+## Reevaluación sobre `origin/main` `302924c` (2026-12-21)
+
+Se reutiliza el inventario y la prueba de navegador de esta auditoría. Entre
+`a632db9` (PR #77) y `302924c` (PR #81) no cambiaron `application/__init__.py`,
+`routes/agenda.py`, `routes/auth.py` ni el registro de rutas. Los cambios en
+`routes/public.py` y `routes/public_api.py` extrajeron validadores de payload;
+`services/whatsapp/webhooks.py` extrajo la lógica de encolado, sin mover la
+validación de firma de `routes/whatsapp.py`. `extensions.py` sólo cambió el
+pruning del rate limiter. El inventario de POST de abajo sigue siendo aplicable.
+
+La factory crea `Flask` y expone `csrf_token` a las plantillas; las vistas
+autenticadas por cookie validan `valid_csrf_token` antes de mutar. El token es
+aleatorio, se vincula a la sesión, se compara en tiempo constante y se renueva
+al establecer la sesión de negocio. El inicio de Google Calendar exige CSRF.
+Su GET de retorno sólo entrega el formulario sin intercambiar códigos ni
+establecer cookie; el POST valida membresía y consume un estado firmado,
+vinculado al usuario y al hash de la sesión mediante un UPDATE condicionado y
+de un solo uso, antes de llamar a Google.
+
+Se revisaron las excepciones del inventario: webhooks de WhatsApp con firma
+sobre el cuerpo original, APIs públicas de gestión con token de turno y negocio,
+reserva JSON sin autoridad de la cookie de operador, y chat que exige objeto
+JSON. No se encontró configuración que emita `Access-Control-Allow-Origin` para
+orígenes ajenos; la prueba de preflight y tipos simples del inventario sigue
+siendo la evidencia dinámica, condicionada a que CORS y el parser no cambien.
+En GET, el acceso manual sólo existe bajo las condiciones de desarrollo ya
+documentadas; la inicialización de fidelización usa valores fijos y deja el
+programa desactivado. No se identificó un GET que conceda autoridad nueva o
+ejecute una operación sensible con parámetros del atacante.
+
+Dictamen: `python:S4502` en la creación de `Flask` no demuestra una
+vulnerabilidad actual. El analizador no reconoce las verificaciones CSRF de
+las vistas ni la defensa específica del callback. Se recomienda resolver la
+incidencia manualmente como **False Positive** en SonarCloud, adjuntando esta
+auditoría y la evidencia de PR #77; no silenciarla mediante configuración ni
+activar Flask-WTF globalmente. Reabrir la evaluación si se añade una ruta
+mutante, cambia CORS/parser JSON, el proxy modifica estas políticas o cambia
+la semántica de cookies/OAuth.
+
+Validación de esta reevaluación: selección de seis pruebas focales OAuth/CSRF
+en Windows; **0 aprobadas, 0 fallidas, 6 omitidas** porque el fixture requiere
+PostgreSQL de prueba no disponible en este worktree. No se repitió la suite
+integral ni la prueba de navegador, y no se hizo afirmación de aprobación
+dinámica nueva. La evidencia previa de PR #77 se conserva abajo.
+
 Rama `audit/sonar-main-csrf`, base `origin/main` en
 `8d597c3fbc8d691d35abd1cd3898bdb2f581cd14`. El inventario inicial corresponde a esa base.
 
