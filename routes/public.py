@@ -296,9 +296,53 @@ _WIZARD_REASON_ERRORS = {
 }
 
 
+def _wizard_booking_field_error(nombre, telefono, email, servicio, fecha, hora):
+    from services.appointments import validate_email
+
+    if not nombre or len(nombre) < 2:
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "error": "El nombre y apellido son obligatorios (mínimo 2 caracteres).",
+                }
+            ),
+            400,
+        )
+    if not telefono:
+        return (jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400)
+    if not telefono.isdigit() or len(telefono) < 7:
+        return (
+            jsonify({"success": False, "error": "El teléfono debe tener al menos 7 dígitos."}),
+            400,
+        )
+    if email and not validate_email(email):
+        return (jsonify({"success": False, "error": "El email no es válido."}), 400)
+    if not servicio:
+        return (jsonify({"success": False, "error": "El servicio es obligatorio."}), 400)
+    if not fecha:
+        return (jsonify({"success": False, "error": "La fecha es obligatoria."}), 400)
+    if not hora:
+        return (jsonify({"success": False, "error": "La hora es obligatoria."}), 400)
+
+    return None
+
+
+def _wizard_booking_resource_id(resource_id_raw):
+    resource_id = None
+    if resource_id_raw is not None:
+        try:
+            resource_id = int(resource_id_raw)
+            if resource_id <= 0:
+                resource_id = None
+        except (ValueError, TypeError):
+            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
+
+    return resource_id, None
+
+
 def _validate_wizard_booking_payload(data, business_id):
     from database.database import get_active_services_scoped
-    from services.appointments import validate_email
     from services.notifications import notifications_enabled
 
     nombre = (data.get("nombre") or "").strip()
@@ -309,31 +353,9 @@ def _validate_wizard_booking_payload(data, business_id):
     hora = (data.get("hora") or "").strip()
     resource_id_raw = data.get("resource_id")
 
-    if not nombre or len(nombre) < 2:
-        return None, (
-            jsonify(
-                {
-                    "success": False,
-                    "error": "El nombre y apellido son obligatorios (mínimo 2 caracteres).",
-                }
-            ),
-            400,
-        )
-    if not telefono:
-        return None, (jsonify({"success": False, "error": "El teléfono es obligatorio."}), 400)
-    if not telefono.isdigit() or len(telefono) < 7:
-        return None, (
-            jsonify({"success": False, "error": "El teléfono debe tener al menos 7 dígitos."}),
-            400,
-        )
-    if email and not validate_email(email):
-        return None, (jsonify({"success": False, "error": "El email no es válido."}), 400)
-    if not servicio:
-        return None, (jsonify({"success": False, "error": "El servicio es obligatorio."}), 400)
-    if not fecha:
-        return None, (jsonify({"success": False, "error": "La fecha es obligatoria."}), 400)
-    if not hora:
-        return None, (jsonify({"success": False, "error": "La hora es obligatoria."}), 400)
+    field_error = _wizard_booking_field_error(nombre, telefono, email, servicio, fecha, hora)
+    if field_error is not None:
+        return None, field_error
 
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
@@ -361,14 +383,9 @@ def _validate_wizard_booking_payload(data, business_id):
             400,
         )
 
-    resource_id = None
-    if resource_id_raw is not None:
-        try:
-            resource_id = int(resource_id_raw)
-            if resource_id <= 0:
-                resource_id = None
-        except (ValueError, TypeError):
-            return None, (jsonify({"success": False, "error": "resource_id inválido."}), 400)
+    resource_id, resource_error = _wizard_booking_resource_id(resource_id_raw)
+    if resource_error is not None:
+        return None, resource_error
 
     idempotency_key = (data.get("idempotency_key") or "").strip() or None
 
