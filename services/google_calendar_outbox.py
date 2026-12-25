@@ -123,14 +123,16 @@ def _reconcile(db, row):
     if status == 401:
         identity = db.execute(
             """SELECT business_id, generation, access_token_encrypted,
-                      refresh_token_encrypted, token_expires_at
+                      refresh_token_encrypted, token_expires_at, sync_enabled
                FROM google_calendar_connections
-               WHERE business_id = ? AND generation = ? AND sync_enabled = 1""",
+               WHERE business_id = ? AND generation = ?""",
             (row["business_id"], row["generation"]),
         ).fetchone()
         db.commit()
         if not identity:
-            return "connection_changed", calendar, event_id
+            return None, None, None
+        if not identity["sync_enabled"]:
+            return "paused", None, None
         token, error = _access_token(db, identity, force=True)
         if error or not token:
             return error, calendar, event_id
@@ -171,6 +173,8 @@ def process_calendar_outbox():
             error, calendar, event_id = _reconcile(db, row)
         except (ValueError, TypeError, KeyError, WhatsAppEncryptionError):
             error, calendar, event_id = "invalid_event", None, None
+        if error == "paused":
+            return True
         attempts = row["attempts"] + 1
         status = "sent"
         if error:
@@ -181,7 +185,7 @@ def process_calendar_outbox():
             )
         db.execute(
             """UPDATE google_calendar_outbox SET status = ?, attempts = ?, due_at = ?,
-                      calendar_id = ?, event_id = ?
+                      calendar_id = COALESCE(?, calendar_id), event_id = COALESCE(?, event_id)
                WHERE business_id = ? AND appointment_id = ? AND generation = ? AND revision = ?""",
             (
                 status,
