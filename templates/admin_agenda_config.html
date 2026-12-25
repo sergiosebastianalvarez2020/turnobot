@@ -265,7 +265,7 @@
                 <div class="channel-card channel-enabled">
                     <div class="channel-info">
                         <span class="channel-icon">📅</span>
-                        <span class="channel-name">Google Calendar conectado</span><span>{{ "Calendario principal" if google_connection.google_calendar_id == "primary" else google_connection.google_calendar_id }}</span>
+                        <span class="channel-name">{{ "Google Calendar requiere reconexión" if google_connection.sync_error == "reconnect_required" else "Google Calendar conectado" }}</span><span>{{ "Calendario principal" if google_connection.google_calendar_id == "primary" else google_connection.google_calendar_id }}</span>
                         <span>Última sincronización: {{ google_connection.last_sync_at or "Todavía sin sincronizar" }}</span>
                         {% if google_connection.sync_error == "reconnect_required" %}
                         <p role="status">Volvé a conectar Google Calendar para continuar.</p>

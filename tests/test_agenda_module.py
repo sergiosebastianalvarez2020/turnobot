@@ -1395,6 +1395,8 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
         )
         path = "/b/otro-negocio/admin/agenda"
         assert client.get(path + "/configuracion").status_code == 200
+        with client.session_transaction() as sess:
+            token = sess["csrf_token"]
         start = client.post(
             path + "/google-calendar/conectar", data={"csrf_token": token, "calendar_panel": "1"}
         )

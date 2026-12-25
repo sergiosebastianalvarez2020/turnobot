@@ -251,10 +251,7 @@ class _AdvisoryLock:
 
             self._lock_fd = _open_private_lock_file(lock_path, flags, nofollow)
 
-            fcntl.flock(
-                self._lock_fd,
-                fcntl.LOCK_EX | fcntl.LOCK_NB,
-            )
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self._lock_fd.seek(0)
             self._lock_fd.truncate()
             self._lock_fd.write(str(os.getpid()))

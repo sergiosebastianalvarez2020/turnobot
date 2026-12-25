@@ -253,6 +253,9 @@ def exchange_google_oauth_code(
                     refresh_token_encrypted = excluded.refresh_token_encrypted,
                     token_expires_at = excluded.token_expires_at,
                     scope = excluded.scope, updated_at = excluded.updated_at, sync_error = NULL,
+                    last_sync_at = CASE WHEN google_calendar_connections.google_calendar_id =
+                        excluded.google_calendar_id THEN google_calendar_connections.last_sync_at
+                        ELSE NULL END,
                     generation = CASE WHEN google_calendar_connections.google_calendar_id =
                         excluded.google_calendar_id AND google_calendar_connections.generation <> ''
                         THEN google_calendar_connections.generation ELSE excluded.generation END

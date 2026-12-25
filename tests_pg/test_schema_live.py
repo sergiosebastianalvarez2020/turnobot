@@ -384,3 +384,42 @@ def test_executescript_postgresql_multiple_statements(pg_test_database):
             "WHERE table_schema = 'public' AND table_name IN ('exec_test_a', 'exec_test_b')"
         ).fetchall()
     assert len(rows) == 2
+
+
+def test_calendar_outbox_is_transactional_and_scoped(pg_test_database):
+    primary = seed_business(pg_test_database)
+    secondary = seed_business(pg_test_database)
+    with connect_autocommit(pg_test_database) as conn:
+        conn.execute(
+            """INSERT INTO google_calendar_connections (business_id, generation)
+               VALUES (%s, 'calendar-generation')""",
+            (primary,),
+        )
+
+        def insert_appointment(business_id):
+            return conn.execute(
+                """INSERT INTO appointments
+                       (customer_name, service, appointment_date, appointment_time,
+                        appointment_end, duration, business_id)
+                   VALUES ('Fixture', 'Consulta', '2030-01-02', '12:00', '12:30', 30, %s)
+                   RETURNING id""",
+                (business_id,),
+            ).fetchone()[0]
+
+        with pytest.raises(RuntimeError, match="rollback"):
+            with conn.transaction():
+                insert_appointment(primary)
+                assert conn.execute("SELECT count(*) FROM google_calendar_outbox").fetchone() == (
+                    1,
+                )
+                raise RuntimeError("rollback")
+
+        assert conn.execute("SELECT count(*) FROM google_calendar_outbox").fetchone() == (0,)
+        first_appointment = insert_appointment(primary)
+        insert_appointment(secondary)
+        conn.execute(
+            "UPDATE appointments SET status = 'cancelled' WHERE id = %s", (first_appointment,)
+        )
+        assert conn.execute(
+            "SELECT business_id, appointment_id, generation, revision FROM google_calendar_outbox"
+        ).fetchall() == [(primary, first_appointment, "calendar-generation", 2)]

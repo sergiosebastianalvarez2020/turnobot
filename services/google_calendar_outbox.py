@@ -121,7 +121,17 @@ def _reconcile(db, row):
         return error, calendar, event_id
     status = _event(row, token, calendar, event_id)
     if status == 401:
-        token, error = _access_token(db, row, force=True)
+        identity = db.execute(
+            """SELECT business_id, generation, access_token_encrypted,
+                      refresh_token_encrypted, token_expires_at
+               FROM google_calendar_connections
+               WHERE business_id = ? AND generation = ? AND sync_enabled = 1""",
+            (row["business_id"], row["generation"]),
+        ).fetchone()
+        db.commit()
+        if not identity:
+            return "connection_changed", calendar, event_id
+        token, error = _access_token(db, identity, force=True)
         if error or not token:
             return error, calendar, event_id
         status = _event(row, token, calendar, event_id)

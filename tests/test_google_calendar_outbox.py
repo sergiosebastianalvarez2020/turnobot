@@ -221,3 +221,19 @@ def test_http_errors_are_classified_without_reading_diagnostics(monkeypatch):
 
     monkeypatch.setattr(outbox, "urlopen", offline)
     assert outbox._request(outbox.GOOGLE_CALENDAR_API, "POST", token="test", body={}) == (503, {})
+
+
+def test_unauthorized_event_refreshes_once(calendar_db, monkeypatch):
+    with calendar_db() as db:
+        _book(db)
+    calls = []
+
+    def request(url, method, **kwargs):
+        calls.append((method, kwargs.get("token")))
+        if url == outbox.GOOGLE_TOKEN_URL:
+            return 200, {"access_token": "new-access", "expires_in": 3600}
+        return (200 if kwargs["token"] == "new-access" else 401), {}
+
+    monkeypatch.setattr(outbox, "_request", request)
+    assert outbox.process_calendar_outbox()
+    assert calls == [("PATCH", "token-one"), ("POST", None), ("PATCH", "new-access")]
