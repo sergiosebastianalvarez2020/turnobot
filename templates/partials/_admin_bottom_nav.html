@@ -1,0 +1,68 @@
+<nav class="bottom-nav" aria-label="Navegación del panel">
+    <a class="bottom-nav-item" data-nav-item="home" href="{{ admin_prefix or '' }}/admin" aria-label="Inicio">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+        <small>Inicio</small>
+    </a>
+    <a class="bottom-nav-item" data-nav-item="agenda" href="{{ admin_prefix or '' }}/admin/agenda#citas-hoy" aria-label="Agenda, citas de hoy">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01"/></svg>
+        <small>Agenda</small>
+    </a>
+    <a class="bottom-nav-item" data-nav-item="turnos" href="{{ admin_prefix or '' }}/admin#turnos" aria-label="Turnos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        <small>Turnos</small>
+    </a>
+    <a class="bottom-nav-item" data-nav-item="clients" href="{{ admin_prefix or '' }}/admin/metricas#clientes" aria-label="Clientes">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 8v6m3-3h-6"/></svg>
+        <small>Clientes</small>
+    </a>
+    <a class="bottom-nav-item" data-nav-item="agenda-settings" href="{{ admin_prefix or '' }}/admin/agenda" aria-label="Mi agenda y avisos">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v4l-2 3h18l-2-3v-4a7 7 0 0 0-7-7ZM9 20a3 3 0 0 0 6 0"/></svg>
+        <small>Mi agenda</small>
+    </a>
+    <button class="bottom-nav-item bottom-nav-more" id="bottom-nav-more" data-nav-item="more" type="button" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+        <small>Más</small>
+    </button>
+</nav>
+<script>
+    (function () {
+        var nav = document.querySelector('.bottom-nav');
+        if (!nav) return;
+        var updateActiveItem = function () {
+            var path = window.location.pathname.replace(/\/$/, '');
+            var hash = window.location.hash;
+            var key = 'home';
+            if (hash === '#turnos') key = 'turnos';
+            else if (hash === '#citas-hoy') key = 'agenda';
+            else if (/\/admin\/agenda(?:\/|$)/.test(path)) key = 'agenda-settings';
+            else if (hash === '#clientes' || /\/admin\/usuarios(?:\/|$)/.test(path)) key = 'clients';
+            else if (/\/admin\//.test(path)) key = 'more';
+            nav.querySelectorAll('[data-nav-item]').forEach(function (item) {
+                var active = item.getAttribute('data-nav-item') === key;
+                item.classList.toggle('active', active);
+                if (active) item.setAttribute('aria-current', 'page');
+                else item.removeAttribute('aria-current');
+            });
+        };
+        updateActiveItem();
+        window.addEventListener('hashchange', updateActiveItem);
+        window.addEventListener('popstate', updateActiveItem);
+
+        var more = nav.querySelector('#bottom-nav-more');
+        var toggle = document.getElementById('sidebar-toggle');
+        var sidebar = document.getElementById('sidebar');
+        if (more && toggle && sidebar) {
+            var syncExpandedState = function () {
+                var expanded = sidebar.classList.contains('sidebar-open');
+                more.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+                more.setAttribute('aria-label', expanded ? 'Cerrar menú' : 'Abrir menú');
+            };
+            more.addEventListener('click', function () { toggle.click(); });
+            new MutationObserver(syncExpandedState).observe(sidebar, {
+                attributes: true,
+                attributeFilter: ['class']
+            });
+            syncExpandedState();
+        }
+    })();
+</script>

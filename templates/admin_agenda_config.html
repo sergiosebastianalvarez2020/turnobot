@@ -11,14 +11,14 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet"
           href="{{ url_for('static', filename='admin.css') }}">
 
 </head>
 
-<body>
+<body class="admin-agenda"{% set bs = business_settings %}{% if bs %} style="{% if bs['primary_color'] %}--tb-primary: {{ bs['primary_color'] }}; --tb-primary-hover: color-mix(in srgb, {{ bs['primary_color'] }} 85%, #000); --tb-primary-contrast: color-mix(in srgb, {{ bs['primary_color'] }} 55%, #000);{% endif %}{% if bs['secondary_color'] %} --tb-secondary: {{ bs['secondary_color'] }};{% endif %}"{% endif %}>
 
     <a class="skip-link" href="#main-content">Saltar al contenido</a>
 
@@ -143,13 +143,17 @@
                     <h2>Configuración - Mi agenda y avisos</h2>
 
                     <p>
-                        Organice los canales de notificación, reportes automáticos,
-                        Google Calendar y el asistente IA.
+                        Organizá tus avisos, reportes automáticos, Google Calendar y el asistente IA.
                     </p>
 
                 </div>
 
             </header>
+
+            {% for message in get_flashed_messages() %}
+            {% set message_error = message[:3]|lower == 'no ' or 'rechazó' in message %}
+            <p class="agenda-flash-message{% if message_error %} is-error{% endif %}" role="{{ 'alert' if message_error else 'status' }}">{{ message }}</p>
+            {% endfor %}
 
 
             <!-- =====================================================
@@ -166,12 +170,16 @@
 
                 <div class="channels-list">
                     {% for ch in channels if ch.channel != "google_calendar" %}
-                    <form class="channel-row" method="post" action="{{ admin_prefix }}/admin/agenda/canales/toggle">
+                    <form class="agenda-channel-row" method="post" action="{{ admin_prefix }}/admin/agenda/canales/toggle">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="channel" value="{{ ch.channel }}">
                         <input type="hidden" name="enabled" value="{{ '0' if ch.enabled else '1' }}">
                         <input type="hidden" name="calendar_panel" value="1">
-                        <span>{{ {"email": "Correo electrónico", "whatsapp": "WhatsApp", "ai_assistant": "Asistente IA"}[ch.channel] }}</span>
+                        <span class="agenda-channel-icon" aria-hidden="true">{% with channel=ch.channel %}{% include "partials/_agenda_channel_icon.html" %}{% endwith %}</span>
+                        <span class="agenda-channel-description">
+                            <strong>{{ {"email": "Correo electrónico", "whatsapp": "WhatsApp", "ai_assistant": "Asistente IA"}[ch.channel] }}</strong>
+                            <span class="badge {% if ch.enabled %}status-active{% else %}status-inactive{% endif %}">{{ "Activo" if ch.enabled else "Inactivo" }}</span>
+                        </span>
                         <button type="submit" class="conv-btn">{{ "Desactivar" if ch.enabled else "Activar" }}</button>
                     </form>
                     {% endfor %}
@@ -184,7 +192,7 @@
                  REPORTES AUTOMÁTICOS
                  ===================================================== -->
 
-            <section class="settings-card" aria-label="Reportes automáticos">
+            <section class="settings-card agenda-report-card" aria-label="Reportes automáticos">
 
                 <div class="section-header">
                     <div>
@@ -196,47 +204,47 @@
                     <input type="hidden" name="calendar_panel" value="1">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-                    <div class="form-grid">
-                        <label>
+                    <div class="agenda-report-grid">
+                        <label for="report-type">
                             Tipo de reporte
-                            <select name="report_type">
+                            <select id="report-type" name="report_type">
                                 <option value="pdf" {% if scheduled_reports and scheduled_reports.report_type == 'pdf' %}selected{% endif %}>PDF</option>
                                 <option value="excel" {% if scheduled_reports and scheduled_reports.report_type == 'excel' %}selected{% endif %}>Excel (CSV)</option>
                                 <option value="both" {% if scheduled_reports and scheduled_reports.report_type == 'both' %}selected{% endif %}>Ambos</option>
                             </select>
                         </label>
 
-                        <label>
+                        <label for="report-frequency">
                             Frecuencia
-                            <select name="frequency">
+                            <select id="report-frequency" name="frequency">
                                 <option value="daily" {% if scheduled_reports and scheduled_reports.frequency == 'daily' %}selected{% endif %}>Diario</option>
                                 <option value="weekly" {% if scheduled_reports and scheduled_reports.frequency == 'weekly' %}selected{% endif %}>Semanal</option>
                             </select>
                         </label>
 
-                        <label>
+                        <label for="report-delivery-time">
                             Hora de entrega
-                            <input type="time" name="delivery_time" value="{{ scheduled_reports.delivery_time if scheduled_reports else '09:00' }}">
+                            <input id="report-delivery-time" type="time" name="delivery_time" value="{{ scheduled_reports.delivery_time if scheduled_reports else '09:00' }}">
                         </label>
 
-                        <label>
+                        <label for="report-timezone">
                             Zona horaria
-                            <input type="text" name="timezone" value="{{ scheduled_reports.timezone if scheduled_reports else 'America/Argentina/Buenos_Aires' }}">
+                            <input id="report-timezone" type="text" name="timezone" value="{{ scheduled_reports.timezone if scheduled_reports else 'America/Argentina/Buenos_Aires' }}">
                         </label>
 
-                        <label>
-                            Email destinatario
-                            <input type="email" name="recipient_email" value="{{ scheduled_reports.recipient_email if scheduled_reports else '' }}">
+                        <label for="report-email">
+                            Correo electrónico destinatario
+                            <input id="report-email" type="email" name="recipient_email" value="{{ scheduled_reports.recipient_email if scheduled_reports else '' }}">
                         </label>
 
-                        <label>
+                        <label for="report-whatsapp">
                             WhatsApp destinatario
-                            <input type="tel" name="recipient_whatsapp" value="{{ scheduled_reports.recipient_whatsapp if scheduled_reports else '' }}">
+                            <input id="report-whatsapp" type="tel" name="recipient_whatsapp" value="{{ scheduled_reports.recipient_whatsapp if scheduled_reports else '' }}">
                         </label>
                     </div>
 
-                    <label class="report-enabled">
-                        <input type="checkbox" name="enabled" value="1" {% if scheduled_reports and scheduled_reports.enabled %}checked{% endif %}>
+                    <label class="report-enabled" for="report-enabled">
+                        <input id="report-enabled" type="checkbox" name="enabled" value="1" {% if scheduled_reports and scheduled_reports.enabled %}checked{% endif %}>
                         Habilitar reportes automáticos
                     </label>
 
@@ -250,7 +258,7 @@
                  GOOGLE CALENDAR
                  ===================================================== -->
 
-            <section class="settings-card" aria-label="Google Calendar">
+            <section class="settings-card google-calendar-card" aria-label="Google Calendar">
 
                 <div class="section-header">
                     <div>
@@ -258,15 +266,14 @@
                     </div>
                 </div>
 
-                {% for message in get_flashed_messages(category_filter=["google-calendar"]) %}
-                    <p role="status">{{ message }}</p>
-                {% endfor %}
                 {% if google_connected %}
                 <div class="channel-card channel-enabled">
                     <div class="channel-info">
                         <span class="channel-icon">📅</span>
-                        <span class="channel-name">{{ "Google Calendar requiere reconexión" if google_connection.sync_error == "reconnect_required" else "Google Calendar conectado" }}</span><span>{{ "Calendario principal" if google_connection.google_calendar_id == "primary" else google_connection.google_calendar_id }}</span>
-                        <span>Última sincronización: {{ google_connection.last_sync_at or "Todavía sin sincronizar" }}</span>
+                        <span class="channel-name">{{ "Google Calendar requiere reconexión" if google_connection.sync_error == "reconnect_required" else "Google Calendar conectado" }}</span>
+                        <span>{{ "Calendario principal" if google_connection.google_calendar_id == "primary" else "Cuenta vinculada" }}</span>
+                        <span class="badge {% if google_connection.sync_error == 'reconnect_required' %}status-error{% elif google_connection.sync_enabled %}status-active{% else %}status-inactive{% endif %}">{% if google_connection.sync_error == 'reconnect_required' %}Requiere reconexión{% elif google_connection.sync_enabled %}Sincronización activa{% else %}Sincronización pausada{% endif %}</span>
+                        {% if google_connection.last_sync_at %}<span>Última sincronización: {{ google_connection.last_sync_at }}</span>{% endif %}
                         {% if google_connection.sync_error == "reconnect_required" %}
                         <p role="status">Volvé a conectar Google Calendar para continuar.</p>
                         {% elif google_connection.sync_error %}
@@ -287,26 +294,60 @@
                     </div>
                 </div>
                 {% endif %}
-                <div class="form-group">
-                    <h4>Disponibilidad de Google Calendar</h4>
-                    <p><strong>Básica</strong> envía tus turnos a Google Calendar.</p>
-                    <p><strong>Híbrida</strong> también reserva los horarios ocupados del calendario vinculado para el recurso que elijas.</p>
+                {% if google_oauth_configured %}
+                <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/conectar" class="google-connect-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="calendar_panel" value="1">
+                    <button type="submit" class="conv-btn conv-btn-primary">{{ "Reconectar Google Calendar" if google_connected else "Conectar con Google Calendar" }}</button>
+                    <p class="text-muted">{{ "Volvé a autorizar la cuenta si dejó de sincronizar." if google_connected else "Vinculá tu cuenta para agregar los turnos al calendario." }}</p>
+                </form>
+                {% else %}
+                <div class="settings-feedback settings-error" role="alert">
+                    Google Calendar no está configurado en este entorno. Contactá al administrador del sistema.
+                </div>
+                {% endif %}
+
+                <div class="form-group calendar-mode-panel">
+                    <h4>Cómo usar Google Calendar</h4>
+                    {% if google_connected %}
                     <form method="post" action="{{ admin_prefix }}/admin/agenda/google-calendar/modalidad">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <label for="calendar-mode">Modalidad</label>
-                        <select id="calendar-mode" name="mode">
-                            <option value="basic" {% if not hybrid_calendar %}selected{% endif %}>Básica</option>
-                            <option value="hybrid" {% if hybrid_calendar %}selected{% endif %}>Híbrida</option>
-                        </select>
-                        <label for="calendar-resource">Recurso para la modalidad híbrida</label>
-                        <select id="calendar-resource" name="resource_id">
-                            <option value="">Elegí un recurso</option>
-                            {% for resource in calendar_resources %}
-                            <option value="{{ resource.id }}" {% if hybrid_calendar and resource.id == hybrid_calendar.resource_id %}selected{% endif %}>{{ resource.name }}</option>
-                            {% endfor %}
-                        </select>
-                        <button type="submit" class="conv-btn">Guardar modalidad</button>
+                        <fieldset class="calendar-mode-options">
+                            <legend>Elegí una modalidad</legend>
+                            <label class="calendar-mode-option">
+                                <input type="radio" name="mode" value="basic" {% if not hybrid_calendar %}checked{% endif %}>
+                                <span><strong>Básica</strong><small>Tus turnos confirmados aparecen en Google Calendar.</small></span>
+                            </label>
+                            <label class="calendar-mode-option{% if not google_connected or not calendar_resources %} is-unavailable{% endif %}">
+                                <input type="radio" name="mode" value="hybrid" data-calendar-mode="hybrid" {% if hybrid_calendar %}checked{% endif %} {% if not google_connected or not calendar_resources %}disabled{% endif %} aria-describedby="calendar-hybrid-help">
+                                <span><strong>Híbrida</strong><small>Además de enviar tus turnos, evita reservas en horarios ocupados de tu calendario para el recurso seleccionado.</small></span>
+                            </label>
+                        </fieldset>
+                        {% if not google_connected %}
+                        <p class="calendar-mode-help" id="calendar-hybrid-help">Conectá Google Calendar para habilitar esta modalidad.</p>
+                        {% elif not calendar_resources %}
+                        <p class="calendar-mode-help" id="calendar-hybrid-help">Para usar la modalidad híbrida, primero creá un recurso en <a href="{{ admin_prefix or '' }}/admin#recursos">Configuración de recursos</a>.</p>
+                        {% else %}
+                        <p class="calendar-mode-help" id="calendar-hybrid-help">La disponibilidad se verifica para el recurso elegido.</p>
+                        {% endif %}
+                        <div class="calendar-resource-field{% if not hybrid_calendar %} is-hidden{% endif %}" id="calendar-resource-field">
+                            <label for="calendar-resource">Recurso de la modalidad híbrida</label>
+                            <select id="calendar-resource" name="resource_id" {% if not hybrid_calendar %}disabled{% endif %}>
+                                <option value="">Elegí un recurso</option>
+                                {% for resource in calendar_resources %}
+                                <option value="{{ resource.id }}" {% if hybrid_calendar and resource.id == hybrid_calendar.resource_id %}selected{% endif %}>{{ resource.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <button type="submit" class="conv-btn conv-btn-primary">Guardar modalidad</button>
                     </form>
+                    {% else %}
+                    <div class="calendar-mode-options" aria-label="Modalidades disponibles al conectar Google Calendar">
+                        <div class="calendar-mode-option is-unavailable"><span><strong>Básica</strong><small>Tus turnos confirmados aparecen en Google Calendar.</small></span></div>
+                        <div class="calendar-mode-option is-unavailable"><span><strong>Híbrida</strong><small>Además de enviar tus turnos, evita reservas en horarios ocupados de tu calendario para el recurso seleccionado.</small></span></div>
+                    </div>
+                    <p class="calendar-mode-help">Conectá Google Calendar para elegir una modalidad y guardarla.</p>
+                    {% endif %}
                     {% if hybrid_calendar %}
                     <p>Recurso asociado: <strong>{{ hybrid_calendar.resource_name }}</strong></p>
                     <p>Última verificación: {{ hybrid_calendar.last_success or "Pendiente" }}</p>
@@ -333,19 +374,6 @@
                     </form>
                     {% endif %}
                 </div>
-                {% if google_oauth_configured %}
-                <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/conectar">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input type="hidden" name="calendar_panel" value="1">
-                    <button type="submit" class="conv-btn conv-btn-primary">{{ "Reconectar Google Calendar" if google_connected else "Conectar con Google Calendar" }}</button>
-                    <p class="text-muted">Google te pedirá autorización y te devolverá a este panel.</p>
-                </form>
-                {% else %}
-                <div class="settings-feedback settings-error" role="alert">
-                    Google Calendar no está configurado en este entorno. Contacte al administrador del sistema.
-                </div>
-                {% endif %}
-
             </section>
 
 
@@ -369,6 +397,8 @@
         </main>
 
     </div>
+
+    {% include "partials/_admin_bottom_nav.html" %}
 
     <script>
         // Sidebar toggle
@@ -421,6 +451,22 @@
                 }
             });
 
+        })();
+
+        (function () {
+            var modeOptions = document.querySelectorAll('input[name="mode"]');
+            var resourceField = document.getElementById('calendar-resource-field');
+            var resourceSelect = document.getElementById('calendar-resource');
+            if (!modeOptions.length || !resourceField || !resourceSelect) return;
+            modeOptions.forEach(function (option) {
+                option.addEventListener('change', function () {
+                    if (!option.checked) return;
+                    var selected = option.value === 'hybrid';
+                    resourceField.classList.toggle('is-hidden', !selected);
+                    resourceSelect.disabled = !selected;
+                    if (selected) resourceSelect.focus();
+                });
+            });
         })();
 
     </script>

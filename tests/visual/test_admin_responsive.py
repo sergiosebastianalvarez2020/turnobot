@@ -15,12 +15,20 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-RESOLUTIONS = [
+
+class Resolution(TypedDict):
+    name: str
+    width: int
+    height: int
+
+
+RESOLUTIONS: list[Resolution] = [
     {"name": "mobile-360", "width": 360, "height": 800},
     {"name": "mobile-390", "width": 390, "height": 844},
     {"name": "mobile-412", "width": 412, "height": 915},
@@ -200,7 +208,12 @@ def _overflow_diagnostics(page) -> dict:
 
 def _capture_browser_issues(page) -> dict:
     """Capture browser issues from the first navigation onward."""
-    issues = {"console": [], "page_errors": [], "request_failures": [], "http_errors": []}
+    issues: dict[str, list[object]] = {
+        "console": [],
+        "page_errors": [],
+        "request_failures": [],
+        "http_errors": [],
+    }
 
     def handle_console(msg):
         if msg.type == "error":
@@ -327,7 +340,7 @@ def _assert_responsive_breakpoints(page, original_width: int, original_height: i
     page.set_viewport_size({"width": original_width, "height": original_height})
 
 
-def _start_flask_app():
+def _start_flask_app(*, test_encryption_key: str | None = None):
     """Start an isolated Flask app with its SQLite database in a temp directory."""
     project_root = Path(__file__).resolve().parents[2]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -368,6 +381,8 @@ def _start_flask_app():
             "TURNOBOT_VISUAL_DATABASE_PATH": str(database_path),
         }
     )
+    if test_encryption_key is not None:
+        env["WHATSAPP_ENCRYPTION_KEY"] = test_encryption_key
 
     ready_file = temp_root / "server-ready"
     env["TURNOBOT_VISUAL_PORT"] = str(port)
