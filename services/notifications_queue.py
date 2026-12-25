@@ -200,7 +200,7 @@ def mark_task_error(task_id: int, error_message: str, attempts: int) -> str:
         connection.close()
 
 
-def requeue_errored_tasks() -> int:
+def requeue_errored_tasks(business_id: int | None = None) -> int:
     """Vuelve a poner en cola las tareas en estado 'error' cuyo retry ya venció.
 
     Devuelve el número de tareas reencoladas. Útil para ejecutar periódicamente.
@@ -215,8 +215,9 @@ def requeue_errored_tasks() -> int:
             WHERE status = 'error'
               AND next_retry_at IS NOT NULL
               AND next_retry_at <= ?
+              AND business_id = COALESCE(?, business_id)
             """,
-            (now,),
+            (now, business_id),
         )
         connection.commit()
         return cursor.rowcount

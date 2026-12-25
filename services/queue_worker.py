@@ -42,11 +42,13 @@ from services.google_calendar import (
     is_google_calendar_connected,
     sync_appointment_to_google_calendar,
 )
+from services.google_calendar_outbox import process_calendar_outbox
 from services.notifications_queue import (
     claim_next_queued_task,
     enqueue_notification_task,
     mark_task_error,
     mark_task_sent,
+    requeue_errored_tasks,
 )
 from services.password_reset_queue import (
     process_one_password_reset,
@@ -99,7 +101,7 @@ def _ensure_private_runtime_dir(path: Path) -> Path:
     if not path.is_dir():
         raise RuntimeError(f"Runtime dir inválido: {path}")
 
-    if os.name != "nt":
+    if sys.platform != "win32":
         current_uid = os.getuid()
         dir_stat = path.lstat()
         if dir_stat.st_uid != current_uid:
@@ -155,7 +157,7 @@ def _open_private_lock_file(lock_path: Path, flags: int, nofollow: int):
         file_stat = os.fstat(fd)
         if not stat.S_ISREG(file_stat.st_mode):
             raise RuntimeError("Lock file no es un archivo regular")
-        if os.name != "nt":
+        if sys.platform != "win32":
             if file_stat.st_uid != os.getuid():
                 raise RuntimeError("Lock file con owner inesperado")
             mode = stat.S_IMODE(file_stat.st_mode)
@@ -191,9 +193,9 @@ class _AdvisoryLock:
         if self._pg_locked:
             self._release_pg()
         if self._lock_fd is not None:
-            if fcntl is not None:
+            if sys.platform != "win32" and fcntl is not None:
                 try:
-                    fcntl.flock(self._lock_fd, fcntl.LOCK_UN)  # type: ignore[attr-defined]
+                    fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
                 except OSError:
                     pass
             self._lock_fd.close()
@@ -230,7 +232,7 @@ class _AdvisoryLock:
     # -- SQLite -------------------------------------------------------
 
     def _acquire_sqlite(self) -> bool:
-        if fcntl is None:
+        if sys.platform == "win32" or fcntl is None:
             # Windows: sin fcntl, mantener compatibilidad sin lock de archivo.
             return True
         try:
@@ -249,10 +251,7 @@ class _AdvisoryLock:
 
             self._lock_fd = _open_private_lock_file(lock_path, flags, nofollow)
 
-            fcntl.flock(  # type: ignore[attr-defined]
-                self._lock_fd,
-                fcntl.LOCK_EX | fcntl.LOCK_NB,  # type: ignore[attr-defined]
-            )
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self._lock_fd.seek(0)
             self._lock_fd.truncate()
             self._lock_fd.write(str(os.getpid()))
@@ -761,8 +760,12 @@ def process_one_task() -> bool:
             connection.commit()
             return True
 
+        error: str | None
         try:
-            ok, error = dispatcher(connection, task)
+            if channel == "google_calendar":
+                ok, error = False, "legacy_calendar_task"
+            else:
+                ok, error = dispatcher(connection, task)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Error despachando tarea %s (canal %s)", task_id, channel)
             ok = False
@@ -790,7 +793,7 @@ def process_one_task() -> bool:
                 notification_type,
                 destination,
                 subject,
-                new_status,
+                "error" if new_status == "failed" else new_status,
                 error_message=error,
                 retry_count=attempts,
             )
@@ -865,7 +868,9 @@ def _process_reports() -> None:
 def _process_iteration(once: bool) -> bool:
     """Procesa una iteración; devuelve True si el worker debe terminar."""
     _process_reports()
-    processed = process_one_task()
+    requeue_errored_tasks()
+    processed_calendar = process_calendar_outbox()
+    processed = process_one_task() or processed_calendar
     if once:
         try:
             process_one_password_reset()

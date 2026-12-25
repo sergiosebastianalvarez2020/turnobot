@@ -140,34 +140,43 @@ def test_exchange_code_without_access_token(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_primary_calendar_prefers_primary_item(monkeypatch):
-    monkeypatch.setattr(
-        "urllib.request.urlopen",
-        lambda req, timeout=None: _Resp(
-            {"items": [{"id": "other"}, {"id": "primary-cal", "primary": True}]}
-        ),
-    )
+def test_primary_calendar_resolves_id(monkeypatch):
+    def respond(request, timeout):
+        assert request.full_url.endswith("/calendars/primary")
+        return _Resp({"id": "primary-cal"})
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
     assert gc._get_primary_calendar_id("tok") == "primary-cal"
 
 
-def test_primary_calendar_falls_back_to_first_item(monkeypatch):
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda req, timeout=None: _Resp({"items": [{"id": "first-cal"}]})
-    )
-    assert gc._get_primary_calendar_id("tok") == "first-cal"
-
-
-def test_primary_calendar_falls_back_to_primary_on_error(monkeypatch):
-    def _raise(req, timeout=None):
+def test_primary_calendar_fails_closed_on_error(monkeypatch):
+    def fail(request, timeout):
         raise OSError("timeout")
 
-    monkeypatch.setattr("urllib.request.urlopen", _raise)
-    assert gc._get_primary_calendar_id("tok") == "primary"
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+    with pytest.raises(RuntimeError, match="identificar"):
+        gc._get_primary_calendar_id("tok")
 
 
-def test_primary_calendar_empty_items(monkeypatch):
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: _Resp({"items": []}))
-    assert gc._get_primary_calendar_id("tok") == "primary"
+def test_primary_calendar_rejects_empty_id(monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: _Resp({}))
+    with pytest.raises(RuntimeError, match="identificador"):
+        gc._get_primary_calendar_id("tok")
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "https://turnobot.test",
+        "https://turnobot.test/admin",
+        "https://turnobot.test/admin/agenda/google-calendar/callback",
+    ],
+)
+def test_google_redirect_uri_is_canonical(monkeypatch, configured):
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", configured)
+    assert (
+        gc._google_redirect_uri() == "https://turnobot.test/admin/agenda/google-calendar/callback"
+    )
 
 
 # ---------------------------------------------------------------------------

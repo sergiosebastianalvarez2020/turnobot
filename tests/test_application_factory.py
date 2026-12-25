@@ -2,7 +2,7 @@
 
 Cubren los contratos arquitectónicos introducidos por create_app():
     C1 - instancia funcional, reutilizable y bien conectada a root_path/templates/static
-    C2 - registro central de rutas: 217 rules / 178 endpoints + endpoints
+    C2 - registro central de rutas: 221 rules / 182 endpoints + endpoints
                                        canónicos
     C3 - hooks (before_request / after_request), context processors y CSRF
     C4 - security headers inyectados por add_security_headers
@@ -104,8 +104,8 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 217)
-        self.assertEqual(len(endpoints), 178)
+        self.assertEqual(len(rules), 221)
+        self.assertEqual(len(endpoints), 182)
 
         for endpoint in (
             "health",
@@ -123,6 +123,10 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
             "registro",
             "admin",
             "admin_slug",
+            "agenda_config",
+            "agenda_config_slug",
+            "agenda_google_calendar_sync",
+            "agenda_google_calendar_sync_slug",
             "admin_visual_identity_media",
             "admin_metricas",
             "superadmin_panel",

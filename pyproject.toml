@@ -75,6 +75,14 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "database/migration_window.py",
+    "routes/agenda.py",
+    "routes/register_agenda.py",
+    "services/agenda.py",
+    "services/google_calendar.py",
+    "services/google_calendar_outbox.py",
+    "services/notifications_queue.py",
+    "services/queue_worker.py",
     "services/password_reset_queue.py",
     "services/product.py",
     "database/pg_migrator.py",

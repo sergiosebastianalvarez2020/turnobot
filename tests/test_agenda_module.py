@@ -1369,6 +1369,46 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
             self.assertEqual(response.status_code, 200)
             exchange.assert_called_once_with(1, code="abc")
 
+    @mock.patch.dict(
+        os.environ,
+        GOOGLE_CLIENT_ID="cid-test",
+        GOOGLE_CLIENT_SECRET="csecret-test",
+        GOOGLE_REDIRECT_URI="http://localhost/admin",
+    )
+    def test_calendar_panel_returns_to_signed_second_business(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        from werkzeug.security import generate_password_hash
+
+        from database.seed_auth import provision_owner_from_bootstrap
+
+        provision_owner_from_bootstrap(
+            2, "second@test.local", generate_password_hash("testpass123")
+        )
+        client = self.app.test_client()
+        client.get("/b/otro-negocio/login")
+        with client.session_transaction() as sess:
+            token = sess["csrf_token"]
+        client.post(
+            "/b/otro-negocio/login",
+            data={"email": "second@test.local", "password": "testpass123", "csrf_token": token},
+        )
+        path = "/b/otro-negocio/admin/agenda"
+        assert client.get(path + "/configuracion").status_code == 200
+        with client.session_transaction() as sess:
+            token = sess["csrf_token"]
+        start = client.post(
+            path + "/google-calendar/conectar", data={"csrf_token": token, "calendar_panel": "1"}
+        )
+        assert start.status_code == 303
+        params = parse_qs(urlsplit(start.location).query)
+        assert params["redirect_uri"] == ["http://localhost/admin/agenda/google-calendar/callback"]
+        with mock.patch("routes.agenda.exchange_google_oauth_code", return_value={}) as exchange:
+            result = client.post(_CALLBACK, data={"state": params["state"][0], "code": "simulated"})
+        exchange.assert_called_once_with(2, code="simulated")
+        assert result.status_code == 303
+        assert result.location == path + "/configuracion"
+
     def test_google_calendar_connect_success(self):
         with mock.patch.dict(
             os.environ,

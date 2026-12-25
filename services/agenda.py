@@ -340,7 +340,7 @@ def get_google_calendar_connection(business_id: int) -> dict[str, Any] | None:
     try:
         row = connection.execute(
             """
-            SELECT id, google_calendar_id, token_expires_at, scope,
+            SELECT id, google_calendar_id, token_expires_at, scope, sync_enabled, last_sync_at, sync_error,
                    created_at, updated_at
             FROM google_calendar_connections
             WHERE business_id = ?
@@ -352,6 +352,9 @@ def get_google_calendar_connection(business_id: int) -> dict[str, Any] | None:
         return {
             "id": row["id"],
             "google_calendar_id": row["google_calendar_id"],
+            "sync_enabled": bool(row["sync_enabled"]),
+            "last_sync_at": row["last_sync_at"],
+            "sync_error": row["sync_error"],
             "token_expires_at": row["token_expires_at"],
             "scope": row["scope"],
             "connected": bool(row["google_calendar_id"]),

@@ -57,7 +57,7 @@
                     Mi agenda y avisos
                 </a>
 
-                <a href="{{ admin_prefix or '' }}/admin/agenda" class="nav-item active">
+                <a href="{{ admin_prefix or '' }}/admin/agenda/configuracion" class="nav-item active">
                     <span aria-hidden="true">⚙️</span>
                     Configuración
                 </a>
@@ -164,24 +164,18 @@
                     </div>
                 </div>
 
-                <form id="channels-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/canales/toggle">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <div class="channels-list">
-                        {% for ch in channels %}
-                        <div class="channel-row">
-                            <label class="channel-toggle">
-                                <span class="channel-icon">{% if ch.channel == 'email' %}📧{% elif ch.channel == 'whatsapp' %}💬{% elif ch.channel == 'google_calendar' %}📅{% elif ch.channel == 'ai_assistant' %}🤖{% endif %}</span>
-                                <span class="channel-name">{{ ch.channel|replace('_', ' ')|title }}</span>
-                                <span class="switch">
-                                    <input type="checkbox" name="channel_{{ ch.channel }}" value="1" {% if ch.enabled %}checked{% endif %}>
-                                    <span class="slider"></span>
-                                </span>
-                            </label>
-                        </div>
-                        {% endfor %}
-                    </div>
-                    <button type="submit" class="conv-btn conv-btn-primary">Guardar canales</button>
-                </form>
+                <div class="channels-list">
+                    {% for ch in channels if ch.channel != "google_calendar" %}
+                    <form class="channel-row" method="post" action="{{ admin_prefix }}/admin/agenda/canales/toggle">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="channel" value="{{ ch.channel }}">
+                        <input type="hidden" name="enabled" value="{{ '0' if ch.enabled else '1' }}">
+                        <input type="hidden" name="calendar_panel" value="1">
+                        <span>{{ {"email": "Correo electrónico", "whatsapp": "WhatsApp", "ai_assistant": "Asistente IA"}[ch.channel] }}</span>
+                        <button type="submit" class="conv-btn">{{ "Desactivar" if ch.enabled else "Activar" }}</button>
+                    </form>
+                    {% endfor %}
+                </div>
 
             </section>
 
@@ -199,6 +193,7 @@
                 </div>
 
                 <form id="reports-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/reportes/guardar">
+                    <input type="hidden" name="calendar_panel" value="1">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                     <div class="form-grid">
@@ -263,24 +258,41 @@
                     </div>
                 </div>
 
+                {% for message in get_flashed_messages(category_filter=["google-calendar"]) %}
+                    <p role="status">{{ message }}</p>
+                {% endfor %}
                 {% if google_connected %}
                 <div class="channel-card channel-enabled">
                     <div class="channel-info">
                         <span class="channel-icon">📅</span>
-                        <span class="channel-name">Google Calendar conectado</span>
+                        <span class="channel-name">{{ "Google Calendar requiere reconexión" if google_connection.sync_error == "reconnect_required" else "Google Calendar conectado" }}</span><span>{{ "Calendario principal" if google_connection.google_calendar_id == "primary" else google_connection.google_calendar_id }}</span>
+                        <span>Última sincronización: {{ google_connection.last_sync_at or "Todavía sin sincronizar" }}</span>
+                        {% if google_connection.sync_error == "reconnect_required" %}
+                        <p role="status">Volvé a conectar Google Calendar para continuar.</p>
+                        {% elif google_connection.sync_error %}
+                        <p role="status">Hay turnos pendientes de sincronizar.</p>
+                        {% endif %}
                     </div>
                     <div class="channel-actions">
+                        <form method="POST" action="{{ admin_prefix }}/admin/agenda/google-calendar/sincronizacion">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="enabled" value="{{ '0' if google_connection.sync_enabled else '1' }}">
+                            <button type="submit" class="conv-btn">{{ "Pausar sincronización" if google_connection.sync_enabled else "Activar sincronización" }}</button>
+                        </form>
                         <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/desconectar">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="calendar_panel" value="1">
                             <button type="submit" class="btn-danger">Desconectar</button>
                         </form>
                     </div>
                 </div>
-                {% elif google_oauth_configured %}
+                {% endif %}
+                {% if google_oauth_configured %}
                 <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/conectar">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit" class="conv-btn conv-btn-primary">Conectar con Google Calendar</button>
-                    <p class="text-muted">Se abrirá una ventana de autorización de Google.</p>
+                    <input type="hidden" name="calendar_panel" value="1">
+                    <button type="submit" class="conv-btn conv-btn-primary">{{ "Reconectar Google Calendar" if google_connected else "Conectar con Google Calendar" }}</button>
+                    <p class="text-muted">Google te pedirá autorización y te devolverá a este panel.</p>
                 </form>
                 {% else %}
                 <div class="settings-feedback settings-error" role="alert">
@@ -303,21 +315,7 @@
                     </div>
                 </div>
 
-                <form id="ai-form" method="POST" action="{{ admin_prefix or '' }}/admin/agenda/ia/config">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-
-                    <label class="ai-toggle">
-                        <input type="checkbox" name="enabled" value="1" {% if ai_config.enabled %}checked{% endif %}>
-                        Habilitar asistente IA para este comercio
-                    </label>
-
-                    <p class="text-muted">
-                        El asistente solo puede consultar información de citas (solo lectura).
-                        No puede crear, cancelar ni modificar reservas.
-                    </p>
-
-                    <button type="submit" class="conv-btn conv-btn-primary">Guardar configuración IA</button>
-                </form>
+                <p>Administrá el asistente desde Canales de notificación.</p>
 
             </section>
 

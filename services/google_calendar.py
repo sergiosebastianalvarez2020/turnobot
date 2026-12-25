@@ -25,13 +25,17 @@ import urllib.parse
 from datetime import UTC, datetime, timedelta
 from time import time
 from typing import Any
+from uuid import uuid4
 
 from application.session_crypto import _hash_session_token, _now_iso
 from database.database import get_connection
 from services.whatsapp.crypto import decrypt_secret, encrypt_secret
 
 # Scopes necesarios para Google Calendar
-GOOGLE_CALENDAR_SCOPES = "https://www.googleapis.com/auth/calendar"
+GOOGLE_CALENDAR_SCOPES = (
+    "https://www.googleapis.com/auth/calendar.events.owned "
+    "https://www.googleapis.com/auth/calendar.calendars.readonly"
+)
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -44,7 +48,13 @@ def google_oauth_configured() -> bool:
 
 
 def _google_redirect_uri() -> str:
-    return os.getenv("GOOGLE_REDIRECT_URI", "").rstrip("/") + "/agenda/google-calendar/callback"
+    configured = os.getenv("GOOGLE_REDIRECT_URI", "").rstrip("/")
+    callback = "/admin/agenda/google-calendar/callback"
+    if configured.endswith(callback):
+        return configured
+    if configured.endswith("/admin"):
+        return configured + "/agenda/google-calendar/callback"
+    return configured + callback
 
 
 def generate_google_oauth_url(business_id: int, *, state: str | None = None) -> dict[str, str]:
@@ -201,8 +211,8 @@ def exchange_google_oauth_code(
     if not access_token:
         raise RuntimeError("Google no devolvió access_token")
 
-    # Obtener el calendar_id primario del usuario
     calendar_id = _get_primary_calendar_id(access_token)
+    generation = uuid4().hex
 
     token_expires_at = None
     if expires_in:
@@ -215,37 +225,42 @@ def exchange_google_oauth_code(
         access_encrypted = encrypt_secret(access_token or "")
         refresh_encrypted = encrypt_secret(refresh_token or "") if refresh_token else None
 
-        existing = connection.execute(
-            "SELECT id FROM google_calendar_connections WHERE business_id = ?", (business_id,)
-        ).fetchone()
         now = datetime.now(UTC).isoformat()
-        if existing:
-            connection.execute(
+        if refresh_encrypted is None:
+            cursor = connection.execute(
                 """
                 UPDATE google_calendar_connections
-                SET google_calendar_id = ?, access_token_encrypted = ?,
-                    refresh_token_encrypted = ?, token_expires_at = ?,
-                    scope = ?, updated_at = ?
-                WHERE business_id = ?
+                SET access_token_encrypted = ?, token_expires_at = ?, scope = ?,
+                    updated_at = ?, sync_error = NULL
+                WHERE business_id = ? AND google_calendar_id = ?
+                  AND generation <> '' AND refresh_token_encrypted IS NOT NULL
                 """,
-                (
-                    calendar_id,
-                    access_encrypted,
-                    refresh_encrypted,
-                    token_expires_at,
-                    scope,
-                    now,
-                    business_id,
-                ),
+                (access_encrypted, token_expires_at, scope, now, business_id, calendar_id),
             )
+            if cursor.rowcount != 1:
+                raise RuntimeError("Google no devolvió autorización sin conexión")
         else:
             connection.execute(
                 """
                 INSERT INTO google_calendar_connections
                     (business_id, google_calendar_id, access_token_encrypted,
                      refresh_token_encrypted, token_expires_at, scope,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     created_at, updated_at, generation)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (business_id) DO UPDATE SET
+                    google_calendar_id = excluded.google_calendar_id,
+                    access_token_encrypted = excluded.access_token_encrypted,
+                    refresh_token_encrypted = excluded.refresh_token_encrypted,
+                    token_expires_at = excluded.token_expires_at,
+                    scope = excluded.scope, updated_at = excluded.updated_at, sync_error = NULL,
+                    sync_enabled = CASE WHEN google_calendar_connections.generation = ''
+                        THEN 1 ELSE google_calendar_connections.sync_enabled END,
+                    last_sync_at = CASE WHEN google_calendar_connections.google_calendar_id =
+                        excluded.google_calendar_id THEN google_calendar_connections.last_sync_at
+                        ELSE NULL END,
+                    generation = CASE WHEN google_calendar_connections.google_calendar_id =
+                        excluded.google_calendar_id AND google_calendar_connections.generation <> ''
+                        THEN google_calendar_connections.generation ELSE excluded.generation END
                 """,
                 (
                     business_id,
@@ -256,8 +271,17 @@ def exchange_google_oauth_code(
                     scope,
                     now,
                     now,
+                    generation,
                 ),
             )
+        connection.execute(
+            """UPDATE google_calendar_outbox SET status = 'queued', due_at = 0, attempts = 0,
+                      revision = revision + 1
+               WHERE business_id = ? AND status = 'failed'
+                 AND generation = (SELECT generation FROM google_calendar_connections
+                                   WHERE business_id = ?)""",
+            (business_id, business_id),
+        )
         connection.commit()
         return {
             "business_id": business_id,
@@ -275,22 +299,18 @@ def _get_primary_calendar_id(access_token: str) -> str:
     import urllib.request
 
     req = urllib.request.Request(
-        GOOGLE_CALENDAR_API + "/users/me/calendarList",
+        GOOGLE_CALENDAR_API + "/calendars/primary",
         headers={"Authorization": f"Bearer {access_token}"},
         method="GET",
     )
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode())
-        items = data.get("items", [])
-        for item in items:
-            if item.get("primary"):
-                return str(item.get("id", ""))
-        if items:
-            return str(items[0].get("id", ""))
-    except Exception:
-        pass
-    return "primary"
+            calendar_id = json.loads(resp.read().decode()).get("id")
+    except Exception as exc:
+        raise RuntimeError("No se pudo identificar el calendario primario") from exc
+    if not isinstance(calendar_id, str) or not calendar_id or calendar_id == "primary":
+        raise RuntimeError("Google no devolvió el identificador del calendario primario")
+    return calendar_id
 
 
 def _get_access_token(business_id: int) -> str | None:

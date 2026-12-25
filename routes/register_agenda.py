@@ -6,12 +6,14 @@ from routes.agenda import (
     agenda_ai_config,
     agenda_ai_tools,
     agenda_channels,
+    agenda_config,
     agenda_dashboard,
     agenda_download_report,
     agenda_google_calendar_callback,
     agenda_google_calendar_connect,
     agenda_google_calendar_disconnect,
     agenda_google_calendar_status,
+    agenda_google_calendar_sync,
     agenda_notification_history,
     agenda_queue_stats,
     agenda_reports_config,
@@ -42,6 +44,8 @@ def register(app):
 
     # Dashboard
     _add("/admin/agenda", "agenda_dashboard", agenda_dashboard, ["GET"])
+
+    _add("/admin/agenda/configuracion", "agenda_config", agenda_config, ["GET"])
 
     # Canales de notificación
     _add("/admin/agenda/canales", "agenda_channels", agenda_channels, ["GET"])
@@ -97,6 +101,13 @@ def register(app):
         "/admin/agenda/google-calendar/desconectar",
         "agenda_google_calendar_disconnect",
         agenda_google_calendar_disconnect,
+        ["POST"],
+    )
+
+    _add(
+        "/admin/agenda/google-calendar/sincronizacion",
+        "agenda_google_calendar_sync",
+        agenda_google_calendar_sync,
         ["POST"],
     )
 

@@ -68,6 +68,7 @@
                     Recursos
                 </a>
 
+                <a href="{{ admin_prefix }}/admin/agenda" class="nav-item">Mi agenda y avisos</a>
                 {% if can_manage_memberships %}
                 <a href="{{ admin_prefix or '' }}/admin/usuarios" class="nav-item">
                     <span aria-hidden="true">👥</span>
@@ -1992,6 +1993,7 @@
         {% if can_manage_memberships %}
         <a href="{{ admin_prefix or '' }}/admin/usuarios" class="bottom-nav-item"><span>👥</span><small>Clientes</small></a>
         {% endif %}
+        <a href="{{ admin_prefix }}/admin/agenda" class="bottom-nav-item"><span aria-hidden="true">📅</span><small>Mi agenda y avisos</small></a>
         <a href="#" class="bottom-nav-item" id="bottom-more"><span>⋯</span><small>Más</small></a>
     </nav>
 
