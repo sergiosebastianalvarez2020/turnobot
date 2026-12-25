@@ -146,7 +146,9 @@ def test_mode_scope_ownership_and_unverified_availability(tenant, monkeypatch):
     slots = appointments.get_available_times(
         DAY, business, service="Consulta", resource_id=resource
     )
-    assert "09:00" in slots and "10:00" not in slots and "11:00" in slots
+    assert "09:00" in slots
+    assert "10:00" not in slots
+    assert "11:00" in slots
     assert "10:00" in appointments.get_available_times(
         DAY, business, service="Consulta", resource_id=second
     )
@@ -211,7 +213,8 @@ def test_expanded_pages_private_fields_own_legacy_and_release(tenant, monkeypatc
     assert snapshot.permits(870, 900)
     with closing(connect()) as db:
         rows = db.execute("SELECT * FROM google_calendar_busy").fetchall()
-        assert len(rows) == 1 and len(rows[0]) == 3
+        assert len(rows) == 1
+        assert len(rows[0]) == 3
     _force_refresh(tenant)
     monkeypatch.setattr(hybrid, "_request", lambda *args, **kwargs: _response())
     assert hybrid.process_hybrid_calendar()

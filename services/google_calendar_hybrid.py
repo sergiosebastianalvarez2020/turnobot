@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from time import time
 from urllib.parse import quote, urlencode
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from database.database import get_connection
 from services.google_calendar import GOOGLE_CALENDAR_API
@@ -215,14 +215,7 @@ def process_hybrid_calendar():
             intervals = _fetch_snapshot(db, row, lower, upper)
         except CalendarReadError as exc:
             _retry(db, row, str(exc), int(time()))
-        except (
-            ValueError,
-            TypeError,
-            AttributeError,
-            KeyError,
-            ZoneInfoNotFoundError,
-            WhatsAppEncryptionError,
-        ):
+        except (ValueError, TypeError, AttributeError, KeyError, WhatsAppEncryptionError):
             _retry(db, row, "invalid_snapshot", int(time()))
         else:
             _publish(db, row, lower, upper, intervals, int(time()))
