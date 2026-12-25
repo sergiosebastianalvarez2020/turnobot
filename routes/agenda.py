@@ -14,11 +14,21 @@ Cada ruta existe en dos formas: /admin/agenda/... y /b/<slug>/admin/agenda/...
 
 from __future__ import annotations
 
-from flask import abort, jsonify, make_response, render_template, request, session
+from flask import (
+    abort,
+    flash,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 
 from extensions import valid_csrf_token
 from routes.admin import _check_route_slug, _require_admin_membership
-from routes.auth import get_current_business_id
+from routes.auth import _is_authenticated, get_current_business_id
 from services.agenda import (
     get_ai_assistant_config,
     get_channel_statuses,
@@ -34,8 +44,10 @@ from services.google_calendar import (
     generate_google_oauth_url,
     google_oauth_configured,
     is_google_calendar_connected,
+    parse_google_oauth_state,
     save_google_oauth_state,
 )
+from services.memberships import get_membership_scoped
 from services.notifications_queue import get_queue_stats, requeue_errored_tasks
 from services.reports import (
     generate_appointment_report_excel,
@@ -97,6 +109,30 @@ def agenda_dashboard(slug=None):
 # ============================================================
 
 
+def agenda_config(slug=None):
+    """Renderiza la configuración del comercio."""
+    _check_route_slug(slug)
+    business_id, denied = _admin_business()
+    if denied:
+        return denied
+    return render_template(
+        "admin_agenda_config.html",
+        channels=get_channel_statuses(business_id),
+        google_connected=is_google_calendar_connected(business_id),
+        google_connection=get_google_calendar_connection(business_id),
+        google_oauth_configured=google_oauth_configured(),
+        scheduled_reports=get_scheduled_reports(business_id),
+        ai_config=get_ai_assistant_config(business_id) or {"enabled": False},
+    )
+
+
+def _calendar_panel(message, slug):
+    flash(message, "google-calendar")
+    if slug:
+        return redirect(url_for("agenda_config_slug", slug=slug), code=303)
+    return redirect(url_for("agenda_config"), code=303)
+
+
 def agenda_channels(slug=None):
     """Devuelve el estado de todos los canales de notificación."""
     _check_route_slug(slug)
@@ -119,7 +155,8 @@ def agenda_toggle_channel(slug=None):
     if err:
         return err
 
-    data = request.get_json(silent=True) or {}
+    browser = request.form.get("calendar_panel") == "1"
+    data = request.form if browser else request.get_json(silent=True) or {}
     channel = data.get("channel")
     enabled = data.get("enabled")
 
@@ -167,6 +204,8 @@ def agenda_toggle_channel(slug=None):
         if connection:
             connection.close()
 
+    if browser:
+        return _calendar_panel("Preferencias guardadas.", slug)
     return jsonify({"channel": channel, "enabled": enabled_bool})
 
 
@@ -197,7 +236,8 @@ def agenda_save_reports_config(slug=None):
     if err:
         return err
 
-    data = request.get_json(silent=True) or {}
+    browser = request.form.get("calendar_panel") == "1"
+    data = request.form if browser else request.get_json(silent=True) or {}
     report_type = data.get("report_type", "pdf")
     frequency = data.get("frequency", "daily")
     delivery_time = data.get("delivery_time", "09:00")
@@ -222,8 +262,12 @@ def agenda_save_reports_config(slug=None):
             recipient_whatsapp=recipient_whatsapp,
             enabled=enabled in (True, "true", "1"),
         )
+        if browser:
+            return _calendar_panel("Preferencias de reportes guardadas.", slug)
         return jsonify(result)
     except Exception:
+        if browser:
+            return _calendar_panel("No se pudieron guardar las preferencias de reportes.", slug)
         return jsonify(error="Error guardando configuración"), 500
 
 
@@ -305,7 +349,7 @@ def agenda_queue_stats(slug=None):
 def agenda_requeue_errors(slug=None):
     """Reencola tareas en estado error cuyo retry venció."""
     _check_route_slug(slug)
-    _, denied = _admin_business()
+    business_id, denied = _admin_business()
     if denied:
         return denied
 
@@ -313,7 +357,7 @@ def agenda_requeue_errors(slug=None):
     if err:
         return err
 
-    count = requeue_errored_tasks()
+    count = requeue_errored_tasks(business_id)
     return jsonify({"requeued": count})
 
 
@@ -333,7 +377,10 @@ def agenda_google_calendar_connect(slug=None):
     if err:
         return make_response(err)
 
+    browser = request.form.get("calendar_panel") == "1"
     if not google_oauth_configured():
+        if browser:
+            return _calendar_panel("Google Calendar todavía no está disponible.", slug)
         return make_response(
             jsonify(error="Google Calendar no está configurado en este entorno"), 503
         )
@@ -344,8 +391,15 @@ def agenda_google_calendar_connect(slug=None):
             session["user_id"], session["session_token"], result["state"]
         ):
             return make_response(jsonify(error="Sesión no válida"), 403)
+        if browser:
+            session["calendar_panel_return"] = [result["state"], slug]
+            response = redirect(result["authorization_url"], code=303)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
     except Exception:
+        if browser:
+            return _calendar_panel("No pudimos iniciar la conexión. Volvé a intentarlo.", slug)
         return make_response(
             jsonify(error="No se pudo iniciar la conexión con Google Calendar"), 500
         )
@@ -371,25 +425,43 @@ def agenda_google_calendar_callback(slug=None):
             },
         )
 
-    business_id, denied = _admin_business()
-    if denied:
-        return make_response(denied)
+    if not _is_authenticated():
+        return make_response(jsonify(error="Sesión no válida"), 403)
     state = request.form.get("state")
     code = request.form.get("code")
     error = request.form.get("error")
     if not state or not (code or error):
         return make_response(jsonify(error="Faltan parámetros de OAuth"), 400)
+    business_id = parse_google_oauth_state(state)
+    if not business_id or (slug is not None and business_id != get_current_business_id()):
+        return make_response(jsonify(error="State de OAuth inválido"), 403)
+    membership = get_membership_scoped(session["user_id"], business_id)
+    if not membership or membership["role_name"] not in {"admin", "owner"}:
+        abort(403)
     if not consume_google_oauth_state(
         business_id, session["user_id"], session["session_token"], state
     ):
         return make_response(jsonify(error="State de OAuth inválido"), 403)
+    panel = session.get("calendar_panel_return")
+    browser = bool(panel and panel[0] == state)
+    return_slug = panel[1] if browser else slug
+    if browser:
+        session.pop("calendar_panel_return", None)
     if error:
+        if browser:
+            return _calendar_panel("La autorización no se completó.", return_slug)
         return make_response(jsonify(error="Google OAuth denegado"), 400)
 
     try:
         result = exchange_google_oauth_code(business_id, code=code)
+        if browser:
+            return _calendar_panel("Google Calendar conectado.", return_slug)
         return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
     except Exception:
+        if browser:
+            return _calendar_panel(
+                "No pudimos conectar Google Calendar. Volvé a intentarlo.", return_slug
+            )
         return make_response(
             jsonify(error="No se pudo completar la conexión con Google Calendar"), 500
         )
@@ -413,6 +485,30 @@ def agenda_google_calendar_status(slug=None):
     )
 
 
+def agenda_google_calendar_sync(slug=None):
+    _check_route_slug(slug)
+    business_id, denied = _admin_business()
+    if denied:
+        return denied
+    err = _csrf_ok()
+    if err:
+        return err
+    from database.database import get_connection
+
+    connection = get_connection()
+    try:
+        enabled = request.form.get("enabled") == "1"
+        connection.execute(
+            "UPDATE google_calendar_connections SET sync_enabled = ? WHERE business_id = ?",
+            (int(enabled), business_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    message = "Sincronización activada." if enabled else "Sincronización pausada."
+    return _calendar_panel(message, slug)
+
+
 def agenda_google_calendar_disconnect(slug=None):
     """Desconecta Google Calendar del comercio."""
     _check_route_slug(slug)
@@ -428,8 +524,12 @@ def agenda_google_calendar_disconnect(slug=None):
         from services.google_calendar import disconnect_google_calendar
 
         ok = disconnect_google_calendar(business_id)
+        if request.form.get("calendar_panel") == "1":
+            return _calendar_panel("Google Calendar desconectado.", slug)
         return jsonify({"disconnected": ok})
     except Exception:
+        if request.form.get("calendar_panel") == "1":
+            return _calendar_panel("No se pudo desconectar Google Calendar.", slug)
         return jsonify(error="Error desconectando"), 500
 
 

@@ -270,12 +270,13 @@ def _assert_sidebar_and_navigation(page, width: int, name: str) -> None:
     if width <= 768:
         expect(bottom_nav).to_be_visible()
         items = bottom_nav.locator("a.bottom-nav-item")
-        expect(items).to_have_count(5)
+        expect(items).to_have_count(6)
         expected = [
             ("Inicio", "/admin"),
             ("Agenda", "/admin#agenda"),
             ("Turnos", "/admin"),
             ("Clientes", "/admin/usuarios"),
+            ("Mi agenda y avisos", "/admin/agenda"),
             ("Más", "#"),
         ]
         actual = [
@@ -287,8 +288,18 @@ def _assert_sidebar_and_navigation(page, width: int, name: str) -> None:
         assert "active" in first_item_class, f"{name}: first bottom-nav-item missing 'active' class"
         items.nth(1).click()
         assert page.url.endswith("#agenda"), f"{name}: Agenda did not navigate to #agenda"
+        items.get_by_text("Mi agenda y avisos").click()
+        expect(page.get_by_role("link", name="Configurar agenda y Google Calendar")).to_be_visible()
+        page.go_back()
+        if not page.url.endswith("/admin"):
+            page.go_back()
     else:
         expect(bottom_nav).to_be_hidden()
+        sidebar.get_by_role("link", name="Mi agenda y avisos").click()
+        expect(page.get_by_role("link", name="Configurar agenda y Google Calendar")).to_be_visible()
+        page.go_back()
+        if not page.url.endswith("/admin"):
+            page.go_back()
 
 
 def _assert_responsive_breakpoints(page, original_width: int, original_height: int) -> None:

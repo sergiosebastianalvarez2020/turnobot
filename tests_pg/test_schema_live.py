@@ -53,6 +53,7 @@ EXPECTED_TABLES = {
     "notification_history",
     "scheduled_reports",
     "google_calendar_connections",
+    "google_calendar_outbox",
     "ai_assistant_config",
     "password_reset_tokens",
     "password_reset_queue",
