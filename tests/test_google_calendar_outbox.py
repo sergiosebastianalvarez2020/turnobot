@@ -246,8 +246,7 @@ def test_unauthorized_event_refreshes_once(calendar_db, monkeypatch):
 def calendar_backend(request, monkeypatch):
     """Use the production SQL adapter and real triggers on both backends."""
     if request.param == "sqlite":
-        connect = request.getfixturevalue("calendar_db")
-        business_id = 1
+        yield request.getfixturevalue("calendar_db"), 1
     else:
         from contextlib import closing
 
@@ -256,25 +255,24 @@ def calendar_backend(request, monkeypatch):
 
         url = request.getfixturevalue("pg_test_database")
         business_id = seed_business(url)
-        pool = create_pg_pool(url, min_size=1, max_size=4, timeout=5, open=True)
-        request.addfinalizer(pool.close)
+        with closing(create_pg_pool(url, min_size=1, max_size=4, timeout=5, open=True)) as pool:
 
-        def connect():
-            return PgConnectionProxy(pool.getconn(), pool)
+            def connect():
+                return PgConnectionProxy(pool.getconn(), pool)
 
-        with closing(connect()) as db:
-            db.execute(
-                """INSERT INTO google_calendar_connections
-                   (business_id, google_calendar_id, access_token_encrypted,
-                    refresh_token_encrypted, token_expires_at, generation)
-                   VALUES (?, 'calendar-one', 'token-one', 'refresh-one', ?, 'first')""",
-                (business_id, (datetime.now(UTC) + timedelta(hours=1)).isoformat()),
-            )
-            db.commit()
-        monkeypatch.setattr(outbox, "get_connection", connect)
-        monkeypatch.setattr(outbox, "decrypt_secret", lambda token: token)
-        monkeypatch.setattr(outbox, "encrypt_secret", lambda token: token)
-    return connect, business_id
+            with closing(connect()) as db:
+                db.execute(
+                    """INSERT INTO google_calendar_connections
+                       (business_id, google_calendar_id, access_token_encrypted,
+                        refresh_token_encrypted, token_expires_at, generation)
+                       VALUES (?, 'calendar-one', 'token-one', 'refresh-one', ?, 'first')""",
+                    (business_id, (datetime.now(UTC) + timedelta(hours=1)).isoformat()),
+                )
+                db.commit()
+            monkeypatch.setattr(outbox, "get_connection", connect)
+            monkeypatch.setattr(outbox, "decrypt_secret", lambda token: token)
+            monkeypatch.setattr(outbox, "encrypt_secret", lambda token: token)
+            yield connect, business_id
 
 
 def _calendar_booking(db, business_id):

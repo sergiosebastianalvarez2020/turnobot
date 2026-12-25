@@ -406,13 +406,16 @@ def test_calendar_outbox_is_transactional_and_scoped(pg_test_database):
                 (business_id,),
             ).fetchone()[0]
 
-        with pytest.raises(RuntimeError, match="rollback"):
+        def roll_back_appointment():
             with conn.transaction():
                 insert_appointment(primary)
                 assert conn.execute("SELECT count(*) FROM google_calendar_outbox").fetchone() == (
                     1,
                 )
                 raise RuntimeError("rollback")
+
+        with pytest.raises(RuntimeError, match="rollback"):
+            roll_back_appointment()
 
         assert conn.execute("SELECT count(*) FROM google_calendar_outbox").fetchone() == (0,)
         first_appointment = insert_appointment(primary)

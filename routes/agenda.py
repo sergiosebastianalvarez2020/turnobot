@@ -413,25 +413,44 @@ def agenda_google_calendar_connect(slug=None):
         )
 
 
+def _google_calendar_landing():
+    # SameSite=Strict omite la cookie al regresar de Google. No iniciar ni
+    # modificar la sesión en esta respuesta, tampoco en el caso de HEAD.
+    if not request.args.get("state") or not (request.args.get("code") or request.args.get("error")):
+        return make_response(jsonify(error="Faltan parámetros de OAuth"), 400)
+    return make_response(
+        render_template("google_calendar_return.html"),
+        200,
+        {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"},
+    )
+
+
+def _finish_google_calendar_oauth(business_id, code, error, browser, return_slug):
+    if error:
+        if browser:
+            return _calendar_panel("La autorización no se completó.", return_slug)
+        return make_response(jsonify(error="Google OAuth denegado"), 400)
+
+    try:
+        result = exchange_google_oauth_code(business_id, code=code)
+        if browser:
+            return _calendar_panel("Google Calendar conectado.", return_slug)
+        return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
+    except Exception:
+        if browser:
+            return _calendar_panel(
+                "No pudimos conectar Google Calendar. Volvé a intentarlo.", return_slug
+            )
+        return make_response(
+            jsonify(error="No se pudo completar la conexión con Google Calendar"), 500
+        )
+
+
 def agenda_google_calendar_callback(slug=None):
     """El retorno externo solo entrega una página. El POST local valida y consume state."""
     _check_route_slug(slug)
     if request.method != "POST":
-        # SameSite=Strict omite la cookie al regresar de Google. No iniciar ni
-        # modificar la sesión en esta respuesta, tampoco en el caso de HEAD.
-        if not request.args.get("state") or not (
-            request.args.get("code") or request.args.get("error")
-        ):
-            return make_response(jsonify(error="Faltan parámetros de OAuth"), 400)
-        return make_response(
-            render_template("google_calendar_return.html"),
-            200,
-            {
-                "Cache-Control": "no-store",
-                "Referrer-Policy": "no-referrer",
-                "X-Frame-Options": "DENY",
-            },
-        )
+        return _google_calendar_landing()
 
     if not _is_authenticated():
         return make_response(jsonify(error="Sesión no válida"), 403)
@@ -455,24 +474,7 @@ def agenda_google_calendar_callback(slug=None):
     return_slug = panel[1] if browser else slug
     if browser:
         session.pop("calendar_panel_return", None)
-    if error:
-        if browser:
-            return _calendar_panel("La autorización no se completó.", return_slug)
-        return make_response(jsonify(error="Google OAuth denegado"), 400)
-
-    try:
-        result = exchange_google_oauth_code(business_id, code=code)
-        if browser:
-            return _calendar_panel("Google Calendar conectado.", return_slug)
-        return make_response(jsonify(result), 200, {"Cache-Control": "no-store"})
-    except Exception:
-        if browser:
-            return _calendar_panel(
-                "No pudimos conectar Google Calendar. Volvé a intentarlo.", return_slug
-            )
-        return make_response(
-            jsonify(error="No se pudo completar la conexión con Google Calendar"), 500
-        )
+    return _finish_google_calendar_oauth(business_id, code, error, browser, return_slug)
 
 
 def agenda_google_calendar_status(slug=None):
