@@ -9,18 +9,27 @@ Markers:
 
 import io
 import os
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-RESOLUTIONS = [
+
+class Resolution(TypedDict):
+    name: str
+    width: int
+    height: int
+
+
+RESOLUTIONS: list[Resolution] = [
     {"name": "mobile-360", "width": 360, "height": 800},
     {"name": "mobile-390", "width": 390, "height": 844},
     {"name": "mobile-412", "width": 412, "height": 915},
@@ -200,7 +209,12 @@ def _overflow_diagnostics(page) -> dict:
 
 def _capture_browser_issues(page) -> dict:
     """Capture browser issues from the first navigation onward."""
-    issues = {"console": [], "page_errors": [], "request_failures": [], "http_errors": []}
+    issues: dict[str, list[object]] = {
+        "console": [],
+        "page_errors": [],
+        "request_failures": [],
+        "http_errors": [],
+    }
 
     def handle_console(msg):
         if msg.type == "error":
@@ -236,7 +250,7 @@ def _assert_sidebar_and_navigation(page, width: int, name: str) -> None:
     """Exercise the sidebar and bottom navigation at responsive breakpoints."""
     sidebar = page.locator("#sidebar")
     toggle = page.locator("#sidebar-toggle")
-    bottom_nav = page.locator("nav.bottom-nav[aria-label='Navegación móvil']")
+    bottom_nav = page.locator("nav.bottom-nav[aria-label='Navegación del panel']")
 
     if width > 850:
         collapse = page.locator("#sidebar .sidebar-collapse-btn")
@@ -269,15 +283,15 @@ def _assert_sidebar_and_navigation(page, width: int, name: str) -> None:
 
     if width <= 768:
         expect(bottom_nav).to_be_visible()
-        items = bottom_nav.locator("a.bottom-nav-item")
+        items = bottom_nav.locator(".bottom-nav-item")
         expect(items).to_have_count(6)
         expected = [
             ("Inicio", "/admin"),
-            ("Agenda", "/admin#agenda"),
-            ("Turnos", "/admin"),
-            ("Clientes", "/admin/usuarios"),
-            ("Mi agenda y avisos", "/admin/agenda"),
-            ("Más", "#"),
+            ("Agenda", "/admin/agenda#citas-hoy"),
+            ("Turnos", "/admin#turnos"),
+            ("Clientes", "/admin/metricas#clientes"),
+            ("Mi agenda", "/admin/agenda"),
+            ("Más", None),
         ]
         actual = [
             (item.locator("small").inner_text(), item.get_attribute("href")) for item in items.all()
@@ -286,13 +300,25 @@ def _assert_sidebar_and_navigation(page, width: int, name: str) -> None:
         first_item_class = items.nth(0).get_attribute("class")
         assert first_item_class, f"{name}: first bottom-nav-item has no class attribute"
         assert "active" in first_item_class, f"{name}: first bottom-nav-item missing 'active' class"
-        items.nth(1).click()
-        assert page.url.endswith("#agenda"), f"{name}: Agenda did not navigate to #agenda"
-        items.get_by_text("Mi agenda y avisos").click()
+        agenda_item = bottom_nav.locator('[data-nav-item="agenda"]')
+        agenda_item.click()
+        assert page.url.endswith("/admin/agenda#citas-hoy"), (
+            f"{name}: Agenda did not navigate to today's appointments"
+        )
+        expect(agenda_item).to_have_attribute("aria-current", "page")
+        bottom_nav.locator('[data-nav-item="agenda-settings"]').click()
         expect(page.get_by_role("link", name="Configurar agenda y Google Calendar")).to_be_visible()
+        expect(bottom_nav.locator('[data-nav-item="agenda-settings"]')).to_have_attribute(
+            "aria-current", "page"
+        )
         page.go_back()
-        if not page.url.endswith("/admin"):
-            page.go_back()
+        expect(page).to_have_url(re.compile(r"/admin/agenda#citas-hoy$"))
+        page.go_back()
+        expect(page).to_have_url(re.compile(r"/admin$"))
+        bottom_nav.locator('[data-nav-item="more"]').click()
+        expect(sidebar).to_have_class(re.compile(r"sidebar-open"))
+        page.keyboard.press("Escape")
+        expect(sidebar).not_to_have_class(re.compile(r"sidebar-open"))
     else:
         expect(bottom_nav).to_be_hidden()
         sidebar.get_by_role("link", name="Mi agenda y avisos").click()
@@ -308,7 +334,7 @@ def _assert_responsive_breakpoints(page, original_width: int, original_height: i
         page.set_viewport_size({"width": width, "height": original_height})
         toggle = page.locator("#sidebar-toggle")
         sidebar = page.locator("#sidebar")
-        bottom_nav = page.locator("nav.bottom-nav[aria-label='Navegación móvil']")
+        bottom_nav = page.locator("nav.bottom-nav[aria-label='Navegación del panel']")
         page.wait_for_timeout(300)
         sidebar_left = sidebar.evaluate("element => element.getBoundingClientRect().left")
 
@@ -327,7 +353,7 @@ def _assert_responsive_breakpoints(page, original_width: int, original_height: i
     page.set_viewport_size({"width": original_width, "height": original_height})
 
 
-def _start_flask_app():
+def _start_flask_app(*, test_encryption_key: str | None = None):
     """Start an isolated Flask app with its SQLite database in a temp directory."""
     project_root = Path(__file__).resolve().parents[2]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -368,6 +394,8 @@ def _start_flask_app():
             "TURNOBOT_VISUAL_DATABASE_PATH": str(database_path),
         }
     )
+    if test_encryption_key is not None:
+        env["WHATSAPP_ENCRYPTION_KEY"] = test_encryption_key
 
     ready_file = temp_root / "server-ready"
     env["TURNOBOT_VISUAL_PORT"] = str(port)

@@ -24,7 +24,7 @@
 </head>
 
 
-<body{% set bs = business_settings %}{% if bs %} style="{% if bs['primary_color'] %}--tb-primary: {{ bs['primary_color'] }}; --tb-primary-hover: color-mix(in srgb, {{ bs['primary_color'] }} 85%, #000);{% endif %}{% if bs['secondary_color'] %} --tb-secondary: {{ bs['secondary_color'] }};{% endif %}{% if logo_url_display %} --brand-logo-url: url('{{ logo_url_display }}');{% endif %}"{% endif %}>
+<body{% set bs = business_settings %}{% if bs %} style="{% if bs['primary_color'] %}--tb-primary: {{ bs['primary_color'] }}; --tb-primary-hover: color-mix(in srgb, {{ bs['primary_color'] }} 85%, #000); --tb-primary-contrast: color-mix(in srgb, {{ bs['primary_color'] }} 55%, #000);{% endif %}{% if bs['secondary_color'] %} --tb-secondary: {{ bs['secondary_color'] }};{% endif %}{% if logo_url_display %} --brand-logo-url: url('{{ logo_url_display }}');{% endif %}"{% endif %}>
 
     <a class="skip-link" href="#main-content">Saltar al contenido</a>
 
@@ -1332,7 +1332,7 @@
                  ================================================= -->
 
 
-            <section class="appointments-card">
+            <section class="appointments-card" id="turnos">
 
 
                 <div class="section-header">
@@ -1986,16 +1986,7 @@
       btn.addEventListener('click', function(){ sb.classList.toggle('collapsed'); btn.textContent = sb.classList.contains('collapsed')?'›':'‹'; });
     })();
     </script>
-    <nav class="bottom-nav" aria-label="Navegación móvil">
-        <a href="{{ admin_prefix or '' }}/admin" class="bottom-nav-item active"><span>🏠</span><small>Inicio</small></a>
-        <a href="{{ admin_prefix or '' }}/admin#agenda" class="bottom-nav-item"><span>📅</span><small>Agenda</small></a>
-        <a href="{{ admin_prefix or '' }}/admin" class="bottom-nav-item"><span>📋</span><small>Turnos</small></a>
-        {% if can_manage_memberships %}
-        <a href="{{ admin_prefix or '' }}/admin/usuarios" class="bottom-nav-item"><span>👥</span><small>Clientes</small></a>
-        {% endif %}
-        <a href="{{ admin_prefix }}/admin/agenda" class="bottom-nav-item"><span aria-hidden="true">📅</span><small>Mi agenda y avisos</small></a>
-        <a href="#" class="bottom-nav-item" id="bottom-more"><span>⋯</span><small>Más</small></a>
-    </nav>
+    {% include "partials/_admin_bottom_nav.html" %}
 
 </body>
 

@@ -11,14 +11,14 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <link rel="stylesheet"
           href="{{ url_for('static', filename='admin.css') }}">
 
 </head>
 
-<body>
+<body class="admin-agenda"{% set bs = business_settings %}{% if bs %} style="{% if bs['primary_color'] %}--tb-primary: {{ bs['primary_color'] }}; --tb-primary-hover: color-mix(in srgb, {{ bs['primary_color'] }} 85%, #000); --tb-primary-contrast: color-mix(in srgb, {{ bs['primary_color'] }} 55%, #000);{% endif %}{% if bs['secondary_color'] %} --tb-secondary: {{ bs['secondary_color'] }};{% endif %}"{% endif %}>
 
     <a class="skip-link" href="#main-content">Saltar al contenido</a>
 
@@ -150,7 +150,7 @@
                  RESUMEN DEL DÍA
                  ===================================================== -->
 
-            <section class="settings-card" aria-label="Resumen del día">
+            <section class="settings-card" id="citas-hoy" aria-label="Resumen del día">
 
                 <div class="section-header">
                     <div>
@@ -188,7 +188,7 @@
                     <span class="badge status-{{ summary.next_appointment.status }}">{{ summary.next_appointment.status }}</span>
                 </div>
                 {% else %}
-                <p class="empty-services">No hay citas programadas para los próximos días.</p>
+                <p class="empty-services">No hay citas programadas para hoy.</p>
                 {% endif %}
 
             </section>
@@ -255,8 +255,8 @@
                     {% set channel_active = google_sync_active if ch.channel == "google_calendar" else ch.enabled %}
                     <div class="channel-card {% if channel_active %}channel-enabled{% else %}channel-disabled{% endif %}">
                         <div class="channel-info">
-                            <span class="channel-icon">{% if ch.channel == 'email' %}📧{% elif ch.channel == 'whatsapp' %}💬{% elif ch.channel == 'google_calendar' %}📅{% elif ch.channel == 'ai_assistant' %}🤖{% endif %}</span>
-                            <span class="channel-name">{{ ch.channel|replace('_', ' ')|title }}</span>
+                            <span class="channel-icon" aria-hidden="true">{% with channel=ch.channel %}{% include "partials/_agenda_channel_icon.html" %}{% endwith %}</span>
+                            <span class="channel-name">{{ {"email": "Correo electrónico", "whatsapp": "WhatsApp", "google_calendar": "Google Calendar", "ai_assistant": "Asistente IA"}[ch.channel] }}</span>
                         </div>
                         <div class="channel-actions">
                             <span class="badge {% if channel_active %}status-active{% else %}status-inactive{% endif %}">
@@ -317,6 +317,8 @@
         </main>
 
     </div>
+
+    {% include "partials/_admin_bottom_nav.html" %}
 
     <script>
         // Sidebar toggle
