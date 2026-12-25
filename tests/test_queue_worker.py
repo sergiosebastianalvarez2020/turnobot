@@ -483,6 +483,7 @@ def test_run_worker_once_processes_reports_and_exits(monkeypatch):
         return False
 
     monkeypatch.setattr(qw, "process_calendar_outbox", lambda: False)
+    monkeypatch.setattr(qw, "process_hybrid_calendar", lambda: False)
     monkeypatch.setattr(qw, "requeue_errored_tasks", lambda: 0)
     monkeypatch.setattr(qw, "process_one_task", _no_task)
     qw.run_worker(once=True)
@@ -505,6 +506,7 @@ def test_standalone_worker_initializes_and_closes_pg_pool(monkeypatch):
     monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 0)
     monkeypatch.setattr(qw, "get_connection", lambda: _FakeReportConn([]))
     monkeypatch.setattr(qw, "process_calendar_outbox", lambda: False)
+    monkeypatch.setattr(qw, "process_hybrid_calendar", lambda: False)
     monkeypatch.setattr(qw, "requeue_errored_tasks", lambda: 0)
     monkeypatch.setattr(qw, "process_one_task", lambda: False)
 
@@ -519,6 +521,7 @@ def test_run_worker_once_breaks_after_processed_task(monkeypatch):
     monkeypatch.setattr(qw, "recover_abandoned_tasks", lambda: 0)
     monkeypatch.setattr(qw, "get_connection", lambda: _FakeReportConn([]))
     monkeypatch.setattr(qw, "process_calendar_outbox", lambda: False)
+    monkeypatch.setattr(qw, "process_hybrid_calendar", lambda: False)
     monkeypatch.setattr(qw, "requeue_errored_tasks", lambda: 0)
     monkeypatch.setattr(qw, "process_one_task", lambda: True)
 
@@ -554,6 +557,7 @@ def test_run_worker_continues_when_reports_fail(monkeypatch):
         qw, "get_connection", lambda: (_ for _ in ()).throw(RuntimeError("db caida"))
     )
     monkeypatch.setattr(qw, "process_calendar_outbox", lambda: False)
+    monkeypatch.setattr(qw, "process_hybrid_calendar", lambda: False)
     monkeypatch.setattr(qw, "requeue_errored_tasks", lambda: 0)
     monkeypatch.setattr(qw, "process_one_task", lambda: False)
 

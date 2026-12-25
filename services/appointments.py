@@ -19,6 +19,7 @@ from database.database import (
     get_weekly_schedule_scoped,
 )
 from email_validation import is_valid_email
+from services.calendar_availability import calendar_availability
 
 DEFAULT_TIMEZONE = "America/Argentina/Buenos_Aires"
 _BUSINESS_ID_REQUIRED = "business_id es obligatorio"
@@ -582,6 +583,39 @@ def validate_appointment_time(date, time, business_id=None, connection=None):
 # ============================================================
 
 
+def _calendar_slots(connection, business_id, resource_id, day, slots, duration):
+    availability = calendar_availability(
+        connection, business_id, resource_id, day, get_business_timezone(business_id, connection)
+    )
+    if availability is None:
+        return slots
+    if duration is None:
+        settings = get_business_settings_scoped(business_id, connection=connection)
+        services = get_active_services_scoped(business_id, connection=connection)
+        duration = _resolve_service_duration(
+            None, None, services, (settings and settings["slot_duration"]) or 60
+        )
+    return [
+        slot
+        for slot in slots
+        if availability.permits(_to_minutes(slot), _to_minutes(slot) + duration)
+    ]
+
+
+def hybrid_slot_is_blocked(connection, business_id, resource_id, day, start, end):
+    availability = calendar_availability(
+        connection,
+        business_id,
+        resource_id,
+        day,
+        get_business_timezone(business_id, connection),
+        lock=True,
+    )
+    return availability is not None and not availability.permits(
+        _to_minutes(start), _to_minutes(end)
+    )
+
+
 def get_available_times(date, business_id=None, service=None, resource_id=None):
     if business_id is None:
         raise ValueError(_BUSINESS_ID_REQUIRED)
@@ -656,7 +690,7 @@ def get_available_times(date, business_id=None, service=None, resource_id=None):
             for row in rows
         ]
 
-        return [
+        slots = [
             time
             for time in get_available_slots(date, business_id, service, connection=connection)
             if not any(
@@ -667,6 +701,9 @@ def get_available_times(date, business_id=None, service=None, resource_id=None):
                 for start_minute, end_minute in occupied_intervals
             )
         ]
+        return _calendar_slots(
+            connection, business_id, resource_id_validated, date, slots, service_duration
+        )
 
     finally:
         connection.close()
@@ -806,6 +843,15 @@ def _find_overlap(
     appointment_end,
     resource_id_validated,
 ):
+    if hybrid_slot_is_blocked(
+        connection,
+        business_id,
+        resource_id_validated,
+        appointment_date,
+        appointment_time,
+        appointment_end,
+    ):
+        return True
     if resource_id_validated is not None:
         return connection.execute(
             """
@@ -1753,6 +1799,8 @@ def _find_slot_occupant(connection, business_id, appointment_date, appointment_t
 def _find_reschedule_overlap(
     connection, business_id, appointment_id_int, new_date, new_time, new_end, resource_id
 ):
+    if hybrid_slot_is_blocked(connection, business_id, resource_id, new_date, new_time, new_end):
+        return True
     if resource_id is not None:
         return connection.execute(
             """

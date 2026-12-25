@@ -26,6 +26,7 @@ from flask import (
     url_for,
 )
 
+from database.database import get_resources_scoped
 from extensions import valid_csrf_token
 from routes.admin import _check_route_slug, _require_admin_membership
 from routes.auth import _is_authenticated, get_current_business_id
@@ -37,6 +38,11 @@ from services.agenda import (
     get_notification_history,
     get_scheduled_reports,
     upsert_scheduled_reports,
+)
+from services.calendar_hybrid_settings import (
+    calendar_mode_status,
+    configure_calendar_mode,
+    schedule_calendar_refresh,
 )
 from services.google_calendar import (
     consume_google_oauth_state,
@@ -125,6 +131,8 @@ def agenda_config(slug=None):
         return denied
     return render_template(
         "admin_agenda_config.html",
+        hybrid_calendar=calendar_mode_status(business_id),
+        calendar_resources=get_resources_scoped(business_id, only_active=True),
         channels=get_channel_statuses(business_id),
         google_connected=is_google_calendar_connected(business_id),
         google_connection=get_google_calendar_connection(business_id),
@@ -495,6 +503,29 @@ def agenda_google_calendar_status(slug=None):
     )
 
 
+def agenda_google_calendar_hybrid(slug=None):
+    _check_route_slug(slug)
+    business_id, denied = _admin_business()
+    if denied:
+        return denied
+    err = _csrf_ok()
+    if err:
+        return err
+    mode = request.form.get("mode")
+    if mode == "refresh":
+        if schedule_calendar_refresh(business_id):
+            return _calendar_panel("Actualización de disponibilidad programada.", slug)
+        return _calendar_panel(
+            "La actualización todavía no está disponible. Revisá el estado del calendario.", slug
+        )
+    if mode not in ("basic", "hybrid"):
+        abort(400)
+    resource_id = request.form.get("resource_id", type=int)
+    if not configure_calendar_mode(business_id, mode, resource_id):
+        return _calendar_panel("Conectá Google Calendar y elegí un recurso activo.", slug)
+    return _calendar_panel("Modalidad de calendario guardada.", slug)
+
+
 def agenda_google_calendar_sync(slug=None):
     _check_route_slug(slug)
     business_id, denied = _admin_business()
@@ -512,6 +543,13 @@ def agenda_google_calendar_sync(slug=None):
             "UPDATE google_calendar_connections SET sync_enabled = ? WHERE business_id = ? AND generation <> ''",
             (int(enabled), business_id),
         ).rowcount
+        if updated:
+            connection.execute(
+                """UPDATE google_calendar_hybrid
+                   SET fresh_until = 0, due_at = 0, revision = revision + 1
+                   WHERE business_id = ?""",
+                (business_id,),
+            )
         connection.commit()
     finally:
         connection.close()

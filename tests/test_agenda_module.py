@@ -1369,6 +1369,65 @@ class TestAgendaRoutesExtended(AgendaModuleBase):
             self.assertEqual(response.status_code, 200)
             exchange.assert_called_once_with(1, code="abc")
 
+    def test_google_hybrid_panel_settings_are_scoped_and_csrf_protected(self):
+        from database.database import create_resource_scoped
+        from services.whatsapp.crypto import encrypt_secret
+
+        resource = create_resource_scoped(1, "Profesional local")
+        foreign = create_resource_scoped(2, "Profesional ajeno")
+        connection = get_connection()
+        try:
+            connection.execute(
+                """INSERT INTO google_calendar_connections
+                   (business_id, google_calendar_id, generation, access_token_encrypted)
+                   VALUES (1, 'primary', 'hybrid-generation', ?)""",
+                (encrypt_secret("example-access"),),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        url = "/admin/agenda/google-calendar/modalidad"
+        assert (
+            self.client.post(url, data={"mode": "hybrid", "resource_id": resource}).status_code
+            == 400
+        )
+        assert (
+            self.client.post(
+                url, data={"mode": "unknown", "csrf_token": self.csrf_token}
+            ).status_code
+            == 400
+        )
+        foreign_response = self.client.post(
+            url,
+            data={"mode": "hybrid", "resource_id": foreign, "csrf_token": self.csrf_token},
+            follow_redirects=True,
+        )
+        assert foreign_response.status_code == 200
+        assert "Profesional ajeno" not in foreign_response.text
+        assert "elegí un recurso activo" in foreign_response.text
+        response = self.client.post(
+            url,
+            data={"mode": "hybrid", "resource_id": resource, "csrf_token": self.csrf_token},
+            follow_redirects=True,
+        )
+        assert "Recurso asociado" in response.text
+        assert "Profesional local" in response.text
+        refresh = self.client.post(
+            url, data={"mode": "refresh", "csrf_token": self.csrf_token}, follow_redirects=True
+        )
+        assert "Actualización de disponibilidad programada" in refresh.text
+        paused = self.client.post(
+            "/admin/agenda/google-calendar/sincronizacion",
+            data={"enabled": "0", "csrf_token": self.csrf_token},
+            follow_redirects=True,
+        )
+        assert "Sincronización pausada" in paused.text
+        basic = self.client.post(
+            url, data={"mode": "basic", "csrf_token": self.csrf_token}, follow_redirects=True
+        )
+        assert "Recurso asociado" not in basic.text
+
     @mock.patch.dict(
         os.environ,
         GOOGLE_CLIENT_ID="cid-test",

@@ -12,6 +12,7 @@ from routes.agenda import (
     agenda_google_calendar_callback,
     agenda_google_calendar_connect,
     agenda_google_calendar_disconnect,
+    agenda_google_calendar_hybrid,
     agenda_google_calendar_status,
     agenda_google_calendar_sync,
     agenda_notification_history,
@@ -108,6 +109,13 @@ def register(app):
         "/admin/agenda/google-calendar/sincronizacion",
         "agenda_google_calendar_sync",
         agenda_google_calendar_sync,
+        ["POST"],
+    )
+
+    _add(
+        "/admin/agenda/google-calendar/modalidad",
+        "agenda_google_calendar_hybrid",
+        agenda_google_calendar_hybrid,
         ["POST"],
     )
 

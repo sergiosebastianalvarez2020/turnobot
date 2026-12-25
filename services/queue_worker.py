@@ -42,6 +42,7 @@ from services.google_calendar import (
     is_google_calendar_connected,
     sync_appointment_to_google_calendar,
 )
+from services.google_calendar_hybrid import process_hybrid_calendar
 from services.google_calendar_outbox import process_calendar_outbox
 from services.notifications_queue import (
     claim_next_queued_task,
@@ -870,7 +871,8 @@ def _process_iteration(once: bool) -> bool:
     _process_reports()
     requeue_errored_tasks()
     processed_calendar = process_calendar_outbox()
-    processed = process_one_task() or processed_calendar
+    processed_hybrid = process_hybrid_calendar()
+    processed = process_one_task() or processed_calendar or processed_hybrid
     if once:
         try:
             process_one_password_reset()
