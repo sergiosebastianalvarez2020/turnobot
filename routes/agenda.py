@@ -89,6 +89,13 @@ def agenda_dashboard(slug=None):
 
     summary = get_dashboard_summary(business_id)
     google_connected = is_google_calendar_connected(business_id)
+    google_connection = get_google_calendar_connection(business_id)
+    google_sync_active = bool(
+        google_connected
+        and google_connection
+        and google_connection["sync_enabled"]
+        and google_connection["sync_error"] != "reconnect_required"
+    )
     ai_config = get_ai_assistant_config(business_id)
     scheduled = get_scheduled_reports(business_id)
     queue_stats = get_queue_stats(business_id)
@@ -97,6 +104,7 @@ def agenda_dashboard(slug=None):
         "admin_agenda.html",
         summary=summary,
         google_connected=google_connected,
+        google_sync_active=google_sync_active,
         ai_config=ai_config or {"enabled": False},
         scheduled_reports=scheduled,
         queue_stats=queue_stats,
@@ -498,13 +506,15 @@ def agenda_google_calendar_sync(slug=None):
     connection = get_connection()
     try:
         enabled = request.form.get("enabled") == "1"
-        connection.execute(
-            "UPDATE google_calendar_connections SET sync_enabled = ? WHERE business_id = ?",
+        updated = connection.execute(
+            "UPDATE google_calendar_connections SET sync_enabled = ? WHERE business_id = ? AND generation <> ''",
             (int(enabled), business_id),
-        )
+        ).rowcount
         connection.commit()
     finally:
         connection.close()
+    if not updated:
+        return _calendar_panel("Conectá Google Calendar antes de activar la sincronización.", slug)
     message = "Sincronización activada." if enabled else "Sincronización pausada."
     return _calendar_panel(message, slug)
 

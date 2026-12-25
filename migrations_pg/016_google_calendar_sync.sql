@@ -2,6 +2,8 @@ ALTER TABLE google_calendar_connections ADD COLUMN generation TEXT NOT NULL DEFA
 ALTER TABLE google_calendar_connections ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE google_calendar_connections ADD COLUMN last_sync_at TEXT;
 ALTER TABLE google_calendar_connections ADD COLUMN sync_error TEXT;
+UPDATE google_calendar_connections SET sync_enabled = 0, sync_error = 'reconnect_required'
+WHERE generation = '';
 CREATE TABLE google_calendar_outbox (
     business_id BIGINT NOT NULL REFERENCES businesses(id),
     appointment_id BIGINT NOT NULL,
