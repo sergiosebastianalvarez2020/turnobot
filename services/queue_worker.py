@@ -193,7 +193,7 @@ class _AdvisoryLock:
         if self._pg_locked:
             self._release_pg()
         if self._lock_fd is not None:
-            if fcntl is not None:
+            if sys.platform != "win32" and fcntl is not None:
                 try:
                     fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
                 except OSError:
@@ -232,7 +232,7 @@ class _AdvisoryLock:
     # -- SQLite -------------------------------------------------------
 
     def _acquire_sqlite(self) -> bool:
-        if fcntl is None:
+        if sys.platform == "win32" or fcntl is None:
             # Windows: sin fcntl, mantener compatibilidad sin lock de archivo.
             return True
         try:
