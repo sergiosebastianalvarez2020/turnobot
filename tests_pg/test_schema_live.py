@@ -54,6 +54,8 @@ EXPECTED_TABLES = {
     "scheduled_reports",
     "google_calendar_connections",
     "google_calendar_outbox",
+    "google_calendar_hybrid",
+    "google_calendar_busy",
     "ai_assistant_config",
     "password_reset_tokens",
     "password_reset_queue",

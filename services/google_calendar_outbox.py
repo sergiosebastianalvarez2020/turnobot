@@ -13,6 +13,13 @@ from database.database import get_connection
 from services.google_calendar import GOOGLE_CALENDAR_API, GOOGLE_TOKEN_URL
 from services.whatsapp.crypto import WhatsAppEncryptionError, decrypt_secret, encrypt_secret
 
+_GOOGLE_QUOTA_REASONS = {
+    "rateLimitExceeded",
+    "userRateLimitExceeded",
+    "quotaExceeded",
+    "dailyLimitExceeded",
+}
+
 
 def _request(url, method, *, token=None, body=None):
     headers = {}
@@ -27,15 +34,26 @@ def _request(url, method, *, token=None, body=None):
         with urlopen(Request(url, data=body, headers=headers, method=method), timeout=10) as result:
             return result.status, json.loads(result.read() or b"{}")
     except HTTPError as exc:
-        with exc:
-            if url == GOOGLE_TOKEN_URL and exc.code == 400:
-                try:
-                    return exc.code, {"error": json.loads(exc.read()).get("error")}
-                except (ValueError, AttributeError):
-                    pass
-        return exc.code, {}
+        return _google_http_error(url, exc)
     except (URLError, TimeoutError, ValueError):
         return 503, {}
+
+
+def _google_http_error(url, exc):
+    with exc:
+        if exc.code == 403 and url.startswith(GOOGLE_CALENDAR_API):
+            try:
+                errors = json.loads(exc.read()).get("error", {}).get("errors", ())
+                if any(item.get("reason") in _GOOGLE_QUOTA_REASONS for item in errors):
+                    return 429, {}
+            except (ValueError, AttributeError, TypeError):
+                pass
+        if exc.code == 400 and url == GOOGLE_TOKEN_URL:
+            try:
+                return exc.code, {"error": json.loads(exc.read()).get("error")}
+            except (ValueError, AttributeError):
+                pass
+    return exc.code, {}
 
 
 def _access_token(db, row, *, force=False):
@@ -85,6 +103,10 @@ def _access_token(db, row, *, force=False):
     return token, None
 
 
+def calendar_event_id(business_id, appointment_id):
+    return sha256(f"turnobot:{business_id}:{appointment_id}".encode()).hexdigest()
+
+
 def _event(row, token, calendar, event_id):
     base = f"{GOOGLE_CALENDAR_API}/calendars/{quote(calendar, safe='')}/events"
     item = f"{base}/{event_id}"
@@ -100,6 +122,7 @@ def _event(row, token, calendar, event_id):
         summary += f" · {row['professional']}"
     body = {
         "summary": summary,
+        "extendedProperties": {"private": {"turnobotAppointment": str(row["appointment_id"])}},
         "start": {"dateTime": start.isoformat(), "timeZone": timezone},
         "end": {"dateTime": end.isoformat(), "timeZone": timezone},
     }
@@ -115,7 +138,7 @@ def _reconcile(db, row):
     if not row["connection_calendar_id"] or not row["sync_enabled"]:
         return None, None, None
     calendar = row["connection_calendar_id"]
-    event_id = sha256(f"turnobot:{row['business_id']}:{row['appointment_id']}".encode()).hexdigest()
+    event_id = calendar_event_id(row["business_id"], row["appointment_id"])
     token, error = _access_token(db, row)
     if error or not token:
         return error, calendar, event_id

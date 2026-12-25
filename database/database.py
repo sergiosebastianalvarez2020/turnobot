@@ -2078,6 +2078,26 @@ def get_weekly_schedule_scoped(day_of_week, business_id, connection=None):
     return get_weekly_schedule(day_of_week, business_id, connection=connection)
 
 
+def _confirmation_blocked(connection, business_id, appointment_id, locked_day):
+    from services.appointments import hybrid_slot_is_blocked
+
+    row = connection.execute(
+        """SELECT appointment_date, appointment_time, appointment_end, resource_id, status
+           FROM appointments WHERE business_id = ? AND id = ?""",
+        (business_id, appointment_id),
+    ).fetchone()
+    if not row or row["appointment_date"] != locked_day or row["status"] == "cancelled":
+        return True
+    return hybrid_slot_is_blocked(
+        connection,
+        business_id,
+        row["resource_id"],
+        row["appointment_date"],
+        row["appointment_time"],
+        row["appointment_end"],
+    )
+
+
 def update_appointment_status_scoped(appointment_id, status, business_id):
     """Actualiza el estado de un turno del negocio indicado, serializado.
 
@@ -2123,6 +2143,12 @@ def update_appointment_status_scoped(appointment_id, status, business_id):
                     connection, business_id, appointment_day_ordinal(fila["appointment_date"])
                 )
             except sqlite3.OperationalError:
+                connection.execute("ROLLBACK")
+                return False
+
+            if status == "confirmed" and _confirmation_blocked(
+                connection, business_id, appointment_id, fila["appointment_date"]
+            ):
                 connection.execute("ROLLBACK")
                 return False
 

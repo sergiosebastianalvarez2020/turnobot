@@ -287,6 +287,52 @@
                     </div>
                 </div>
                 {% endif %}
+                <div class="form-group">
+                    <h4>Disponibilidad de Google Calendar</h4>
+                    <p><strong>Básica</strong> envía tus turnos a Google Calendar.</p>
+                    <p><strong>Híbrida</strong> también reserva los horarios ocupados del calendario vinculado para el recurso que elijas.</p>
+                    <form method="post" action="{{ admin_prefix }}/admin/agenda/google-calendar/modalidad">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <label for="calendar-mode">Modalidad</label>
+                        <select id="calendar-mode" name="mode">
+                            <option value="basic" {% if not hybrid_calendar %}selected{% endif %}>Básica</option>
+                            <option value="hybrid" {% if hybrid_calendar %}selected{% endif %}>Híbrida</option>
+                        </select>
+                        <label for="calendar-resource">Recurso para la modalidad híbrida</label>
+                        <select id="calendar-resource" name="resource_id">
+                            <option value="">Elegí un recurso</option>
+                            {% for resource in calendar_resources %}
+                            <option value="{{ resource.id }}" {% if hybrid_calendar and resource.id == hybrid_calendar.resource_id %}selected{% endif %}>{{ resource.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="submit" class="conv-btn">Guardar modalidad</button>
+                    </form>
+                    {% if hybrid_calendar %}
+                    <p>Recurso asociado: <strong>{{ hybrid_calendar.resource_name }}</strong></p>
+                    <p>Última verificación: {{ hybrid_calendar.last_success or "Pendiente" }}</p>
+                    {% if hybrid_calendar.conflicts %}
+                    <p role="status">Hay {{ hybrid_calendar.conflicts }} turnos confirmados que coinciden con compromisos externos. Revisalos en la agenda.</p>
+                    {% endif %}
+                    {% if not hybrid_calendar.resource_active %}
+                    <p role="status">El recurso está inactivo. Elegí otro recurso o volvé a la modalidad básica.</p>
+                    {% elif hybrid_calendar.error == "reconnect_required" or not google_connected %}
+                    <p role="status">Volvé a conectar Google Calendar para verificar los horarios de este recurso.</p>
+                    {% elif hybrid_calendar.needs_mapping %}
+                    <p role="status">Cambió el calendario vinculado. Confirmá qué recurso corresponde a la nueva cuenta.</p>
+                    {% elif hybrid_calendar.error == "quota" %}
+                    <p role="status">Google Calendar limitó las consultas. TurnoBot volverá a intentarlo automáticamente.</p>
+                    {% elif hybrid_calendar.error %}
+                    <p role="status">No pudimos actualizar la disponibilidad. TurnoBot volverá a intentarlo.</p>
+                    {% endif %}
+                    {% if not hybrid_calendar.fresh %}
+                    <p role="status">Los horarios del recurso se habilitarán cuando TurnoBot pueda verificarlos.</p>
+                    {% endif %}
+                    <form method="post" action="{{ admin_prefix }}/admin/agenda/google-calendar/modalidad">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" name="mode" value="refresh" class="conv-btn">Sincronizar ahora</button>
+                    </form>
+                    {% endif %}
+                </div>
                 {% if google_oauth_configured %}
                 <form method="POST" action="{{ admin_prefix or '' }}/admin/agenda/google-calendar/conectar">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
