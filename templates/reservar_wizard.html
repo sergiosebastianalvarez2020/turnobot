@@ -458,10 +458,10 @@
 
                 <form id="bookingForm" method="POST" action="/b/{{ business.slug }}/reservar/confirmar">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input type="hidden" name="servicio" id="formServicio" value="">
-                    <input type="hidden" name="fecha" id="formFecha" value="">
-                    <input type="hidden" name="hora" id="formHora" value="">
-                    <input type="hidden" name="resource_id" id="formResourceId" value="">
+                    <input type="hidden" name="servicio" id="formServicio" value="{{ selected_service.name if selected_service else '' }}">
+                    <input type="hidden" name="fecha" id="formFecha" value="{{ selected_fecha or '' }}">
+                    <input type="hidden" name="hora" id="formHora" value="{{ selected_hora or '' }}">
+                    <input type="hidden" name="resource_id" id="formResourceId" value="{{ selected_resource_id or '' }}">
                     {% if step >= 3 and honeypot_field %}
                     <input type="hidden" name="{{ honeypot_field }}" id="honeypotField" value="" tabindex="-1" aria-hidden="true">
                     <input type="hidden" name="form_rendered_at" id="formRenderedAt" value="{{ form_rendered_at or '' }}">

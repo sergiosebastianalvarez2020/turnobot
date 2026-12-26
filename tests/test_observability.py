@@ -803,8 +803,9 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reservar", business_id=1)
             self.assertNotIn("reservado correctamente", result)
-            self.assertIn("no se pudo confirmar la operación", result)
-            self.assertEqual(mock_client.call_count, 2)
+            self.assertIn("Horarios disponibles: 10:00", result)
+            self.assertIn("selector de turnos", result)
+            self.assertEqual(mock_client.call_count, 1)
         finally:
             for p in patches:
                 p.stop()
@@ -929,7 +930,7 @@ class TestToolResultControl(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(result.get("reason"), "missing_management_token")
 
-    def test_cancelar_sin_token_pregunta_token_no_retorna_error(self):
+    def test_cancelar_sin_token_solicita_token_localmente(self):
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -956,12 +957,13 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai("cancelar", business_id=1)
             self.assertNotIn("no se pudo cancelar", result)
             self.assertIn("token de gestión", result)
-            self.assertEqual(mock_client.call_count, 2)
+            self.assertNotIn("cancelado correctamente", result)
+            self.assertEqual(mock_client.call_count, 1)
         finally:
             for p in patches:
                 p.stop()
 
-    def test_reprogramar_sin_token_pregunta_token_no_retorna_error(self):
+    def test_reprogramar_sin_token_solicita_token_localmente(self):
         mock_client = _MockGenAIClient(
             responses=[
                 _MockResponse(
@@ -994,7 +996,8 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai("reprogramar", business_id=1)
             self.assertNotIn("no se pudo reprogramar", result)
             self.assertIn("token de gestión", result)
-            self.assertEqual(mock_client.call_count, 2)
+            self.assertNotIn("reprogramado correctamente", result)
+            self.assertEqual(mock_client.call_count, 1)
         finally:
             for p in patches:
                 p.stop()
