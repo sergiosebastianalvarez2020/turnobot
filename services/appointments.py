@@ -926,10 +926,11 @@ def _resolve_secondary_identity(
     connection, business_id, resolved_customer_id, normalized_phone, authenticated_customer_id
 ):
     from database.customer_identity import is_identity_enabled
-    from services.identity.resolution import resolve_identity_for_booking
 
     if resolved_customer_id is not None or not is_identity_enabled(connection, business_id):
         return resolved_customer_id, None
+    from services.identity.resolution import resolve_identity_for_booking
+
     identity_resolution = resolve_identity_for_booking(
         connection,
         business_id,

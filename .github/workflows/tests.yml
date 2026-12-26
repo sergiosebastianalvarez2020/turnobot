@@ -56,6 +56,11 @@ jobs:
           pip install -r requirements-dev.txt
           sudo apt-get update
           sudo apt-get install --yes postgresql-client
+      - name: Install browser for PostgreSQL booking regression
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-visual.lock
+          python -m playwright install chromium
+          python -m playwright install-deps chromium
       - name: Lint (ruff check)
         run: git ls-files -z '*.py' | xargs -0 python -m ruff check
       - name: Format check (ruff format)

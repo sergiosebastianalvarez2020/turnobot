@@ -818,7 +818,11 @@ def _create_public_appointment_response(business_id):
         logger.exception("Error reservando turno")
 
         return jsonify(
-            {"success": False, "code": "INTERNAL_ERROR", "error": "No se pudo realizar la reserva."}
+            {
+                "success": False,
+                "code": "INTERNAL_ERROR",
+                "error": "No pudimos confirmar tu reserva. Revisá tus turnos antes de volver a intentar. Si el problema sigue, contactá al comercio.",
+            }
         ), 500
 
 
