@@ -1463,7 +1463,7 @@ class TestReservationSecurity:
         from services.ai import ask_ai
 
         function_call = MagicMock()
-        function_call.name = "buscar_turnos_cliente"
+        function_call.name = "consultar_recursos"
         function_call.args = {}
         part = MagicMock()
         part.function_call = function_call
@@ -1480,7 +1480,7 @@ class TestReservationSecurity:
             patch("services.ai.truncate_history_by_total_chars", return_value=[]),
             patch("services.ai._generate_with_router", side_effect=[response, None]) as generate,
             patch(
-                "services.ai.execute_tool", return_value={"success": True, "turnos": [{"id": 1}]}
+                "services.ai.execute_tool", return_value={"success": True, "recursos": [{"id": 1}]}
             ),
             patch("services.ai.ai_router.contingency_message", return_value="contingencia"),
         ):

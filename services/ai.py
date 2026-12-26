@@ -1817,7 +1817,9 @@ def _extract_function_calls(response):
     if not response.candidates or not response.candidates[0].content:
         return []
     return [
-        part.function_call for part in response.candidates[0].content.parts if part.function_call
+        part.function_call
+        for part in response.candidates[0].content.parts
+        if getattr(part, "function_call", None)
     ]
 
 
