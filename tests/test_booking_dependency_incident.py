@@ -95,7 +95,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
         thread.start()
         try:
             with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True, channel="chrome")
+                browser = p.chromium.launch(headless=True)
                 page = browser.new_page(
                     viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
                 )
