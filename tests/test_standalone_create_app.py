@@ -13,7 +13,7 @@ con `sys.executable -c` y verifica, en ese proceso aislado:
     2. `app` NO está en sys.modules en ningún momento (ni antes ni después).
     3. `create_app()` se ejecuta sin errores.
     4. Se obtiene una instancia Flask válida.
-    5. El URL map tiene 224 rules / 185 endpoints.
+    5. El URL map tiene 225 rules / 186 endpoints.
     6. Los endpoints canónicos existen y sus URLs son las esperadas.
     7. Hooks, context processors, CSRF, error handlers y security headers
        siguen enganchados.
@@ -140,6 +140,7 @@ for endpoint, args in (
     ("login", {}),
     ("index", {}),
     ("privacy", {}),
+    ("terms", {}),
     ("admin", {}),
     ("admin_slug", {"slug": "mi-negocio"}),
 ):
@@ -302,8 +303,8 @@ class StandaloneCreateAppTests(unittest.TestCase):
         # Identidad con el mapa de la fachada y con el contrato histórico
         self.assertEqual(payload["rules"], self._expectations["rules"])
         self.assertEqual(payload["endpoints"], self._expectations["endpoints"])
-        self.assertEqual(payload["rules"], 224)
-        self.assertEqual(payload["endpoints"], 185)
+        self.assertEqual(payload["rules"], 225)
+        self.assertEqual(payload["endpoints"], 186)
         # Fingerprint completo del conjunto de rutas
         self.assertTrue(payload["has_rule_fingerprint"])
 
@@ -315,6 +316,7 @@ class StandaloneCreateAppTests(unittest.TestCase):
         self.assertEqual(canonical["login"], "/login")
         self.assertEqual(canonical["index"], "/")
         self.assertEqual(canonical["privacy"], "/privacidad")
+        self.assertEqual(canonical["terms"], "/terminos")
         self.assertEqual(canonical["admin"], "/admin")
         self.assertEqual(canonical["admin_slug"], "/b/mi-negocio/admin")
 

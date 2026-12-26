@@ -61,6 +61,11 @@ def privacy():
     return render_template("privacidad.html")
 
 
+def terms():
+    """Términos y condiciones públicos, sin autenticación."""
+    return render_template("terminos.html")
+
+
 def index():
     """Landing comercial de TurnoBot.
 

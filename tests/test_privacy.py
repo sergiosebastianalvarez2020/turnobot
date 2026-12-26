@@ -1,4 +1,4 @@
-"""Public privacy access and rendered links without external services."""
+"""Public privacy and terms access and rendered links without external services."""
 
 from html.parser import HTMLParser
 
@@ -20,19 +20,40 @@ class Links(HTMLParser):
             self.hrefs.append(dict(attrs).get("href"))
 
 
-def test_privacy_is_public_and_has_calendar_and_rights():
+def test_privacy_is_public_and_has_owner_calendar_ai_isolation_and_rights():
     with application.app.test_client() as client:
         response = client.get("/privacidad")
         assert response.status_code == 200
         assert response.mimetype == "text/html"
         assert "Política de privacidad" in response.text
+        assert "Sebastián Álvarez" in response.text
+        assert "General Roca 76, Belén, Catamarca, Argentina" in response.text
+        assert "turnobot.sistema@gmail.com" in response.text
+        assert "pendientes de confirmación" not in response.text
         assert 'id="google-calendar"' in response.text
         assert "calendar.events.owned" in response.text
         assert "calendar.calendars.readonly" in response.text
+        assert "conversation_flow_state" in response.text
+        assert "1.800 segundos" in response.text
+        assert "no afirma cumplimiento certificado" in response.text
         assert "AAIP" in response.text
-        assert "pendientes de confirmación" in response.text
-        assert "aún no se incluye una declaración" in response.text
-        assert "proveedor de IA" in response.text
+        assert "/terminos" in response.text
+
+
+def test_terms_is_public_and_delimits_responsibilities():
+    with application.app.test_client() as client:
+        response = client.get("/terminos")
+        assert response.status_code == 200
+        assert response.mimetype == "text/html"
+        assert "Términos y condiciones" in response.text
+        assert "Sebastián Álvarez" in response.text
+        assert "General Roca 76, Belén, Catamarca, Argentina" in response.text
+        assert "turnobot.sistema@gmail.com" in response.text
+        assert "Comercios adheridos" in response.text
+        assert "Clientes y personas usuarias" in response.text
+        assert "Ley 25.326" in response.text
+        assert "dolo o culpa grave" in response.text
+        assert "/privacidad" in response.text
 
 
 @pytest.mark.parametrize(
@@ -44,7 +65,7 @@ def test_privacy_is_public_and_has_calendar_and_rights():
         "/b/el-corte/reservar/datos?servicio=Corte&fecha=2027-01-10&hora=10:00",
     ],
 )
-def test_public_pages_link_privacy(path, monkeypatch):
+def test_public_pages_link_privacy_and_terms(path, monkeypatch):
     monkeypatch.setattr(
         application,
         "get_active_services_scoped",
@@ -56,9 +77,11 @@ def test_public_pages_link_privacy(path, monkeypatch):
         links = Links()
         links.feed(response.text)
         assert "/privacidad" in links.hrefs
+        assert "/terminos" in links.hrefs
         if "/datos?" in path:
             assert 'id="nombre"' in response.text
         assert client.get("/privacidad").status_code == 200
+        assert client.get("/terminos").status_code == 200
 
 
 @pytest.mark.parametrize("connected", [False, True])

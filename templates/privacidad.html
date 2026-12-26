@@ -11,42 +11,59 @@
     <a class="marketing-skip-link" href="#contenido">Saltar al contenido</a>
     <header class="marketing-header">
         <a class="marketing-logo" href="{{ url_for('index') }}">TurnoBot</a>
+        <a href="{{ url_for('terms') }}">Términos y condiciones</a>
         <a href="{{ url_for('index') }}">Volver al inicio</a>
     </header>
     <main id="contenido" class="privacy-content">
         <h1>Política de privacidad</h1>
-        <p>TurnoBot permite gestionar cuentas, consultas y reservas de los negocios que usan la plataforma. Esta página describe los tratamientos implementados en la aplicación.</p>
-        <aside class="privacy-pending" aria-label="Información pendiente de confirmación">
-            <strong>Información pendiente de confirmación</strong>
-            <p>La identidad legal o razón social, domicilio y correo de privacidad del responsable de TurnoBot están pendientes de confirmación. También deben confirmarse los proveedores efectivamente contratados, las condiciones de transferencias internacionales y los criterios de conservación y eliminación de cada categoría de datos y sus copias de respaldo. Estos faltantes deben completarse antes de aprobar el texto definitivo.</p>
-        </aside>
+        <p>TurnoBot es una plataforma para gestionar cuentas, consultas y reservas de los negocios que utilizan el servicio. Esta página describe los tratamientos implementados en la aplicación, las responsabilidades de cada parte y los canales vigentes para ejercer derechos.</p>
+
+        <section id="responsable">
+            <h2>Responsable legal y canal oficial</h2>
+            <p><strong>Responsable legal:</strong> Sebastián Álvarez (persona física).</p>
+            <p><strong>Domicilio:</strong> General Roca 76, Belén, Catamarca, Argentina.</p>
+            <p><strong>Correo oficial de soporte y privacidad:</strong> <a href="mailto:turnobot.sistema@gmail.com">turnobot.sistema@gmail.com</a>.</p>
+            <p>Este correo es el canal oficial para soporte técnico de la plataforma y para el ejercicio de derechos sobre datos personales (acceso, rectificación, actualización y supresión). El WhatsApp comercial publicado en la portada tiene fines informativos y comerciales, y no sustituye este canal formal.</p>
+        </section>
+
         <nav aria-label="Contenido de la política">
+            <a href="#responsable">Responsable</a>
             <a href="#datos">Datos y finalidades</a>
+            <a href="#memoria-local">Memoria local e IA</a>
             <a href="#proveedores">Proveedores</a>
             <a href="#google-calendar">Google Calendar</a>
+            <a href="#conservacion">Conservación y seguridad</a>
             <a href="#derechos">Derechos y contacto</a>
         </nav>
 
         <section id="datos">
-            <h2>Datos que tratamos y para qué</h2>
-            <p>Para administrar cuentas y accesos se guardan datos de identificación y contacto, usuario, correo, contraseña en forma de hash, rol, negocio asociado, sesiones e invitaciones o solicitudes de recuperación. Se usan para autenticar, gestionar permisos y recuperar el acceso.</p>
-            <p>Para gestionar reservas se registran nombre, teléfono, correo cuando se proporciona, servicio, profesional o recurso, fecha, horario, duración y estado del turno. Se usan para consultar disponibilidad, confirmar, cancelar o reprogramar reservas y enviar avisos cuando el negocio habilita esos canales. Cancelar un turno cambia su estado; no elimina por sí solo sus datos.</p>
-            <p>Las consultas al asistente pueden generar mensajes e historial de conversación, identificadores de sesión y resultados de operaciones. La aplicación dispone de funciones de estadísticas y seguimiento de clientes. Si el negocio habilita verificación de identidad, también trata canales de contacto, desafíos de verificación y registros de consentimiento para vincular la identidad.</p>
+            <h2>Datos que tratamos, finalidades y roles</h2>
+            <p>Para administrar cuentas y accesos de los comercios se guardan datos de identificación y contacto, usuario, correo, contraseña en forma de hash, rol, negocio asociado, sesiones e invitaciones o solicitudes de recuperación. Se usan para autenticar, gestionar permisos y recuperar el acceso.</p>
+            <p>Para gestionar reservas se registran nombre, teléfono, correo cuando se proporciona, servicio, profesional o recurso, fecha, horario, duración y estado del turno. Se usan para consultar disponibilidad, confirmar, cancelar o reprogramar reservas mediante los formularios y APIs nativas, y enviar avisos cuando el negocio habilita esos canales. Cancelar un turno cambia su estado; no elimina por sí solo sus datos.</p>
+            <p>Las consultas al asistente pueden generar mensajes e historial visual de conversación, identificadores de sesión y resultados de operaciones. La aplicación dispone de funciones de estadísticas y seguimiento de clientes. Si el negocio habilita verificación de identidad, también trata canales de contacto, desafíos de verificación y registros de consentimiento para vincular la identidad.</p>
             <p>Los datos técnicos, como dirección IP, solicitudes y registros de errores, se utilizan para operar el servicio, limitar abusos y diagnosticar incidentes. Evitá incluir datos sensibles o información de terceros innecesaria en consultas y campos libres.</p>
-            <p>El negocio que recibe tu reserva accede a los datos necesarios para atenderla mediante sus usuarios autorizados. Su identidad y sus canales de atención son los que informa ese negocio; consultalo por el tratamiento que realiza fuera de TurnoBot.</p>
+            <p><strong>Delimitación de roles bajo la Ley 25.326:</strong> TurnoBot actúa como plataforma tecnológica para la gestión de agendas y reservas. Cada comercio adherido es responsable independiente respecto de la relación comercial con sus clientes, las condiciones de sus turnos, los datos que administra en su cuenta y cualquier tratamiento que realice fuera de TurnoBot (por ejemplo, atención por WhatsApp, teléfono o en su calendario propio). Consultá también los <a href="{{ url_for('terms') }}">Términos y condiciones</a>.</p>
+        </section>
+
+        <section id="memoria-local">
+            <h2>Memoria local de conversación y separación respecto de la IA</h2>
+            <p>Para mantener la continuidad de gestiones de reserva, consulta de disponibilidad, búsqueda de turnos, reprogramación o cancelación sin enviar historiales de conversación a modelos externos, TurnoBot utiliza una tabla local de estado estructurado en el servidor (<code>conversation_flow_state</code>), asociada al comercio y a un token opaco de visitante guardado en una cookie de sesión.</p>
+            <p>Esa memoria local guarda únicamente campos estructurados mínimos (intención, identificadores locales de servicio y recurso, paso pendiente, fecha y hora locales, revisión y vencimiento operativo). No almacena mensajes crudos, listas de eventos o intervalos de Google Calendar, credenciales OAuth ni tokens de gestión de turnos. Las confirmaciones finales de reserva, reprogramación y cancelación siguen requiriendo los controles nativos, validación transaccional y token de gestión cuando corresponde.</p>
+            <p>Las consultas de disponibilidad y búsquedas de turnos se resuelven y formatean localmente en TurnoBot sin devolver intervalos ni datos de agenda a los proveedores de IA. El enrutador rechaza resultados de herramientas de agenda antes de contactar modelos externos o aplicar reintentos. El navegador envía únicamente el mensaje actual al asistente y el servidor descarta el historial recibido antes de construir solicitudes a modelos externos.</p>
+            <p><strong>Alcance de esta separación:</strong> fuera de una gestión estructurada activa, el mensaje actual escrito por la persona usuaria sí se envía al proveedor de IA configurado para responder consultas generales. TurnoBot no garantiza detectar si una persona copia manualmente datos de su calendario o datos personales en ese mensaje o en la configuración de conocimiento del negocio.</p>
         </section>
 
         <section>
             <h2>Cookies y almacenamiento del navegador</h2>
-            <p>Se utilizan cookies de sesión para mantener el acceso y el estado de los formularios, proteger operaciones y validar solicitudes. El navegador también puede conservar identificadores de conversación y datos necesarios para gestionar una reserva. Bloquearlos puede impedir estas funciones. Las cookies de sesión se configuran con HttpOnly y SameSite; el uso de Secure depende de la configuración HTTPS del entorno. No se identificó en el código revisado una integración de cookies publicitarias.</p>
+            <p>Se utilizan cookies de sesión para mantener el acceso y el estado de los formularios, proteger operaciones (CSRF), validar solicitudes y conservar el token opaco de visitante asociado al comercio. El navegador también puede conservar identificadores visuales de conversación y datos necesarios para gestionar una reserva. Bloquearlos puede impedir estas funciones. Las cookies de sesión se configuran con <code>HttpOnly</code> y <code>SameSite</code>; el uso de <code>Secure</code> depende de la configuración HTTPS del entorno. No se identificó en el código revisado una integración de cookies publicitarias.</p>
         </section>
 
         <section id="proveedores">
-            <h2>Infraestructura y proveedores</h2>
-            <p>La documentación operativa identifica AWS EC2 y PostgreSQL como infraestructura de producción y contempla respaldos en Amazon S3, en la región de AWS us-east-2 (Estados Unidos). También menciona un servidor anterior en Oracle Cloud (OCI) con posibles tareas auxiliares; falta confirmar si conserva datos o copias y su eliminación.</p>
+            <h2>Infraestructura, proveedores y transferencias</h2>
+            <p>La documentación operativa identifica AWS EC2 y PostgreSQL como infraestructura de producción y contempla respaldos en Amazon S3, en la región de AWS <code>us-east-2</code> (Estados Unidos). También menciona un servidor anterior en Oracle Cloud (OCI) con posibles tareas auxiliares; sigue pendiente confirmar operativamente si conserva datos o copias residuales y completar su limpieza.</p>
             <p>Según las funciones habilitadas, intervienen Google para Calendar, el proveedor de correo SMTP y Meta/WhatsApp u otros canales configurados para avisos o verificación. Las páginas existentes también pueden solicitar fuentes a Google Fonts, lo que comunica datos técnicos de conexión a ese proveedor.</p>
-            <p>El asistente envía mensajes, contexto y resultados de herramientas al proveedor de IA configurado. El código admite Gemini, Groq y servicios compatibles con OpenAI, incluido OpenRouter, y puede recurrir a proveedores alternativos. La lista efectiva y sus condiciones de tratamiento deben confirmarse antes de aprobar esta política. No ingreses al asistente información que no quieras compartir para procesar tu consulta.</p>
-            <p>La infraestructura y los proveedores pueden implicar tratamiento fuera de Argentina. Están pendientes de documentar las entidades destinatarias, ubicaciones efectivas y mecanismos aplicables a esas transferencias; esta página no afirma que esas verificaciones estén completadas.</p>
+            <p>Para consultas generales fuera de flujos locales, el asistente envía el mensaje actual y las herramientas permitidas al proveedor de IA configurado. El código admite Gemini, Groq y servicios compatibles con OpenAI, incluido OpenRouter y Cerebras, y puede recurrir a proveedores alternativos. La lista efectiva de proveedores activos y sus acuerdos de tratamiento debe confirmarse operativamente. No ingreses al asistente información que no quieras compartir para procesar tu consulta.</p>
+            <p>La infraestructura y los proveedores pueden implicar tratamiento fuera de Argentina. Permanecen pendientes de verificación y documentación legal las entidades destinatarias activas, ubicaciones efectivas y mecanismos aplicables a transferencias internacionales bajo la Ley 25.326.</p>
         </section>
 
         <section id="google-calendar">
@@ -57,31 +74,33 @@
                 <li><code>calendar.events.owned</code>: permite consultar y gestionar eventos en calendarios de tu propiedad. TurnoBot lo usa para crear, actualizar y eliminar sus propios eventos de reservas en el calendario principal y, si activás el modo híbrido, consultar sus ocupaciones.</li>
                 <li><code>calendar.calendars.readonly</code>: permite leer propiedades de calendarios. Se usa para identificar el calendario principal conectado.</li>
             </ul>
-            <p>La sincronización de reservas envía a Google el servicio, profesional si corresponde, inicio, fin y zona horaria, con un identificador técnico del turno. El flujo actual de la cola no incluye nombre, teléfono ni correo del cliente; existe además una función de sincronización anterior capaz de incluir el nombre del cliente y el profesional en la descripción. Los cambios de reservas se reflejan en los eventos propios; no se importan eventos ajenos como reservas de clientes.</p>
+            <p>La sincronización actual de reservas envía a Google el servicio, profesional si corresponde, inicio, fin y zona horaria, con un identificador técnico del turno. El flujo actual de la cola no incluye nombre, teléfono ni correo del cliente; existe además una función anterior en el código capaz de incluir el nombre del cliente y el profesional en la descripción, aunque el worker actual rechaza tareas legacy. Los cambios de reservas se reflejan en los eventos propios; no se importan eventos ajenos como reservas de clientes.</p>
             <h3>Modalidad híbrida y copia de ocupaciones</h3>
             <p>Al habilitar el modo híbrido para un recurso, se consulta una ventana acotada del calendario principal: identificadores, estado, transparencia, inicio, fin, zona horaria y marcas técnicas para distinguir los eventos propios. No se solicitan títulos, descripciones ni asistentes de eventos externos. Se guarda una copia local de los intervalos ocupados combinados, asociada al negocio, para evitar ofrecer horarios incompatibles. Esa copia se reemplaza al actualizarse y se elimina al volver a modalidad básica o desconectar. La ventana de consulta y la vigencia de la copia no son un plazo de eliminación de todas las copias o respaldos.</p>
-            <h3>Almacenamiento y usos</h3>
-            <p>Se guardan el identificador del calendario, permisos concedidos, vencimiento, estado de sincronización, referencias de eventos y cola de cambios. Los tokens de acceso y renovación se almacenan cifrados con AES-256-GCM mediante una clave del entorno. Esto no implica que todos los datos de reservas o respaldos estén cifrados con ese mecanismo.</p>
-            <p>No se identificaron transferencias de Calendar a publicidad en el código revisado. Sin embargo, el asistente puede enviar a un proveedor de IA la disponibilidad calculada a partir de las ocupaciones del modo híbrido. Por eso aún no se incluye una declaración de cumplimiento de uso limitado de Google: falta resolver y verificar este flujo de datos derivados y sus condiciones antes de afirmar que no se transfieren a IA u otros fines incompatibles.</p>
+            <p>La disponibilidad calculada a partir de estas ocupaciones se formatea localmente en TurnoBot y no se reenvía a proveedores de IA externos.</p>
+            <h3>Almacenamiento, usos y estado de verificación</h3>
+            <p>Se guardan el identificador del calendario, permisos concedidos, vencimiento, estado de sincronización, referencias de eventos y cola de cambios. Los tokens de acceso y renovación se almacenan cifrados con AES-256-GCM mediante una clave del entorno. Esto no implica que todos los datos de reservas, la memoria local de conversación o los respaldos estén cifrados con ese mismo mecanismo.</p>
+            <p>No se identificaron transferencias de Calendar a publicidad en el código revisado y se aislaron las rutas automáticas hacia proveedores de IA. Sin embargo, esta página no afirma cumplimiento certificado de la política de uso limitado de Google ni acredita el borrado de datos eventualmente enviados por versiones anteriores: aún restan verificaciones operativas, revisión de contratos con proveedores, confirmación de la pantalla de consentimiento y eventual verificación OAuth ante Google.</p>
             <p>Referencias: <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a> y <a href="https://support.google.com/cloud/answer/13464321">requisitos de verificación de Google</a>.</p>
             <h3>Desconectar, revocar y solicitar eliminación</h3>
-            <p>En la configuración de agenda, sección Google Calendar, usá <strong>Desconectar</strong> para borrar la conexión local y sus tokens y limpiar la copia de intervalos ocupados. Pausar la sincronización conserva la conexión y no equivale a eliminar datos. Una operación ya en curso puede finalizar.</p>
+            <p>En la configuración de agenda, sección Google Calendar, usá <strong>Desconectar</strong> para borrar la conexión local y sus tokens y limpiar la copia local de intervalos ocupados mediante los disparadores de base de datos. Pausar la sincronización conserva la conexión y no equivale a eliminar datos. Una operación ya en curso puede finalizar.</p>
             <p>Para revocar el permiso en Google, abrí <a href="https://myaccount.google.com/connections">las conexiones de tu Cuenta de Google</a>, elegí TurnoBot y quitá su acceso. Desconectar en TurnoBot no revoca automáticamente ese permiso en Google; revocar en Google tampoco garantiza por sí solo el borrado de los registros locales.</p>
-            <p>Desconectar no borra los eventos ya creados en Google, las reservas, las referencias históricas de sincronización ni los respaldos. Podés eliminar los eventos desde Google Calendar y solicitar la eliminación de los datos locales según el procedimiento de derechos indicado abajo. No existe un borrado integral automático de todas esas categorías al desconectar.</p>
+            <p>Desconectar no borra los eventos ya creados en Google, las reservas de TurnoBot, el historial de conversación, la cola de sincronización (outbox), las referencias históricas de eventos ni los respaldos. Podés eliminar los eventos desde Google Calendar y solicitar la eliminación de los datos locales escribiendo a <a href="mailto:turnobot.sistema@gmail.com">turnobot.sistema@gmail.com</a>. No existe un borrado integral automático de todas esas categorías al desconectar.</p>
         </section>
 
-        <section>
+        <section id="conservacion">
             <h2>Conservación, eliminación y seguridad</h2>
-            <p>Las cuentas, reservas, conversaciones y registros operativos se almacenan en la base de datos y pueden estar incluidos en respaldos. El código contiene mecanismos específicos de vencimiento y limpieza, pero no establece un plazo único de conservación ni un proceso integral de eliminación de datos personales en todas las tablas, registros y copias. Falta definir y confirmar esos criterios y cómo se tramitan y verifican los pedidos de supresión, incluidas las excepciones legales aplicables.</p>
-            <p>La aplicación implementa contraseñas con hash, controles de acceso y separación por negocio, protección de formularios y límites contra abuso. Las credenciales de integración se cifran y la documentación exige HTTPS en producción. La seguridad también depende de la configuración, la gestión de claves, permisos y respaldos. Estas medidas no constituyen una garantía de ausencia de incidentes.</p>
+            <p>Las cuentas, reservas, conversaciones, memoria local de flujo y registros operativos se almacenan en la base de datos y pueden estar incluidos en respaldos. El estado local de conversación tiene un vencimiento operativo deslizante de 1.800 segundos (30 minutos), tras el cual se limpian sus selecciones al retomarse, pero vencer no equivale a purgar automáticamente la fila de la base ni de los respaldos. El código no implementa todavía un plazo único de conservación ni un proceso automático integral de eliminación de datos personales en todas las tablas, registros y copias; la definición y verificación de esos plazos y procedimientos sigue pendiente.</p>
+            <p>La aplicación implementa contraseñas con hash, controles de acceso y separación por negocio, protección de formularios y límites contra abuso. Las credenciales de integración se cifran y la documentación exige HTTPS en producción. La seguridad también depende de la configuración del entorno, la gestión de claves, permisos y respaldos. Estas medidas representan diligencia técnica razonable y no constituyen una garantía absoluta de ausencia de incidentes.</p>
         </section>
 
         <section id="derechos">
             <h2>Derechos de los titulares y contacto</h2>
-            <p>La Ley 25.326 reconoce derechos de acceso, rectificación, actualización y supresión de datos personales, sujetos a sus condiciones y excepciones. Para datos de una reserva, contactá al negocio e indicá la reserva y el derecho que querés ejercer, conservando constancia del pedido. Para datos de cuenta, integración Calendar o plataforma, el canal específico de privacidad de TurnoBot está pendiente de confirmación; debe publicarse junto con la identidad del responsable para permitir tramitar esos pedidos. Podrá ser necesario verificar la identidad de quien solicita sin requerir información excesiva.</p>
-            <p>La Agencia de Acceso a la Información Pública (AAIP), autoridad de control de la Ley 25.326, recibe consultas, denuncias y reclamos por incumplimientos de protección de datos personales. Podés consultar <a href="https://www.argentina.gob.ar/aaip/datospersonales/derechos">tus derechos y los canales oficiales de la AAIP</a> y <a href="https://www.argentina.gob.ar/aaip/tramites">sus trámites para presentar una denuncia</a>.</p>
+            <p>La Ley 25.326 reconoce derechos de acceso, rectificación, actualización y supresión de datos personales, sujetos a sus condiciones y excepciones legales. Para datos vinculados a una reserva específica, podés dirigirte al comercio correspondiente o escribir al canal oficial de TurnoBot para su coordinación.</p>
+            <p>Para datos de cuenta, integración de Google Calendar, consultas de soporte o ejercicio de derechos sobre datos tratados en la plataforma, escribí a <a href="mailto:turnobot.sistema@gmail.com">turnobot.sistema@gmail.com</a> (Sebastián Álvarez, General Roca 76, Belén, Catamarca, Argentina), indicando tu nombre, el comercio o cuenta asociada y el derecho que deseás ejercer. Podrá ser necesario verificar razonablemente la identidad de quien solicita sin requerir información excesiva.</p>
+            <p>La Agencia de Acceso a la Información Pública (AAIP), en su carácter de órgano de control de la Ley 25.326, tiene la atribución de atender las denuncias y reclamos que se interpongan con relación al incumplimiento de las normas sobre protección de datos personales. Podés consultar <a href="https://www.argentina.gob.ar/aaip/datospersonales/derechos">tus derechos y los canales oficiales de la AAIP</a> y <a href="https://www.argentina.gob.ar/aaip/tramites">sus trámites para presentar una denuncia</a>.</p>
         </section>
     </main>
-    <footer class="marketing-footer"><a class="marketing-logo" href="{{ url_for('index') }}">TurnoBot</a><a href="#contenido">Volver arriba</a></footer>
+    <footer class="marketing-footer"><a class="marketing-logo" href="{{ url_for('index') }}">TurnoBot</a><a href="{{ url_for('terms') }}">Términos y condiciones</a><a href="#contenido">Volver arriba</a></footer>
 </body>
 </html>
