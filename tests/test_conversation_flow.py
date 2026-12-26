@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -319,3 +320,118 @@ def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monk
         assert forbidden not in wire
     if provider == "fallback":
         assert len({name for name, _ in payloads}) == 4
+
+
+def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, monkeypatch):
+    from application import requests as request_helpers
+    from services import calendar_availability, notifications
+    from services.conversation_flow_store import load_state
+
+    (connect, business, resource, *_), model = chat_env
+    monkeypatch.setattr(notifications, "send_confirmation_email", MagicMock())
+    monkeypatch.setattr(notifications, "send_business_confirmation_email", MagicMock())
+    client = application.app.test_client()
+    for message in ("Quiero reservar", "Consulta", "A", DAY, "09:00"):
+        result = say(client, message)
+    token = visitor_token(client, business)
+    page = client.get(result["booking_action"]["url"])
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    timestamp = re.search(
+        r'name="form_rendered_at" id="formRenderedAt" value="([^"]+)"', page.text
+    ).group(1)
+    monkeypatch.setattr(request_helpers, "time", SimpleNamespace(time=lambda: int(timestamp) + 3))
+    data = {
+        "nombre": "Synthetic",
+        "telefono": "3834000001",
+        "email": "synthetic@example.test",
+        "servicio": "Consulta",
+        "fecha": DAY,
+        "hora": "09:00",
+        "resource_id": resource,
+        "csrf_token": csrf,
+        "form_rendered_at": timestamp,
+        "idempotency_key": "conversation-native-synthetic",
+    }
+    # The trusted chat state does not bypass CSRF or final availability checks.
+    assert (
+        client.post(
+            "/b/hybrid/reservar/confirmar", json={**data, "csrf_token": "forged"}
+        ).status_code
+        == 400
+    )
+    with closing(connect()) as db:
+        db.execute(
+            "UPDATE google_calendar_hybrid SET fresh_until = 0 WHERE business_id = ?", (business,)
+        )
+        db.commit()
+    blocked = client.post("/b/hybrid/reservar/confirmar", json=data)
+    assert not blocked.get_json()["success"]
+    assert load_state(business, token).pending == "handoff"
+    with closing(connect()) as db:
+        db.execute(
+            "UPDATE google_calendar_hybrid SET fresh_until = ? WHERE business_id = ?",
+            (int(calendar_availability.time()) + 900, business),
+        )
+        db.commit()
+    booked = client.post("/b/hybrid/reservar/confirmar", json=data)
+    assert booked.status_code == 201, booked.text
+    assert booked.get_json()["management_token"]
+    state = load_state(business, token)
+    assert state.intent == "idle" and state.local_time is None
+    assert visitor_token(client, business) == token
+    model.assert_not_called()
+
+
+@pytest.mark.parametrize("intent", ["cancel", "reschedule"])
+def test_management_native_confirmation_preserves_token_checks_and_closes_flow(chat_env, intent):
+    from services import appointments
+    from services.conversation_flow_store import load_state
+
+    (connect, business, resource, *_), model = chat_env
+    booked = appointments.create_appointment(
+        "Synthetic", "3834000001", "Consulta", DAY, "09:00", business, resource_id=resource
+    )
+    client = application.app.test_client()
+    say(client, "Quiero cancelar" if intent == "cancel" else "Quiero reprogramar")
+    token = visitor_token(client, business)
+    invalid = say(client, f"/b/hybrid/turno/{'x' * 43}?id={booked['appointment_id']}")
+    assert "url" not in invalid["booking_action"]
+    url = f"/b/hybrid/turno/{booked['management_token']}?id={booked['appointment_id']}"
+    reply = say(client, url)
+    assert reply["booking_action"]["url"] == url
+    assert load_state(business, token).intent == intent
+    assert (
+        client.post(
+            url.replace(booked["management_token"], "x" * 43), data={"action": "cancelar"}
+        ).status_code
+        == 404
+    )
+    if intent == "reschedule":
+        client.post(url, data={"action": "reprogramar", "fecha": DAY, "hora": "10:00"})
+        assert load_state(business, token).intent == "reschedule"
+        client.post(url, data={"action": "reprogramar", "fecha": DAY, "hora": "12:00"})
+    else:
+        client.post(url, data={"action": "cancelar"})
+    assert load_state(business, token).intent == "idle"
+    with closing(connect()) as db:
+        appointment = db.execute(
+            "SELECT status, appointment_time FROM appointments WHERE id = ?",
+            (booked["appointment_id"],),
+        ).fetchone()
+        assert appointment["status"] == ("cancelled" if intent == "cancel" else "confirmed")
+        assert appointment["appointment_time"] == ("09:00" if intent == "cancel" else "12:00")
+        messages = db.execute("SELECT content FROM conversation_messages").fetchall()
+        assert all(booked["management_token"] not in row["content"] for row in messages)
+    assert visitor_token(client, business) == token
+    model.assert_not_called()
+
+
+def test_lookup_uses_native_authorized_management_without_models(chat_env):
+    (_, business, *_), model = chat_env
+    client = application.app.test_client()
+    first = say(client, "Quiero consultar mis turnos")
+    assert first["booking_action"]["kind"] == "manage"
+    token = visitor_token(client, business)
+    assert say(client, "No recuerdo el código")["booking_action"]["kind"] == "manage"
+    assert visitor_token(client, business) == token
+    model.assert_not_called()
