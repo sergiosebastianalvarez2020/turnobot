@@ -405,3 +405,96 @@ def test_partial_pagination_never_publishes_availability(tenant, monkeypatch):
     )
     assert hybrid.process_hybrid_calendar()
     assert settings.calendar_mode_status(business)["error"] == "invalid_snapshot"
+
+
+def test_local_ai_availability_uses_tenant_snapshot_and_expiry(tenant, monkeypatch):
+    from services import ai
+
+    _, business, resource, second, outside = tenant
+    assert settings.configure_calendar_mode(business, "hybrid", resource)
+    monkeypatch.setattr(
+        hybrid, "_request", lambda *args, **kwargs: _response(_event("10:00", "11:00"))
+    )
+    assert hybrid.process_hybrid_calendar()
+    monkeypatch.setattr(ai, "get_available_times", appointments.get_available_times)
+    arguments = {"fecha": DAY, "servicio": "Consulta", "resource_id": resource}
+    result = ai.execute_tool("consultar_disponibilidad", arguments, business)
+    assert "09:00" in result["horarios_disponibles"]
+    assert "10:00" not in result["horarios_disponibles"]
+    rendered = ai._tool_result_response(
+        "consultar_disponibilidad", arguments, result, business, None, None, set()
+    )
+    assert "09:00" in rendered["return"][0]
+    assert "10:00" not in rendered["return"][0]
+    other_resource = ai.execute_tool(
+        "consultar_disponibilidad", {**arguments, "resource_id": second}, business
+    )
+    assert "10:00" in other_resource["horarios_disponibles"]
+    assert not ai.execute_tool(
+        "consultar_disponibilidad", {**arguments, "resource_id": outside}, business
+    )["horarios_disponibles"]
+    monkeypatch.setattr(calendar_availability, "time", lambda: NOW + hybrid.FRESH_SECONDS)
+    expired = ai.execute_tool("consultar_disponibilidad", arguments, business)
+    assert expired["horarios_disponibles"] == []
+    assert "return" in ai._tool_result_response(
+        "consultar_disponibilidad", arguments, expired, business, None, None, set()
+    )
+
+
+def test_confirm_reschedule_cancel_expiry_and_disconnect_remain_local(tenant, monkeypatch):
+    from services import google_calendar
+
+    connect, business, resource, *_ = tenant
+    monkeypatch.setattr(google_calendar, "get_connection", connect)
+    assert settings.configure_calendar_mode(business, "hybrid", resource)
+    monkeypatch.setattr(
+        hybrid, "_request", lambda *args, **kwargs: _response(_event("10:00", "11:00"))
+    )
+    assert hybrid.process_hybrid_calendar()
+    booked = appointments.create_appointment(
+        "Synthetic", "3834000001", "Consulta", DAY, "09:00", business, resource_id=resource
+    )
+    assert booked["success"]
+    aid, token = booked["appointment_id"], booked["management_token"]
+    assert not appointments.reschedule_appointment(aid, DAY, "10:00", "", business, token)[
+        "success"
+    ]
+    assert appointments.reschedule_appointment(aid, DAY, "12:00", "", business, token)["success"]
+    _force_refresh(tenant)
+    monkeypatch.setattr(
+        hybrid, "_request", lambda *args, **kwargs: _response(_event("12:00", "13:00"))
+    )
+    assert hybrid.process_hybrid_calendar()
+    with closing(connect()) as db:
+        other = db.execute("SELECT id FROM businesses WHERE slug = 'outside'").fetchone()[0]
+    assert not appointments.cancel_appointment(aid, "", other, token)
+    assert appointments.cancel_appointment(aid, "", business, token)
+    # Canceling the TurnoBot reservation cannot release a Google busy interval.
+    assert "12:00" not in appointments.get_available_times(DAY, business, "Consulta", resource)
+    monkeypatch.setattr(calendar_availability, "time", lambda: NOW + hybrid.FRESH_SECONDS)
+    assert not appointments.create_appointment(
+        "Synthetic", "3834000001", "Consulta", DAY, "14:00", business, resource_id=resource
+    )["success"]
+    with closing(connect()) as db:
+        retained = db.execute(
+            "SELECT COUNT(*) FROM google_calendar_outbox WHERE business_id = ?", (business,)
+        ).fetchone()[0]
+        assert retained > 0
+    assert google_calendar.disconnect_google_calendar(business)
+    with closing(connect()) as db:
+        assert not db.execute(
+            "SELECT * FROM google_calendar_connections WHERE business_id = ?", (business,)
+        ).fetchall()
+        assert not db.execute(
+            "SELECT * FROM google_calendar_busy WHERE business_id = ?", (business,)
+        ).fetchall()
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM google_calendar_outbox WHERE business_id = ?", (business,)
+            ).fetchone()[0]
+            == retained
+        )
+    # Hybrid mode stays fail-closed after disconnect, until explicitly disabled.
+    assert appointments.get_available_times(DAY, business, "Consulta", resource) == []
+    assert settings.configure_calendar_mode(business, "basic", None)
+    assert "12:00" in appointments.get_available_times(DAY, business, "Consulta", resource)

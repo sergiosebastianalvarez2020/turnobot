@@ -30,6 +30,7 @@ los endpoint names globales.
 
 import logging
 import secrets
+from typing import TYPE_CHECKING
 
 from flask import abort, g, jsonify, render_template, request, session
 
@@ -56,6 +57,9 @@ from services.appointments import (
 )
 from services.conversations import get_conversation_messages_by_public_token_scoped
 from services.notifications import notifications_enabled
+
+if TYPE_CHECKING:
+    from services.conversation_flow import LocalReply
 
 logger = logging.getLogger(__name__)
 _ANONYMOUS_CHAT_TOKENS_KEY = "anonymous_chat_tokens"
@@ -133,6 +137,42 @@ def _chat_customer_identity(data):
     return customer_phone, customer_name, customer_email
 
 
+def _local_scheduling_reply(
+    business_id: int | None, message: str, visitor_token: str | None
+) -> "LocalReply | None":
+    from services.conversation_flow import LocalFlowUnavailable, handle_local_turn
+
+    business = getattr(g, "current_business", None)
+    if business_id is None or not business:
+        return None
+    try:
+        return handle_local_turn(business_id, business["slug"], message, visitor_token)
+    except Exception as exc:
+        # A storage or parsing failure must never send an active local flow to IA.
+        logger.error("Local conversation unavailable: %s", type(exc).__name__)
+        from services.conversation_flow import LocalReply
+
+        return LocalReply(
+            "No pude recuperar la gestión con seguridad. Usá el selector o Mis turnos; tu sesión se conserva.",
+            exc.visitor_token if isinstance(exc, LocalFlowUnavailable) else visitor_token or "",
+            {"kind": "manage", "label": "Abrir Mis turnos"},
+        )
+
+
+def _complete_local_scheduling(business_id: int, operation: str) -> None:
+    tokens = session.get(_ANONYMOUS_CHAT_TOKENS_KEY)
+    visitor_token = tokens.get(str(business_id)) if isinstance(tokens, dict) else None
+    if not isinstance(visitor_token, str):
+        return
+    from services.conversation_flow import finish_local_flow
+
+    try:
+        finish_local_flow(business_id, visitor_token, operation)
+    except Exception as exc:
+        # A completed reservation is not rolled back by a memory-cleanup failure.
+        logger.error("Local conversation cleanup unavailable: %s", type(exc).__name__)
+
+
 def chat():
     from app import (
         MAX_HISTORY_CONTENT_LENGTH,
@@ -167,13 +207,23 @@ def chat():
         customer_phone, customer_name, customer_email = _chat_customer_identity(data)
         business_id = get_current_business_id()
         business_key = str(business_id) if business_id is not None else None
-        visitor_tokens = _anonymous_chat_tokens() if not customer_phone else {}
+        visitor_tokens = _anonymous_chat_tokens()
         visitor_token = visitor_tokens.get(business_key) if business_key else None
 
         if customer_phone and not is_chat_phone_request_allowed(
             customer_phone, get_current_business_id()
         ):
             return _chat_rate_limited_response()
+
+        local = _local_scheduling_reply(business_id, message, visitor_token)
+        if local is not None:
+            if business_key and local.visitor_token:
+                visitor_tokens[business_key] = local.visitor_token
+                session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
+            payload = {"success": True, "response": local.text}
+            if local.action:
+                payload["booking_action"] = local.action
+            return jsonify(payload)
 
         response, _, public_token = ask_ai(
             message,
@@ -186,7 +236,7 @@ def chat():
             idempotency_key=data.get("idempotency_key"),
         )
 
-        if not customer_phone and business_key and public_token:
+        if business_key and public_token:
             visitor_tokens[business_key] = public_token
             session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
 
@@ -726,6 +776,7 @@ def _send_booking_confirmation_emails(resultado, business_id):
 
 
 def _booking_success_response(resultado, business_id):
+    _complete_local_scheduling(business_id, "book")
     if resultado.get("idempotent_replay"):
         return (
             jsonify(
@@ -869,6 +920,7 @@ def _handle_cancel_action(appointment_id, appointment, business_id, token):
         appointment_id, appointment.get("phone") or "", business_id, management_token=token
     ):
         return None, "No se pudo cancelar el turno. Puede que ya haya sido cancelado.", appointment
+    _complete_local_scheduling(business_id, "cancel")
     return (
         "Tu turno fue cancelado correctamente.",
         None,
@@ -895,6 +947,7 @@ def _handle_reschedule_action(appointment_id, appointment, business_id, token):
             "No se pudo reprogramar el turno: " + _human_reschedule_error(res.get("reason")),
             appointment,
         )
+    _complete_local_scheduling(business_id, "reschedule")
     return (
         "Tu turno fue reprogramado correctamente.",
         None,
@@ -1066,6 +1119,7 @@ def _cancel_public_appointment_response(business_id):
                 }
             ), 400
 
+        _complete_local_scheduling(business_id, "cancel")
         return jsonify(
             {
                 "success": True,
@@ -1212,6 +1266,8 @@ def _get_public_reschedule_response(business_id):
         # CORRECTO
         # ----------------------------------------------------
 
+        if resultado.get("success") is True:
+            _complete_local_scheduling(business_id, "reschedule")
         return jsonify(
             {
                 "success": True,

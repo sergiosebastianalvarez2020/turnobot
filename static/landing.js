@@ -199,7 +199,9 @@
         const apiBase = slug ? '/b/' + slug : '';
         const url = apiBase + '/api/disponibilidad/' + form.fecha;
 
-        fetch(url + '?servicio=' + encodeURIComponent(form.servicio || ''))
+        const availabilityParams = new URLSearchParams({servicio: form.servicio || ''});
+        if (form.resourceId) availabilityParams.set('resource_id', form.resourceId);
+        fetch(url + '?' + availabilityParams.toString())
             .then(function(response) {
                 if (response.status === 429) {
                     throw new Error('RATE_LIMITED');
@@ -282,7 +284,7 @@
         form.servicio = form.servicio || document.getElementById('formServicio')?.value || params.get('servicio') || null;
         form.fecha = form.fecha || document.getElementById('formFecha')?.value || params.get('fecha') || null;
         form.hora = form.hora || document.getElementById('formHora')?.value || params.get('hora') || null;
-        form.resourceId = form.resourceId || document.getElementById('formResourceId')?.value || null;
+        form.resourceId = form.resourceId || document.getElementById('formResourceId')?.value || params.get('resource_id') || null;
         const nombre = document.getElementById('nombre');
         const telefono = document.getElementById('telefono');
         const email = document.getElementById('email');
@@ -578,6 +580,13 @@
         calendarInitialized = true;
         let currentDate = new Date();
         let selectedDate = null;
+        if (form.fecha && /^\d{4}-\d{2}-\d{2}$/.test(form.fecha)) {
+            const restoredDate = new Date(form.fecha + 'T12:00:00');
+            if (!Number.isNaN(restoredDate.getTime())) {
+                currentDate = new Date(restoredDate);
+                selectedDate = restoredDate;
+            }
+        }
 
         const monthYearEl = document.getElementById('currentMonthYear');
         const gridEl = document.getElementById('calendarGrid');
@@ -674,11 +683,13 @@
         });
 
         renderCalendar(currentDate);
+        if (selectedDate) loadAvailability();
 
         window.selectDate = selectDate;
     }
 
     document.addEventListener('DOMContentLoaded', function() {
+        initFormFromPage();
         setupFormValidation();
         setupOtp();
 

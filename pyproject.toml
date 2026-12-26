@@ -75,6 +75,20 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/conversation_flow.py",
+    "services/conversation_flow_store.py",
+    "routes/public_api.py",
+    "tests/test_conversation_flow.py",
+    "tests_pg/test_schema_live.py",
+    "tests/visual/test_conversation_flow_browser.py",
+    "services/ai.py",
+    "services/ai_router.py",
+    "services/ai_data_boundary.py",
+    "tests/test_calendar_ai_isolation.py",
+    "tests/test_google_calendar_hybrid.py",
+    "tests/test_ai_stage3.py",
+    "tests/test_observability.py",
+    "tests/visual/test_calendar_chat_boundary.py",
     "database/migration_window.py",
     "routes/agenda.py",
     "routes/register_agenda.py",
@@ -143,6 +157,19 @@ files = [
 # código permanece sin tipos hasta que se cubra (ver docs/adr/ADR-0005).
 # El runner PostgreSQL y su CLI se incluyen para que `python -m mypy` (el
 # comando de CI) los compruebe explícitamente junto a services/product.py.
+
+[[tool.mypy.overrides]]
+module = [
+    "services.conversation_flow",
+    "services.conversation_flow_store",
+    "services.ai",
+    "services.ai_router",
+    "services.ai_data_boundary",
+    "tests.test_calendar_ai_isolation",
+    "tests.test_google_calendar_hybrid",
+    "tests.visual.test_calendar_chat_boundary",
+]
+check_untyped_defs = true
 
 [[tool.mypy.overrides]]
 module = "services.product"
