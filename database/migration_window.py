@@ -1,6 +1,6 @@
 """Preparación y validación de la ventana de migraciones 001-010 (A-11.45 / C8-C12).
 
-``migrations_pg/`` contiene 011 a 017, fuera de la ventana autorizada de
+``migrations_pg/`` contiene 011 a 018, fuera de la ventana autorizada de
 la migración 010. Este módulo construye un directorio controlado
 con exactamente las diez migraciones 001-010, verifica sus nombres y checksums,
 genera un manifiesto y permite que el runner valide ese manifiesto antes de
@@ -88,7 +88,7 @@ def _validate_source(source_dir: Path) -> dict[int, Path]:
         raise MigrationWindowError(
             f"La ventana debe contener exactamente las versiones {list(WINDOW_VERSIONS)}"
         )
-    # 011 a 017 pueden no existir en un checkout parcial; si existen, se excluyen.
+    # 011 a 018 pueden no existir en un checkout parcial; si existen, se excluyen.
     _ = excluded_present
     return found
 

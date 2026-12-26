@@ -75,6 +75,11 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/conversation_flow.py",
+    "services/conversation_flow_store.py",
+    "routes/public_api.py",
+    "tests/test_conversation_flow.py",
+    "tests/visual/test_conversation_flow_browser.py",
     "services/ai.py",
     "services/ai_router.py",
     "services/ai_data_boundary.py",
@@ -154,6 +159,8 @@ files = [
 
 [[tool.mypy.overrides]]
 module = [
+    "services.conversation_flow",
+    "services.conversation_flow_store",
     "services.ai",
     "services.ai_router",
     "services.ai_data_boundary",

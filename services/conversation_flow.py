@@ -87,6 +87,8 @@ def _book_action(state: FlowState, slug: str, service: dict[str, Any] | None) ->
         params["servicio"] = service["name"]
     if state.resource_id is not None:
         params["resource_id"] = state.resource_id
+    if state.local_date:
+        params["fecha"] = state.local_date
     if service and state.local_date and state.local_time:
         base += "/datos"
         params.update(fecha=state.local_date, hora=state.local_time)

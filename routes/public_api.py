@@ -30,6 +30,7 @@ los endpoint names globales.
 
 import logging
 import secrets
+from typing import TYPE_CHECKING
 
 from flask import abort, g, jsonify, render_template, request, session
 
@@ -56,6 +57,9 @@ from services.appointments import (
 )
 from services.conversations import get_conversation_messages_by_public_token_scoped
 from services.notifications import notifications_enabled
+
+if TYPE_CHECKING:
+    from services.conversation_flow import LocalReply
 
 logger = logging.getLogger(__name__)
 _ANONYMOUS_CHAT_TOKENS_KEY = "anonymous_chat_tokens"
@@ -133,7 +137,9 @@ def _chat_customer_identity(data):
     return customer_phone, customer_name, customer_email
 
 
-def _local_scheduling_reply(business_id, message, visitor_token):
+def _local_scheduling_reply(
+    business_id: int | None, message: str, visitor_token: str | None
+) -> "LocalReply | None":
     from services.conversation_flow import handle_local_turn
 
     business = getattr(g, "current_business", None)
@@ -153,7 +159,7 @@ def _local_scheduling_reply(business_id, message, visitor_token):
         )
 
 
-def _complete_local_scheduling(business_id, operation):
+def _complete_local_scheduling(business_id: int, operation: str) -> None:
     tokens = session.get(_ANONYMOUS_CHAT_TOKENS_KEY)
     visitor_token = tokens.get(str(business_id)) if isinstance(tokens, dict) else None
     if not isinstance(visitor_token, str):
@@ -1113,6 +1119,7 @@ def _cancel_public_appointment_response(business_id):
                 }
             ), 400
 
+        _complete_local_scheduling(business_id, "cancel")
         return jsonify(
             {
                 "success": True,
@@ -1259,6 +1266,8 @@ def _get_public_reschedule_response(business_id):
         # CORRECTO
         # ----------------------------------------------------
 
+        if resultado.get("success") is True:
+            _complete_local_scheduling(business_id, "reschedule")
         return jsonify(
             {
                 "success": True,

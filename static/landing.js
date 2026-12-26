@@ -580,6 +580,13 @@
         calendarInitialized = true;
         let currentDate = new Date();
         let selectedDate = null;
+        if (form.fecha && /^\d{4}-\d{2}-\d{2}$/.test(form.fecha)) {
+            const restoredDate = new Date(form.fecha + 'T12:00:00');
+            if (!Number.isNaN(restoredDate.getTime())) {
+                currentDate = new Date(restoredDate);
+                selectedDate = restoredDate;
+            }
+        }
 
         const monthYearEl = document.getElementById('currentMonthYear');
         const gridEl = document.getElementById('calendarGrid');
@@ -676,6 +683,7 @@
         });
 
         renderCalendar(currentDate);
+        if (selectedDate) loadAvailability();
 
         window.selectDate = selectDate;
     }
