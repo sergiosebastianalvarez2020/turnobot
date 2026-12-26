@@ -29,7 +29,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
             )
             if connected:
                 db.execute(
-                    "INSERT INTO google_calendar_connections (business_id,google_calendar_id,access_token_encrypted,generation,sync_enabled) VALUES (1,'primary','test-cipher','test-generation',1)"
+                    "INSERT INTO google_calendar_connections (business_id,google_calendar_id,access_token_encrypted,generation,sync_enabled,token_expires_at) VALUES (1,'primary','test-cipher','test-generation',1,'2099-01-01T00:00:00+00:00')"
                 )
             db.commit()
         original_import = builtins.__import__
@@ -65,10 +65,11 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
             with (
                 patch.object(google_calendar_outbox, "decrypt_secret", return_value="test"),
                 patch.object(
-                    google_calendar_outbox, "_request", side_effect=OSError("network unavailable")
-                ),
+                    google_calendar_outbox, "_request", return_value=(503, {})
+                ) as provider,
             ):
-                google_calendar_outbox.process_calendar_outbox()
+                assert google_calendar_outbox.process_calendar_outbox()
+                provider.assert_called()
         with closing(get_connection()) as db:
             assert (
                 db.execute(
