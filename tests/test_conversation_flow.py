@@ -128,3 +128,18 @@ def test_management_flow_keeps_session_and_requires_native_authorization(chat_en
             "SELECT intent FROM conversation_flow_state WHERE business_id = ?", (business,)
         ).fetchone()[0] in {"reschedule", "cancel"}
     model.assert_not_called()
+
+
+def test_native_handoff_initializes_selected_fields(chat_env):
+    (_, _, resource, *_), model = chat_env
+    client = application.app.test_client()
+    for message in ("Quiero reservar", "Consulta", "A", DAY):
+        say(client, message)
+    selected = say(client, "09:00")
+    response = client.get(selected["booking_action"]["url"])
+    assert response.status_code == 200
+    assert 'id="formServicio" value="Consulta"' in response.text
+    assert f'id="formFecha" value="{DAY}"' in response.text
+    assert 'id="formHora" value="09:00"' in response.text
+    assert f'id="formResourceId" value="{resource}"' in response.text
+    model.assert_not_called()
