@@ -19,7 +19,9 @@
             justify-content: center;
             -webkit-font-smoothing: antialiased;
             position: relative;
-            overflow: hidden;
+            overflow-x: hidden;
+            overflow-y: auto;
+            padding: 16px;
         }
 
         body::before {
@@ -153,7 +155,10 @@
         .btn-login:focus-visible { outline: 3px solid #1463FF; outline-offset: 2px; }
 
         .back-link {
-            display: block;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 44px;
             text-align: center;
             margin-top: 20px;
             font-size: 13px;
@@ -163,6 +168,7 @@
         }
 
         .back-link:hover { color: #FFFFFF; }
+        .back-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
     </style>
 </head>
 <body>
@@ -207,6 +213,8 @@
 
             <button type="submit" class="btn-login">Ingresar</button>
         </form>
+
+        <a href="{{ url_for('forgot_password') }}" class="back-link">¿Olvidaste tu contraseña?</a>
 
         <a href="/" class="back-link">Volver al inicio</a>
     </div>
