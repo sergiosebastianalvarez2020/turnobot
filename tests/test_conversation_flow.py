@@ -456,3 +456,51 @@ def test_lookup_uses_native_authorized_management_without_models(chat_env):
     assert say(client, "No recuerdo el código")["booking_action"]["kind"] == "manage"
     assert visitor_token(client, business) == token
     model.assert_not_called()
+
+
+def test_deactivated_resource_requires_a_new_explicit_choice(chat_env):
+    from services.conversation_flow_store import load_state
+
+    (connect, business, resource, second, *_), model = chat_env
+    client = application.app.test_client()
+    for message in ("Quiero reservar", "Consulta", "A", DAY, "09:00"):
+        say(client, message)
+    token = visitor_token(client, business)
+    with closing(connect()) as db:
+        db.execute("UPDATE resources SET active = FALSE WHERE id = ?", (resource,))
+        db.commit()
+    reply = say(client, "confirmar")
+    state = load_state(business, token)
+    assert state.resource_id is None and state.local_time is None
+    assert state.pending == "resource"
+    assert "recurso" in reply["response"]
+    say(client, "confirmar")
+    assert load_state(business, token).resource_id is None
+    say(client, "B")
+    assert load_state(business, token).resource_id == second
+    model.assert_not_called()
+
+
+def test_storage_failure_falls_back_without_losing_new_visitor_session(chat_env, monkeypatch):
+    from services import conversation_flow as flow
+    from services.conversation_flow_store import save_state
+
+    (_, business, *_), model = chat_env
+    client = application.app.test_client()
+
+    def unavailable(state):
+        raise RuntimeError("CALENDAR_FAILURE_SENTINEL")
+
+    monkeypatch.setattr(flow, "save_state", unavailable)
+    first = say(client, "Quiero reservar")
+    assert "booking_action" in first
+    token = visitor_token(client, business)
+    monkeypatch.setattr(flow, "save_state", save_state)
+    assert "servicio" in say(client, "Quiero reservar")["response"]
+    assert visitor_token(client, business) == token
+    monkeypatch.setattr(
+        flow, "load_state", lambda *args: (_ for _ in ()).throw(RuntimeError("synthetic"))
+    )
+    assert "booking_action" in say(client, "09:00")
+    assert visitor_token(client, business) == token
+    model.assert_not_called()
