@@ -165,3 +165,22 @@ def test_router_rejects_calendar_tool_payload_before_any_fallback(monkeypatch, s
     assert attempts == 0
     assert error.code == "LocalAgendaData"
     build.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter", "cerebras"])
+def test_other_ai_functions_still_return_text(isolated_ai, monkeypatch, provider):
+    client = MagicMock()
+    client.models.generate_content.return_value = SimpleNamespace(
+        text="Servicios del negocio", candidates=[]
+    )
+    monkeypatch.setattr(ai, "get_gemini_client", lambda **kwargs: client)
+    http_client = MagicMock()
+    http_client.__enter__.return_value = http_client
+    http_client.post.return_value = httpx.Response(
+        200,
+        json={"choices": [{"message": {"role": "assistant", "content": "Servicios del negocio"}}]},
+    )
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
+    with SimulatedAIProviders(provider_record(provider, 1)):
+        text, *_ = ai.ask_ai("Qué servicios ofrecen", business_id=1)
+    assert text == "Servicios del negocio"
