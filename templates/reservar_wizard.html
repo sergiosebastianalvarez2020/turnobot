@@ -352,6 +352,8 @@
         .loading-overlay.show {
             display: block;
         }
+        .privacy-footer { text-align: center; padding: 1rem; overflow-wrap: anywhere; }
+        .privacy-footer a { color: inherit; text-decoration: underline; }
     </style>
 </head>
 
@@ -558,6 +560,8 @@
             </div>
         </div>
     </div>
+
+    <footer class="privacy-footer"><a href="{{ url_for('privacy') }}">Política de privacidad</a></footer>
 
     <script src="{{ url_for('static', filename='landing.js') }}"></script>
     <script>

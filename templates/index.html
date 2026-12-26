@@ -223,7 +223,7 @@
             </div>
 
             <p class="privacy-note">
-                Tus datos están protegidos y son confidenciales
+                <a href="{{ url_for('privacy') }}">Política de privacidad</a>
             </p>
 
         </footer>
@@ -232,6 +232,8 @@
 
 
     <footer class="app-footer">
+        <a href="{{ url_for('privacy') }}">Política de privacidad</a>
+
         {{ public_frontend_config.business.name }} {{ public_frontend_config.business.type }} &copy; 2025 — Todos los derechos reservados
     </footer>
 

@@ -130,6 +130,8 @@ files = [
     "services/identity/business_customers.py",
     "services/identity/resolution.py",
     "routes/public.py",
+    "routes/register_public.py",
+    "tests/test_privacy.py",
     "routes/register_public_api.py",
     "services/appointments.py",
     "services/whatsapp/flows.py",

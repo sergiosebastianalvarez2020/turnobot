@@ -56,6 +56,11 @@ def _identity_verification_enabled(business_id):
         conn.close()
 
 
+def privacy():
+    """Política de privacidad pública, sin autenticación."""
+    return render_template("privacidad.html")
+
+
 def index():
     """Landing comercial de TurnoBot.
 

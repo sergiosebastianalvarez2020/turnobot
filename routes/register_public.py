@@ -9,6 +9,7 @@ from routes.public import (
     business_reservar_wizard_datos,
     business_reservar_wizard_fecha,
     index,
+    privacy,
 )
 
 
@@ -18,6 +19,7 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    app.add_url_rule("/privacidad", endpoint="privacy", view_func=privacy, methods=["GET"])
     # Public routes - landing page y contexto de negocio
     app.add_url_rule("/", endpoint="index", view_func=index, methods=["GET"])
     app.add_url_rule(
