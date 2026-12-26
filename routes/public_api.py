@@ -153,6 +153,20 @@ def _local_scheduling_reply(business_id, message, visitor_token):
         )
 
 
+def _complete_local_scheduling(business_id, operation):
+    tokens = session.get(_ANONYMOUS_CHAT_TOKENS_KEY)
+    visitor_token = tokens.get(str(business_id)) if isinstance(tokens, dict) else None
+    if not isinstance(visitor_token, str):
+        return
+    from services.conversation_flow import finish_local_flow
+
+    try:
+        finish_local_flow(business_id, visitor_token, operation)
+    except Exception as exc:
+        # A completed reservation is not rolled back by a memory-cleanup failure.
+        logger.error("Local conversation cleanup unavailable: %s", type(exc).__name__)
+
+
 def chat():
     from app import (
         MAX_HISTORY_CONTENT_LENGTH,
@@ -756,6 +770,7 @@ def _send_booking_confirmation_emails(resultado, business_id):
 
 
 def _booking_success_response(resultado, business_id):
+    _complete_local_scheduling(business_id, "book")
     if resultado.get("idempotent_replay"):
         return (
             jsonify(
@@ -899,6 +914,7 @@ def _handle_cancel_action(appointment_id, appointment, business_id, token):
         appointment_id, appointment.get("phone") or "", business_id, management_token=token
     ):
         return None, "No se pudo cancelar el turno. Puede que ya haya sido cancelado.", appointment
+    _complete_local_scheduling(business_id, "cancel")
     return (
         "Tu turno fue cancelado correctamente.",
         None,
@@ -925,6 +941,7 @@ def _handle_reschedule_action(appointment_id, appointment, business_id, token):
             "No se pudo reprogramar el turno: " + _human_reschedule_error(res.get("reason")),
             appointment,
         )
+    _complete_local_scheduling(business_id, "reschedule")
     return (
         "Tu turno fue reprogramado correctamente.",
         None,

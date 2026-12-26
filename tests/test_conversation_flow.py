@@ -1,19 +1,18 @@
 """Multi-message scheduling uses server state, never model-visible chat history."""
 
-from contextlib import closing
 import json
 import re
 import time
+from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
-import pytest
 import httpx
+import pytest
 
 import app as application
-from services import conversations
-from services import ai
+from services import ai, conversations
 from tests._ai_router_mocks import SimulatedAIProviders, provider_record
 from tests.test_google_calendar_hybrid import (  # noqa: F401 - shared backend fixtures
     DAY,

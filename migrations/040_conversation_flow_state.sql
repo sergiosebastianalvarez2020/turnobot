@@ -2,7 +2,7 @@ CREATE UNIQUE INDEX conversation_sessions_business_identity ON conversation_sess
 CREATE TABLE conversation_flow_state (
     business_id INTEGER NOT NULL,
     session_id INTEGER NOT NULL,
-    intent TEXT NOT NULL CHECK (intent IN ('idle', 'book', 'availability', 'reschedule', 'cancel')),
+    intent TEXT NOT NULL CHECK (intent IN ('idle', 'book', 'availability', 'lookup', 'reschedule', 'cancel')),
     pending TEXT NOT NULL CHECK (pending IN ('idle', 'service', 'resource', 'date', 'slot', 'handoff', 'management')),
     service_id INTEGER,
     resource_id INTEGER,

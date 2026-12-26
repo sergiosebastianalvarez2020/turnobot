@@ -22,6 +22,7 @@ from services.conversations import (
 )
 
 FLOW_TTL_SECONDS = 1800
+_MANAGEMENT_INTENTS = frozenset({"lookup", "reschedule", "cancel"})
 
 
 @dataclass
@@ -41,10 +42,14 @@ def _intent(message: str) -> str | None:
     if "/turno/" in message:
         return "reschedule"
     for pattern, intent in (
+        (r"\b(consultar|ver|buscar) mis turnos\b", "lookup"),
         (r"\b(reprogramar|reprogramacion|mover|cambiar mi turno)\b", "reschedule"),
         (r"\b(cancelar|cancelacion|anular)\b", "cancel"),
         (r"\b(disponibilidad|disponibles|horarios|consultar turnos)\b", "availability"),
-        (r"\b(reservar|reserva|reservame|agendar|sacar un turno|sacar turno|quiero un turno|necesito un turno)\b", "book"),
+        (
+            r"\b(reservar|reserva|reservame|agendar|sacar un turno|sacar turno|quiero un turno|necesito un turno)\b",
+            "book",
+        ),
     ):
         if re.search(pattern, message):
             return intent
@@ -199,7 +204,11 @@ def _advance(state: FlowState, message: str, slug: str) -> tuple[str, dict[str, 
             "Cerré la gestión local. La sesión se conserva; podés iniciar otra gestión o hacer una consulta general.",
             None,
         )
-    intent = _intent(normalized)
+    intent = (
+        None
+        if "/turno/" in normalized and state.intent in _MANAGEMENT_INTENTS
+        else _intent(normalized)
+    )
     if intent and intent != state.intent:
         state.intent = intent
         if intent not in {"book", "availability"}:
@@ -208,7 +217,7 @@ def _advance(state: FlowState, message: str, slug: str) -> tuple[str, dict[str, 
         state.service_id = state.resource_id = state.local_date = state.local_time = None
     elif normalized == "cambiar recurso":
         state.resource_id = state.local_date = state.local_time = None
-    if state.intent in {"reschedule", "cancel"}:
+    if state.intent in _MANAGEMENT_INTENTS:
         return _management(message, state, slug)
     return _advance_booking(state, normalized, slug)
 
@@ -245,7 +254,7 @@ def handle_local_turn(
         text = "Otra solicitud actualizó esta gestión. Indicá seguir o usá el selector; no se confirmó ninguna operación."
         action = (
             {"kind": "manage", "label": "Abrir Mis turnos"}
-            if state.intent in {"reschedule", "cancel"}
+            if state.intent in _MANAGEMENT_INTENTS
             else {
                 "kind": "book",
                 "url": f"/b/{quote(slug, safe='')}/reservar",
@@ -260,3 +269,22 @@ def handle_local_turn(
         "Gestión local: " + state.intent + ". " + (prefix + text),
     )
     return LocalReply(prefix + text, session["public_token"], action)
+
+
+def finish_local_flow(business_id: int, visitor_token: str, operation: str) -> None:
+    """Called only after native authorization and mutation have succeeded.
+
+    This updates conversation memory, never authorizes or performs a reservation.
+    """
+    state = load_state(business_id, visitor_token)
+    allowed = {
+        "book": {"book", "availability"},
+        "reschedule": {"reschedule", "lookup"},
+        "cancel": {"cancel", "lookup"},
+    }
+    if state is None or state.intent not in allowed.get(operation, set()):
+        return
+    state.intent, state.pending = "idle", "idle"
+    state.service_id = state.resource_id = state.local_date = state.local_time = None
+    state.expires_at = int(time()) + FLOW_TTL_SECONDS
+    save_state(state)
