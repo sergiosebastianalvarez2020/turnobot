@@ -1236,6 +1236,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "servicio": "Corte",
             "fecha": self.valid_date,
             "hora": "09:00",
+            "terms_accepted": True,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1251,6 +1252,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "servicio": "Servicio B",
             "fecha": self.valid_date,
             "hora": "09:00",
+            "terms_accepted": True,
         }
         with patch.object(application, "resolve_business", return_value=self._business(2)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1297,6 +1299,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "business_id": 2,
+            "terms_accepted": True,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1315,6 +1318,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "servicio": "Corte",
             "fecha": self.valid_date,
             "hora": "09:00",
+            "terms_accepted": True,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)

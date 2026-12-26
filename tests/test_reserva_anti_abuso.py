@@ -311,6 +311,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                 },
             )
 
@@ -334,6 +335,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     honeypot_field: "",
                     # Válido como entero, pero NO emitido por esta sesión.
                     "form_rendered_at": str(int(time.time()) + 3600),
+                    "terms_accepted": True,
                 },
             )
 
@@ -356,6 +358,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": "no-es-un-timestamp",
+                    "terms_accepted": True,
                 },
             )
 
@@ -377,6 +380,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "fecha": fecha,
                     "hora": slots[0],
                     honeypot_field: "",
+                    "terms_accepted": True,
                 },
             )
 
@@ -402,6 +406,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                 },
             )
 
@@ -429,6 +434,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                 },
             )
             segunda = client.post(
@@ -442,6 +448,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                     "idempotency_key": "clave-reintento-legitimo",
                 },
             )
@@ -478,6 +485,7 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                 },
             )
 
@@ -915,6 +923,7 @@ class TestFalloDeBackendNoDesactivaLaProteccion(_CasoFuncional):
                     "hora": slots[maximo],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
                 },
             )
 

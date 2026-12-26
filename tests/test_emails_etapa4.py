@@ -397,6 +397,7 @@ class EmailReservas(EmailBase):
                     "fecha": self.valid_date,
                     "hora": "09:00",
                     "email": "ana@example.com",
+                    "terms_accepted": True,
                 },
             )
 

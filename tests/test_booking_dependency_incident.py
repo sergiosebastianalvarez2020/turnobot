@@ -108,6 +108,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
                 expect(modal).to_be_visible()
                 modal.locator('input[type="text"]').fill("Cliente Prueba")
                 modal.locator('input[type="tel"]').fill("3838439222")
+                modal.locator('input[type="checkbox"]').check()
                 with page.expect_response(
                     lambda r: "/api/reservar" in r.url and r.request.method == "POST"
                 ) as response:

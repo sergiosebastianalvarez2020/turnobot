@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from database.database import get_connection
+import database.database as database
 
 TERMS_VERSION = "2026-12-26"
 TERMS_EFFECTIVE_DATE = "26/12/2026"
@@ -58,7 +58,7 @@ def record_terms_acceptance(
     clean_subject = (subject_id or "").strip()[:255] or "unknown"
     clean_ip = (ip_address or "").strip()[:64] or None
     clean_ua = (user_agent or "").strip()[:255] or None
-    connection = get_connection()
+    connection = database.get_connection()
     try:
         row = connection.execute(
             """INSERT INTO terms_acceptances
