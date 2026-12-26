@@ -102,7 +102,9 @@ def test_availability_followup_changes_date_and_intent_locally(chat_env):
     say(client, "Quiero consultar disponibilidad")
     say(client, "Consulta")
     say(client, "A")
-    assert "09:00" in say(client, DAY)["response"]
+    available = say(client, DAY)
+    assert "09:00" in available["response"]
+    assert parse_qs(urlsplit(available["booking_action"]["url"]).query)["fecha"] == [DAY]
     response = say(
         client,
         "el primero",
@@ -382,7 +384,10 @@ def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, mo
 
 
 @pytest.mark.parametrize("intent", ["cancel", "reschedule"])
-def test_management_native_confirmation_preserves_token_checks_and_closes_flow(chat_env, intent):
+@pytest.mark.parametrize("via_api", [False, True])
+def test_management_native_confirmation_preserves_token_checks_and_closes_flow(
+    chat_env, intent, via_api
+):
     from services import appointments
     from services.conversation_flow_store import load_state
 
@@ -399,18 +404,35 @@ def test_management_native_confirmation_preserves_token_checks_and_closes_flow(c
     reply = say(client, url)
     assert reply["booking_action"]["url"] == url
     assert load_state(business, token).intent == intent
-    assert (
-        client.post(
-            url.replace(booked["management_token"], "x" * 43), data={"action": "cancelar"}
-        ).status_code
-        == 404
-    )
+
+    def manage(action, hora=None, management_token=None):
+        if via_api:
+            return client.post(
+                "/b/hybrid/api/" + action,
+                json={
+                    "appointment_id": booked["appointment_id"],
+                    "management_token": management_token or booked["management_token"],
+                    "customer_name": "Synthetic",
+                    "nombre": "Synthetic",
+                    "telefono": "3834000001",
+                    "nueva_fecha": DAY,
+                    "nueva_hora": hora,
+                },
+            )
+        target = (
+            url
+            if management_token is None
+            else url.replace(booked["management_token"], management_token)
+        )
+        return client.post(target, data={"action": action, "fecha": DAY, "hora": hora})
+
+    assert manage("cancelar", management_token="x" * 43).status_code == (400 if via_api else 404)
     if intent == "reschedule":
-        client.post(url, data={"action": "reprogramar", "fecha": DAY, "hora": "10:00"})
+        manage("reprogramar", "10:00")
         assert load_state(business, token).intent == "reschedule"
-        client.post(url, data={"action": "reprogramar", "fecha": DAY, "hora": "12:00"})
+        manage("reprogramar", "12:00")
     else:
-        client.post(url, data={"action": "cancelar"})
+        manage("cancelar")
     assert load_state(business, token).intent == "idle"
     with closing(connect()) as db:
         appointment = db.execute(

@@ -39,6 +39,11 @@ def test_server_flow_survives_reload_and_preserves_native_selection(chat_env, wi
         page.goto(base + "/b/hybrid")
         for message in ("Quiero reservar", "Consulta", "A", "2031-02-05"):
             page.evaluate("message => sendMessage(message)", message)
+        page.get_by_role("link", name="Continuar en el selector de turnos").last.click()
+        page.wait_for_function("window.formData && window.formData.fecha === '2031-02-05'")
+        assert page.evaluate("window.formData.resourceId") == str(resource)
+        assert page.locator(".calendar-day.selected").inner_text() == "5"
+        page.goto(base + "/b/hybrid")
         page.reload()
         page.evaluate("sendMessage('09:00')")
         link = page.get_by_role("link", name="Continuar en el selector de turnos").last
