@@ -133,6 +133,26 @@ def _chat_customer_identity(data):
     return customer_phone, customer_name, customer_email
 
 
+def _local_scheduling_reply(business_id, message, visitor_token):
+    from services.conversation_flow import handle_local_turn
+
+    business = getattr(g, "current_business", None)
+    if business_id is None or not business:
+        return None
+    try:
+        return handle_local_turn(business_id, business["slug"], message, visitor_token)
+    except Exception as exc:
+        # A storage or parsing failure must never send an active local flow to IA.
+        logger.error("Local conversation unavailable: %s", type(exc).__name__)
+        from services.conversation_flow import LocalReply
+
+        return LocalReply(
+            "No pude recuperar la gestión con seguridad. Usá el selector o Mis turnos; tu sesión se conserva.",
+            visitor_token or "",
+            {"kind": "manage", "label": "Abrir Mis turnos"},
+        )
+
+
 def chat():
     from app import (
         MAX_HISTORY_CONTENT_LENGTH,
@@ -167,13 +187,23 @@ def chat():
         customer_phone, customer_name, customer_email = _chat_customer_identity(data)
         business_id = get_current_business_id()
         business_key = str(business_id) if business_id is not None else None
-        visitor_tokens = _anonymous_chat_tokens() if not customer_phone else {}
+        visitor_tokens = _anonymous_chat_tokens()
         visitor_token = visitor_tokens.get(business_key) if business_key else None
 
         if customer_phone and not is_chat_phone_request_allowed(
             customer_phone, get_current_business_id()
         ):
             return _chat_rate_limited_response()
+
+        local = _local_scheduling_reply(business_id, message, visitor_token)
+        if local is not None:
+            if business_key and local.visitor_token:
+                visitor_tokens[business_key] = local.visitor_token
+                session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
+            payload = {"success": True, "response": local.text}
+            if local.action:
+                payload["booking_action"] = local.action
+            return jsonify(payload)
 
         response, _, public_token = ask_ai(
             message,
@@ -186,7 +216,7 @@ def chat():
             idempotency_key=data.get("idempotency_key"),
         )
 
-        if not customer_phone and business_key and public_token:
+        if business_key and public_token:
             visitor_tokens[business_key] = public_token
             session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
 

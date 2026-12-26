@@ -22,9 +22,12 @@ pytestmark = pytest.mark.no_pg
 
 
 @pytest.fixture
-def chat_env(tenant, monkeypatch):
+def chat_env(tenant, monkeypatch):  # noqa: F811 - imported pytest fixture
+    from services import conversation_flow_store
+
     connect, business, resource, *_ = tenant
     monkeypatch.setattr(conversations, "get_connection", connect)
+    monkeypatch.setattr(conversation_flow_store, "get_connection", connect)
 
     def resolve(slug=None):
         with closing(connect()) as db:
