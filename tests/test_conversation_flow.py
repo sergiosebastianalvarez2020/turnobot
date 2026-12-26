@@ -197,7 +197,11 @@ def test_expired_state_restarts_choices_but_not_visitor_session(chat_env):
             "SELECT service_id, resource_id, local_time FROM conversation_flow_state WHERE business_id = ?",
             (business,),
         ).fetchone()
-        assert list(row) == [None, None, None]
+        assert [row[name] for name in ("service_id", "resource_id", "local_time")] == [
+            None,
+            None,
+            None,
+        ]
     model.assert_not_called()
 
 

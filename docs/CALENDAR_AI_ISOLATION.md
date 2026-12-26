@@ -43,10 +43,11 @@ Ahora:
   permitidas. Se corrige la lectura de respuestas de texto de los adaptadores
   compatibles con OpenAI, cuyos fragmentos de texto no tienen `function_call`.
 
-Limitación funcional deliberada: la IA ya no recuerda mensajes de turnos
-anteriores, aunque se vean en pantalla. Las operaciones que requieren completar
-datos en varios pasos pueden resolverse con el selector/formulario nativo y
-Mis turnos. No se elimina la validación final ni el token de gestión.
+El modelo no recibe mensajes de turnos anteriores, aunque se vean en pantalla.
+La continuidad de las gestiones se recupera mediante estado estructurado local
+del servidor, descrito en [CONVERSATION_STATE.md](CONVERSATION_STATE.md).
+El selector/formulario nativo y Mis turnos siguen confirmando las operaciones.
+No se elimina la validación final ni el token de gestión.
 
 ## Desconexión, eliminación y conservación auditadas
 
