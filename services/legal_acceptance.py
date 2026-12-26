@@ -103,7 +103,7 @@ def record_terms_acceptance(
     if owns_connection:
         connection = database.get_connection()
     try:
-        row = connection.execute(
+        cursor = connection.execute(
             """INSERT INTO terms_acceptances
                (subject_type, subject_id, business_id, appointment_id,
                 terms_version, privacy_version, channel, ip_address, user_agent)
@@ -120,12 +120,14 @@ def record_terms_acceptance(
                 clean_ip,
                 clean_ua,
             ),
-        ).fetchone()
-        if not row:
+        )
+        row = cursor.fetchone()
+        acceptance_id = row["id"] if row is not None else getattr(cursor, "lastrowid", None)
+        if acceptance_id is None:
             raise RuntimeError("No se pudo registrar la aceptación de términos.")
         if owns_connection:
             connection.commit()
-        return int(row["id"])
+        return int(acceptance_id)
     except Exception:
         if owns_connection:
             connection.rollback()

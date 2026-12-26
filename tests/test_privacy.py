@@ -382,6 +382,41 @@ def test_record_terms_acceptance_respects_caller_transaction(sqlite_temp_db):
         connection.close()
 
 
+def test_record_terms_acceptance_uses_lastrowid_when_pg_proxy_consumes_returning():
+    from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
+
+    class _PgLikeInsertCursor:
+        lastrowid = 321
+
+        def fetchone(self):
+            return None
+
+    class _PgLikeConnection:
+        def __init__(self):
+            self.committed = False
+            self.query = None
+
+        def execute(self, query, params=None):
+            self.query = query
+            return _PgLikeInsertCursor()
+
+        def commit(self):
+            self.committed = True
+
+    connection = _PgLikeConnection()
+    acceptance_id = record_terms_acceptance(
+        "customer",
+        "3834000099",
+        channel="api_reservar",
+        terms_version=TERMS_VERSION,
+        connection=connection,
+    )
+
+    assert acceptance_id == 321
+    assert "INSERT INTO terms_acceptances" in connection.query
+    assert connection.committed is False
+
+
 def test_business_provisioning_rolls_back_when_acceptance_fails(sqlite_temp_db):
     import database.database as database
 
