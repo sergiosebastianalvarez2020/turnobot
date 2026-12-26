@@ -87,7 +87,7 @@ def test_every_provider_receives_no_history_or_calendar_tool_result(
     payloads = []
 
     def gemini_call(**kwargs):
-        payloads.append(kwargs["contents"])
+        payloads.append({"contents": kwargs["contents"], "config": kwargs["config"]})
         return (
             tool_response()
             if len(payloads) == 1
@@ -194,7 +194,7 @@ def test_provider_retries_do_not_reintroduce_history(isolated_ai, monkeypatch, p
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
 
     def gemini_call(**kwargs):
-        payloads.append(kwargs["contents"])
+        payloads.append({"contents": kwargs["contents"], "config": kwargs["config"]})
         if len(payloads) == 1:
             raise TimeoutError("synthetic transient failure")
         return tool_response()
@@ -256,7 +256,7 @@ def test_fallback_chain_only_receives_current_query(isolated_ai, monkeypatch):
     client = MagicMock()
 
     def gemini_call(**kwargs):
-        payloads.append(("gemini", kwargs["contents"]))
+        payloads.append(("gemini", {"contents": kwargs["contents"], "config": kwargs["config"]}))
         raise TimeoutError("synthetic")
 
     client.models.generate_content.side_effect = gemini_call
