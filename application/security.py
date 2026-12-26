@@ -121,6 +121,10 @@ def add_security_headers(response):
         "base-uri 'self'; "
         "form-action 'self'"
     )
+    # Chromium checks the destination of a form's 303 redirect against the
+    # initiating document's policy. Only this panel starts Google OAuth.
+    if request.endpoint in {"agenda_config", "agenda_config_slug"}:
+        csp += " https://accounts.google.com"
     response.headers.setdefault("Content-Security-Policy", csp)
 
     # Correlación de petición HTTP (omitir /static/ para evitar ruido)

@@ -401,6 +401,29 @@
     {% include "partials/_admin_bottom_nav.html" %}
 
     <script>
+        (function () {
+            var form = document.querySelector('.google-connect-form');
+            if (!form) return;
+            var button = form.querySelector('button[type="submit"]');
+            var label = button.textContent;
+            var timer;
+            function restore() {
+                clearTimeout(timer);
+                button.disabled = false;
+                button.textContent = label;
+                form.removeAttribute('aria-busy');
+            }
+            form.addEventListener('submit', function () {
+                button.textContent = 'Abriendo Google…';
+                button.disabled = true;
+                form.setAttribute('aria-busy', 'true');
+                timer = setTimeout(restore, 8000);
+            });
+            window.addEventListener('pageshow', restore);
+            document.addEventListener('securitypolicyviolation', function (event) {
+                if (event.effectiveDirective === 'form-action') restore();
+            });
+        })();
         // Sidebar toggle
         (function() {
             var sidebar = document.getElementById('sidebar');

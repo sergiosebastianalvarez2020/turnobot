@@ -353,7 +353,12 @@ def _assert_responsive_breakpoints(page, original_width: int, original_height: i
     page.set_viewport_size({"width": original_width, "height": original_height})
 
 
-def _start_flask_app(*, test_encryption_key: str | None = None):
+def _start_flask_app(
+    *,
+    test_encryption_key: str | None = None,
+    test_google_oauth: bool = False,
+    oauth_experiment: str = "",
+):
     """Start an isolated Flask app with its SQLite database in a temp directory."""
     project_root = Path(__file__).resolve().parents[2]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -384,7 +389,7 @@ def _start_flask_app(*, test_encryption_key: str | None = None):
             "DB_BACKEND": "sqlite",
             "DATABASE_URL": "",
             "SECRET_KEY": "test-secret-key-for-visual-tests",
-            "PUBLIC_BASE_URL": "http://127.0.0.1",
+            "PUBLIC_BASE_URL": f"http://127.0.0.1:{port}",
             "TRUSTED_PROXY_COUNT": "0",
             "LOG_DIR": str(temp_root / "logs"),
             "TURNOBOT_MEDIA_DIR": str(temp_root / "media"),
@@ -396,10 +401,19 @@ def _start_flask_app(*, test_encryption_key: str | None = None):
     )
     if test_encryption_key is not None:
         env["WHATSAPP_ENCRYPTION_KEY"] = test_encryption_key
+    if test_google_oauth:
+        env.update(
+            {
+                "GOOGLE_CLIENT_ID": "visual-test-client.apps.googleusercontent.com",
+                "GOOGLE_CLIENT_SECRET": "visual-test-only-secret",
+                "GOOGLE_REDIRECT_URI": f"http://127.0.0.1:{port}/admin",
+            }
+        )
 
     ready_file = temp_root / "server-ready"
     env["TURNOBOT_VISUAL_PORT"] = str(port)
     env["TURNOBOT_VISUAL_READY_FILE"] = str(ready_file)
+    env["TURNOBOT_OAUTH_EXPERIMENT"] = oauth_experiment
 
     child_script = """
 import os
@@ -429,6 +443,36 @@ from application import create_app
 # after DATABASE_PATH has been redirected to the disposable database.
 app = create_app()
 app.config["TESTING"] = True
+if os.environ.get("TURNOBOT_OAUTH_EXPERIMENT"):
+    import json
+    from flask import request, jsonify
+    from urllib.parse import urlsplit
+    import routes.agenda as agenda_routes
+    experiment = json.loads(os.environ["TURNOBOT_OAUTH_EXPERIMENT"])
+    evidence = []
+    original_generate = agenda_routes.generate_google_oauth_url
+    def simulated_generate(business_id):
+        result = original_generate(business_id)
+        result["authorization_url"] = experiment["destination"] + "/authorize"
+        return result
+    agenda_routes.generate_google_oauth_url = simulated_generate
+    @app.before_request
+    def record_oauth_request():
+        if request.path.endswith("/google-calendar/conectar"):
+            evidence.append({"variant": experiment["variant"], "method": request.method, "path": request.path})
+    def record_oauth_response(response):
+        if request.path.endswith("/google-calendar/conectar"):
+            target = urlsplit(response.headers.get("Location", ""))
+            evidence[-1].update(status=response.status_code, location=target.scheme + "://" + target.netloc + target.path)
+        if request.path == "/admin/agenda/configuracion" and experiment["form_action"] != "production":
+            policy = response.headers["Content-Security-Policy"]
+            policy = policy.split("form-action")[0] + "form-action " + experiment["form_action"]
+            response.headers["Content-Security-Policy"] = policy
+        return response
+    app.after_request_funcs.setdefault(None, []).insert(0, record_oauth_response)
+    @app.get("/__oauth_evidence")
+    def oauth_evidence():
+        return jsonify(evidence)
 if app.config.get("DB_BACKEND") != "sqlite" or app.config.get("DATABASE_URL"):
     raise RuntimeError("Flask did not retain the isolated SQLite test configuration")
 
