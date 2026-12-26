@@ -32,6 +32,12 @@ class LocalReply:
     action: dict[str, str] | None = None
 
 
+class LocalFlowUnavailable(Exception):
+    def __init__(self, visitor_token: str):
+        super().__init__("Local conversation unavailable")
+        self.visitor_token = visitor_token
+
+
 def _normalize(message: str) -> str:
     return "".join(
         c for c in unicodedata.normalize("NFD", message.lower()) if not unicodedata.combining(c)
@@ -153,6 +159,32 @@ def _availability(
     return text, _book_action(state, slug, service)
 
 
+def _resource_step(
+    state: FlowState, message: str, resources: list[dict[str, Any]]
+) -> tuple[str, str | None]:
+    active_ids = {row["id"] for row in resources}
+    if state.resource_id is not None and state.resource_id not in active_ids:
+        state.resource_id = state.local_date = state.local_time = None
+        state.pending = "resource"
+        prompt = (
+            _options("el recurso", resources)
+            if resources
+            else "Usá el selector para revisar los recursos."
+        )
+        return "", "El recurso elegido ya no está disponible. " + prompt
+    if not resources or state.resource_id in active_ids:
+        return message, None
+    if len(resources) == 1 and state.pending != "resource":
+        state.resource_id = int(resources[0]["id"])
+    else:
+        state.resource_id = _choice(message, resources)
+    if state.resource_id is None:
+        state.local_date = state.local_time = None
+        state.pending = "resource"
+        return "", _options("el recurso", resources)
+    return "", None
+
+
 def _advance_booking(state: FlowState, message: str, slug: str) -> tuple[str, dict[str, str]]:
     services = [dict(row) for row in get_all_services_scoped(state.business_id) if row["active"]]
     resources = [dict(row) for row in get_resources_scoped(state.business_id, only_active=True)]
@@ -169,19 +201,10 @@ def _advance_booking(state: FlowState, message: str, slug: str) -> tuple[str, di
                 else "No hay servicios activos. Consultá al negocio."
             )
             return text, _book_action(state, slug, None)
-        # A selection is consumed at one step only; a number cannot select both.
         message = ""
-    if state.resource_id not in {row["id"] for row in resources}:
-        state.resource_id = None
-        if len(resources) == 1:
-            state.resource_id = int(resources[0]["id"])
-        elif resources:
-            state.resource_id = _choice(message, resources)
-            if state.resource_id is None:
-                state.local_date = state.local_time = None
-                state.pending = "resource"
-                return _options("el recurso", resources), _book_action(state, slug, service)
-            message = ""
+    message, prompt = _resource_step(state, message, resources)
+    if prompt:
+        return prompt, _book_action(state, slug, service)
     day = _date(message, state.business_id)
     if day is not None:
         state.local_date, state.local_time = day, None
@@ -250,7 +273,19 @@ def handle_local_turn(
         )
         prefix = "La selección anterior venció. Conservamos tu sesión; elegí nuevamente. "
         message = ""
+    try:
+        return _local_reply(state, message, slug, prefix, session["public_token"])
+    except Exception:
+        # Preserve the opaque session even when a new state's first save fails.
+        raise LocalFlowUnavailable(session["public_token"]) from None
+
+
+def _local_reply(
+    state: FlowState, message: str, slug: str, prefix: str, visitor_token: str
+) -> LocalReply:
     text, action = _advance(state, message, slug)
+    if state.revision == 0:
+        text += " Para cerrar esta gestión o hacer otra consulta, escribí salir."
     state.expires_at = int(time()) + FLOW_TTL_SECONDS
     if not save_state(state):
         text = "Otra solicitud actualizó esta gestión. Indicá seguir o usá el selector; no se confirmó ninguna operación."
@@ -266,11 +301,11 @@ def handle_local_turn(
     # Keep only a local status in display history: never persist management URLs/tokens.
     add_conversation_message_scoped(
         state.session_id,
-        business_id,
+        state.business_id,
         "assistant",
         "Gestión local: " + state.intent + ". " + (prefix + text),
     )
-    return LocalReply(prefix + text, session["public_token"], action)
+    return LocalReply(prefix + text, visitor_token, action)
 
 
 def finish_local_flow(business_id: int, visitor_token: str, operation: str) -> None:

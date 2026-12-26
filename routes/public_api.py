@@ -140,7 +140,7 @@ def _chat_customer_identity(data):
 def _local_scheduling_reply(
     business_id: int | None, message: str, visitor_token: str | None
 ) -> "LocalReply | None":
-    from services.conversation_flow import handle_local_turn
+    from services.conversation_flow import LocalFlowUnavailable, handle_local_turn
 
     business = getattr(g, "current_business", None)
     if business_id is None or not business:
@@ -154,7 +154,7 @@ def _local_scheduling_reply(
 
         return LocalReply(
             "No pude recuperar la gestión con seguridad. Usá el selector o Mis turnos; tu sesión se conserva.",
-            visitor_token or "",
+            exc.visitor_token if isinstance(exc, LocalFlowUnavailable) else visitor_token or "",
             {"kind": "manage", "label": "Abrir Mis turnos"},
         )
 
