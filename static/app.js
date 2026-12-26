@@ -4340,6 +4340,33 @@ function updateAppointmentCard(
 // CHAT LIBRE / FALLBACK IA
 // ============================================================
 
+function renderBookingAction(action) {
+    if (!action || !["book", "manage"].includes(action.kind)) return;
+    const message = document.createElement("div");
+    message.className = "message bot";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    let control;
+    if (action.url) {
+        const url = new URL(action.url, window.location.origin);
+        if (url.origin !== window.location.origin || !url.pathname.startsWith("/b/")) return;
+        control = document.createElement("a");
+        control.href = url.pathname + url.search;
+    } else if (action.kind === "manage") {
+        control = document.createElement("button");
+        control.type = "button";
+        control.addEventListener("click", showMyAppointments);
+    } else {
+        return;
+    }
+    control.className = "time-button";
+    control.textContent = action.label || "Continuar gestión";
+    bubble.appendChild(control);
+    message.appendChild(bubble);
+    chat.appendChild(message);
+    scrollChat();
+}
+
 async function sendMessage(
     customMessage = null
 ) {
@@ -4375,25 +4402,9 @@ async function sendMessage(
     // PRIMERO: INTENTAR RESOLVER SIN IA
     // --------------------------------------------------------
 
-    const handledLocally =
-        await handleLocalIntent(
-            message
-        );
-
-
-    // --------------------------------------------------------
-    // SI FUE RESUELTO LOCALMENTE,
-    // NO LLAMAMOS A GEMINI
-    // --------------------------------------------------------
-
-    if (
-        handledLocally
-    ) {
-
-        return;
-    }
-
-
+    // Free-text continuity is resolved on the server. Explicit quick-action
+    // buttons still open the native selectors below; no browser flow flags
+    // select or authorize a server conversation.
     // --------------------------------------------------------
     // FALLBACK A GEMINI
     // --------------------------------------------------------
@@ -4486,6 +4497,7 @@ async function sendMessage(
         data.response,
         "bot"
     );
+    renderBookingAction(data.booking_action);
 
 
     // --------------------------------------------------------

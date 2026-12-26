@@ -1667,7 +1667,7 @@ def _get_request_id():
 def _persist_user_message(
     message, business_id, customer_phone, customer_name, customer_email, public_token
 ):
-    if customer_phone:
+    if customer_phone and not public_token:
         session = get_or_create_conversation_session_scoped(
             business_id, customer_phone, customer_name, customer_email
         )
@@ -1677,7 +1677,7 @@ def _persist_user_message(
         return None, public_token, False
 
     session_id = session["id"]
-    if not customer_phone:
+    if not customer_phone or public_token:
         public_token = session.get("public_token")
     add_conversation_message_scoped(session_id, business_id, "user", message)
     track_question_scoped(business_id, message)

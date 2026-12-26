@@ -49,7 +49,7 @@ def save_state(state: FlowState) -> bool:
                    service_id = excluded.service_id, resource_id = excluded.resource_id,
                    local_date = excluded.local_date, local_time = excluded.local_time,
                    revision = excluded.revision, expires_at = excluded.expires_at
-               WHERE conversation_flow_state.revision = ?""",
+               WHERE conversation_flow_state.revision = ? RETURNING revision""",
             (
                 state.business_id,
                 state.session_id,
@@ -64,6 +64,7 @@ def save_state(state: FlowState) -> bool:
                 state.revision,
             ),
         )
+        cursor.fetchall()
         connection.commit()
         return cursor.rowcount == 1
     finally:

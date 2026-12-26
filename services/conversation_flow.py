@@ -38,11 +38,13 @@ def _normalize(message: str) -> str:
 
 
 def _intent(message: str) -> str | None:
+    if "/turno/" in message:
+        return "reschedule"
     for pattern, intent in (
         (r"\b(reprogramar|reprogramacion|mover|cambiar mi turno)\b", "reschedule"),
         (r"\b(cancelar|cancelacion|anular)\b", "cancel"),
         (r"\b(disponibilidad|disponibles|horarios|consultar turnos)\b", "availability"),
-        (r"\b(reservar|reserva|agendar|sacar un turno)\b", "book"),
+        (r"\b(reservar|reserva|reservame|agendar|sacar un turno|sacar turno|quiero un turno|necesito un turno)\b", "book"),
     ):
         if re.search(pattern, message):
             return intent
