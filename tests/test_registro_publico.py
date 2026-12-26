@@ -77,7 +77,12 @@ class RegistroPublicoBase(unittest.TestCase):
         if csrf is None:
             page = self._get_registro_form()
             csrf = self._csrf_from(page)
-        data = {"business_name": business_name, "owner_email": owner_email, "csrf_token": csrf}
+        data = {
+            "business_name": business_name,
+            "owner_email": owner_email,
+            "csrf_token": csrf,
+            "terms_accepted": "1",
+        }
         if slug is not None:
             data["slug"] = slug
         return self.client.post("/registro", data=data)

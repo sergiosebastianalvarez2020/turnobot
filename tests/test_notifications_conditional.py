@@ -38,6 +38,7 @@ class ConditionalEmailBase(unittest.TestCase):
             "servicio": "Corte",
             "fecha": self.date,
             "hora": time,
+            "terms_accepted": True,
         }
         if email is not None:
             payload["email"] = email

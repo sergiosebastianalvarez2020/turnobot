@@ -107,6 +107,12 @@ def public_invitation(slug, token):
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 404
 
+    from services.legal_acceptance import (
+        TERMS_VERSION,
+        record_terms_acceptance,
+        validate_terms_acceptance,
+    )
+
     if request.method == "GET":
         return render_template(
             _PUBLIC_INVITATION_TEMPLATE,
@@ -114,6 +120,7 @@ def public_invitation(slug, token):
             invitation=invitation,
             error=None,
             invalid=False,
+            terms_version=TERMS_VERSION,
             public_frontend_config=_invitation_frontend_config(business_id),
         )
 
@@ -130,8 +137,20 @@ def public_invitation(slug, token):
             business=business,
             invitation=invitation,
             error="Las contraseñas no coinciden.",
+            terms_version=TERMS_VERSION,
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 200
+
+    terms_ok, terms_error = validate_terms_acceptance(request.form)
+    if not terms_ok:
+        return render_template(
+            _PUBLIC_INVITATION_TEMPLATE,
+            business=business,
+            invitation=invitation,
+            error=terms_error,
+            terms_version=TERMS_VERSION,
+            public_frontend_config=_invitation_frontend_config(business_id),
+        ), 400
 
     result = platform_service.accept_invitation(business_id, token, password)
     if not result["success"]:
@@ -146,9 +165,19 @@ def public_invitation(slug, token):
             business=business,
             invitation=invitation,
             error=error,
+            terms_version=TERMS_VERSION,
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 200
 
+    record_terms_acceptance(
+        "business_owner",
+        invitation.get("user_email") or str(business_id),
+        business_id=business_id,
+        channel="invitacion",
+        terms_version=TERMS_VERSION,
+        ip_address=request.remote_addr,
+        user_agent=request.headers.get("User-Agent"),
+    )
     return redirect(f"/b/{business['slug']}/login")
 
 

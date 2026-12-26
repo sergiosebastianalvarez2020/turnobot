@@ -8,6 +8,16 @@ inspeccionó ni modificó producción. No se realizó merge ni deploy.
 - **Responsable legal:** Sebastián Álvarez (persona física).
 - **Domicilio:** General Roca 76, Belén, Catamarca, Argentina.
 - **Correo oficial de soporte y ejercicio de derechos:** `turnobot.sistema@gmail.com`.
+- **Fecha de vigencia y versión inicial:** `26/12/2026` (`2026-12-26`).
+
+## Aceptación expresa y versionada y procedimiento Ley 25.326
+
+- **Aceptación de Términos y Condiciones (`terms_acceptances`):** tanto comercios (`/registro`, `/b/<slug>/invitacion/<token>`) como clientes (`/b/<slug>/reservar/confirmar`, `/api/reservar`, `/b/<slug>/api/reservar`) requieren aceptación expresa sin casillas premarcadas ni aceptación implícita, con validación del lado servidor (`services/legal_acceptance.py`) y registro auditable (`subject_type`, `subject_id`, `business_id`, `appointment_id`, `terms_version`, `privacy_version`, `channel`, `accepted_at`, `ip_address`, `user_agent`).
+- **Separación de consentimientos opcionales y OAuth:** la aceptación de Términos y Condiciones es independiente de la autorización OAuth de Google Calendar, de la verificación de identidad por OTP y de la habilitación opcional de avisos/WhatsApp.
+- **Procedimiento de atención de derechos (Ley 25.326, arts. 14 y 16):**
+  - Recepción en `turnobot.sistema@gmail.com` con acreditación razonable de identidad sin requerir información excesiva.
+  - **Acceso (art. 14):** respuesta gratuita (a intervalos no inferiores a 6 meses salvo interés legítimo acreditado) dentro de **10 días corridos**.
+  - **Rectificación, actualización y supresión (art. 16):** resolución dentro de **5 días hábiles** de recibido el reclamo o advertido el error/falsedad, salvo excepciones legales de conservación.
 
 ## Evidencia del código
 

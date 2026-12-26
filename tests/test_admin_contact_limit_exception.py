@@ -157,6 +157,7 @@ class TestExcepcionAdminDelCupo(unittest.TestCase):
                 "servicio": "Corte",
                 "fecha": self._fecha[0],
                 "hora": hora,
+                "terms_accepted": True,
             },
         )
 

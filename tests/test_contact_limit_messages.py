@@ -82,6 +82,7 @@ class _BaseCupo(PostgreSQLTestCase):
                     "servicio": "Corte",
                     "fecha": fecha,
                     "hora": hora,
+                    "terms_accepted": True,
                 }
                 response = client.post("/b/el-corte/api/reservar", json=payload)
                 self.assertEqual(response.status_code, 201, f"Fallo preparando el cupo en {hora}.")

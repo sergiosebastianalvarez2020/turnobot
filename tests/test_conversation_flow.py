@@ -355,6 +355,7 @@ def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, mo
         "resource_id": resource,
         "csrf_token": csrf,
         "form_rendered_at": timestamp,
+        "terms_accepted": True,
         "idempotency_key": "conversation-native-synthetic",
     }
     # The trusted chat state does not bypass CSRF or final availability checks.

@@ -704,6 +704,15 @@ def _validate_booking_payload(data, business_id):
     if contact_error is not None:
         return None, contact_error
 
+    from services.legal_acceptance import validate_terms_acceptance
+
+    terms_ok, terms_error = validate_terms_acceptance(data)
+    if not terms_ok:
+        return None, (
+            jsonify({"success": False, "code": "terms_required", "error": terms_error}),
+            400,
+        )
+
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
         return None, abuse_check
@@ -855,6 +864,20 @@ def _create_public_appointment_response(business_id):
             return contact_limit_response(resultado.get("contact_limit_kind"))
 
         if resultado.get("success"):
+            if not resultado.get("idempotent_replay"):
+                from app import get_client_ip
+                from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
+
+                record_terms_acceptance(
+                    "customer",
+                    telefono,
+                    business_id=business_id,
+                    appointment_id=resultado.get("appointment_id"),
+                    channel="api_reservar",
+                    terms_version=TERMS_VERSION,
+                    ip_address=get_client_ip(),
+                    user_agent=request.headers.get("User-Agent"),
+                )
             return _booking_success_response(resultado, business_id)
 
         reason = resultado.get("reason")

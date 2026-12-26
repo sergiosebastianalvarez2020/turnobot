@@ -91,6 +91,7 @@ class _CasoFuncional(unittest.TestCase, PostgreSQLTestCase):
             "servicio": "Corte",
             "fecha": fecha,
             "hora": hora,
+            "terms_accepted": True,
         }
         payload.update(extra)
         return payload
@@ -169,6 +170,7 @@ class _CasoFuncional(unittest.TestCase, PostgreSQLTestCase):
             "idempotency_key": f"test-{time.time_ns()}",
             honeypot_field: "",
             "form_rendered_at": rendered_at,
+            "terms_accepted": True,
         }
         payload.update(extra)
         return client.post(f"/b/{self.BUSINESS_SLUG}/reservar/confirmar", json=payload)

@@ -45,6 +45,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
             servicio="Corte",
             fecha=day.isoformat(),
             hora="09:00",
+            terms_accepted=True,
             idempotency_key="dependency-incident-replay",
         )
         endpoint = "/b/el-corte/api/reservar"

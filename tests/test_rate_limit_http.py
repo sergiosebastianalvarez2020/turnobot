@@ -106,6 +106,7 @@ class TestWizardRateLimit(_RateLimitHTTPBase):
                 "servicio": "Corte",
                 "fecha": "2025-12-31",
                 "hora": "10:00",
+                "terms_accepted": True,
             },
         )
 

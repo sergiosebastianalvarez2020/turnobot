@@ -283,6 +283,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "resource_id": court1,
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -305,6 +306,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "servicio": "Partido Pádel",
             "fecha": self.date,
             "hora": "10:00",
+            "terms_accepted": True,
         }
         outgoing = []
         with (
@@ -343,6 +345,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "servicio": "Partido Pádel",
             "fecha": self.date,
             "hora": "11:00",
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -375,6 +378,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "idempotency_key": "clave-http-1",
+            "terms_accepted": True,
         }
         url = "/b/padel-club/api/reservar"
         primera = client.post(url, data=json.dumps(payload), content_type="application/json")
@@ -402,6 +406,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "servicio": "Partido Pádel",
             "fecha": self.date,
             "hora": "10:00",
+            "terms_accepted": True,
         }
         url = "/b/padel-club/api/reservar"
         assert (
@@ -423,6 +428,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "12:00",
             "resource_id": 999,
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -443,6 +449,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "13:00",
             "resource_id": court5,
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -466,6 +473,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
                     "fecha": self.date,
                     "hora": "14:00",
                     "resource_id": 9999,
+                    "terms_accepted": True,
                 }
             ),
             content_type="application/json",
@@ -486,6 +494,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "15:00",
             "resource_id": court1,
+            "terms_accepted": True,
         }
         resp1 = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload1), content_type="application/json"
@@ -499,6 +508,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "15:00",
             "resource_id": court1,
+            "terms_accepted": True,
         }
         resp2 = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload2), content_type="application/json"
@@ -513,7 +523,12 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
         court1 = self._create_resource(2, "Cancha 1")
         court2 = self._create_resource(2, "Cancha 2")
 
-        base_payload = {"servicio": "Partido Pádel", "fecha": self.date, "hora": "16:00"}
+        base_payload = {
+            "servicio": "Partido Pádel",
+            "fecha": self.date,
+            "hora": "16:00",
+            "terms_accepted": True,
+        }
 
         payload1 = {
             **base_payload,
@@ -548,6 +563,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "servicio": "Partido Pádel",
             "fecha": self.date,
             "hora": "17:00",
+            "terms_accepted": True,
         }
         resp_global = client.post(
             "/b/padel-club/api/reservar",
@@ -563,6 +579,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "17:00",
             "resource_id": 1,
+            "terms_accepted": True,
         }
         resp_cancha = client.post(
             "/b/padel-club/api/reservar",
@@ -583,6 +600,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "18:00",
             "resource_id": "abc",
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -634,6 +652,7 @@ class TestAislamientoMultiTenant(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "resource_id": court1,
+            "terms_accepted": True,
         }
         client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -656,6 +675,7 @@ class TestNegocioSinRecursos(BaseResourcePublicAPITest):
             "servicio": "Corte",
             "fecha": self.date,
             "hora": "10:00",
+            "terms_accepted": True,
         }
         resp = client.post(
             "/b/el-corte/api/reservar", data=json.dumps(payload), content_type="application/json"

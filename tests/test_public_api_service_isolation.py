@@ -376,6 +376,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "servicio": service,
             "fecha": self.valid_date,
             "hora": "09:00",
+            "terms_accepted": True,
         }
         payload.update(extra)
         return payload

@@ -77,6 +77,7 @@ explicit_package_bases = true
 files = [
     "services/conversation_flow.py",
     "services/conversation_flow_store.py",
+    "services/legal_acceptance.py",
     "routes/public_api.py",
     "tests/test_conversation_flow.py",
     "tests_pg/test_schema_live.py",

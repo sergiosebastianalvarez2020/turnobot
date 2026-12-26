@@ -319,6 +319,12 @@
                 form.email = email.value.trim();
             });
         }
+        const termsBox = document.getElementById('termsAccepted');
+        if (termsBox) {
+            termsBox.addEventListener('change', function() {
+                validateForm();
+            });
+        }
 
         initFormFromPage();
         if (nextBtn) {
@@ -365,7 +371,9 @@
 
         const confirmBtn = document.getElementById('confirmButton');
         if (confirmBtn) {
-            const step4Valid = step3Valid && !!form.servicio && !!form.fecha && !!form.hora;
+            const termsBox = document.getElementById('termsAccepted');
+            const termsOk = !termsBox || termsBox.checked;
+            const step4Valid = step3Valid && !!form.servicio && !!form.fecha && !!form.hora && termsOk;
             confirmBtn.disabled = !step4Valid;
         }
     }
@@ -497,6 +505,13 @@
             showError('Confirmá tu código de verificación antes de reservar.');
             return;
         }
+        const termsBox = document.getElementById('termsAccepted');
+        if (termsBox && !termsBox.checked) {
+            showError('Debés aceptar los Términos y Condiciones vigentes para confirmar tu reserva.');
+            termsBox.focus();
+            return;
+        }
+        const termsVersion = document.getElementById('termsVersion')?.value || '2026-12-26';
         const confirmBtn = document.getElementById('confirmButton');
         if (confirmBtn) {
             confirmBtn.disabled = true;
@@ -520,7 +535,9 @@
             email: form.email,
             servicio: form.servicio,
             fecha: form.fecha,
-            hora: form.hora
+            hora: form.hora,
+            terms_accepted: true,
+            terms_version: termsVersion
         };
         if (honeypotName) {
             payload[honeypotName] = honeypotValue;

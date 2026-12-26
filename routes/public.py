@@ -58,12 +58,22 @@ def _identity_verification_enabled(business_id):
 
 def privacy():
     """Política de privacidad pública, sin autenticación."""
-    return render_template("privacidad.html")
+    from services.legal_acceptance import PRIVACY_EFFECTIVE_DATE, PRIVACY_VERSION
+
+    return render_template(
+        "privacidad.html",
+        privacy_effective_date=PRIVACY_EFFECTIVE_DATE,
+        privacy_version=PRIVACY_VERSION,
+    )
 
 
 def terms():
     """Términos y condiciones públicos, sin autenticación."""
-    return render_template("terminos.html")
+    from services.legal_acceptance import TERMS_EFFECTIVE_DATE, TERMS_VERSION
+
+    return render_template(
+        "terminos.html", terms_effective_date=TERMS_EFFECTIVE_DATE, terms_version=TERMS_VERSION
+    )
 
 
 def index():
@@ -353,6 +363,7 @@ def _wizard_booking_resource_id(resource_id_raw):
 
 def _validate_wizard_booking_payload(data, business_id):
     from database.database import get_active_services_scoped
+    from services.legal_acceptance import validate_terms_acceptance
     from services.notifications import notifications_enabled
 
     nombre = (data.get("nombre") or "").strip()
@@ -366,6 +377,13 @@ def _validate_wizard_booking_payload(data, business_id):
     field_error = _wizard_booking_field_error(nombre, telefono, email, servicio, fecha, hora)
     if field_error is not None:
         return None, field_error
+
+    terms_ok, terms_error = validate_terms_acceptance(data)
+    if not terms_ok:
+        return None, (
+            jsonify({"success": False, "code": "terms_required", "error": terms_error}),
+            400,
+        )
 
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
@@ -537,6 +555,20 @@ def _handle_wizard_booking_post(data, business_id, application):
         return jsonify(
             {"success": False, "code": code, "reason": resultado.get("reason"), "error": msg}
         ), 400
+
+    if not resultado.get("idempotent_replay"):
+        from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
+
+        record_terms_acceptance(
+            "customer",
+            values["telefono"],
+            business_id=business_id,
+            appointment_id=resultado.get("appointment_id"),
+            channel="wizard",
+            terms_version=TERMS_VERSION,
+            ip_address=get_client_ip(),
+            user_agent=request.headers.get("User-Agent"),
+        )
 
     session.pop("verified_identity", None)
     return _wizard_booking_response(resultado, business_id, application)

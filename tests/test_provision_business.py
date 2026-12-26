@@ -109,6 +109,7 @@ class ProvisionBase(unittest.TestCase):
                 "password": password,
                 "password2": password2 if password2 is not None else password,
                 "csrf_token": csrf,
+                "terms_accepted": "1",
             },
         )
 
