@@ -81,6 +81,7 @@ files = [
     "tests/test_calendar_ai_isolation.py",
     "tests/test_google_calendar_hybrid.py",
     "tests/test_ai_stage3.py",
+    "tests/test_observability.py",
     "tests/visual/test_calendar_chat_boundary.py",
     "database/migration_window.py",
     "routes/agenda.py",

@@ -150,11 +150,26 @@ python -m pytest tests/test_calendar_ai_isolation.py -o addopts='' -p no:cachepr
 32 passed; services/ai_data_boundary.py: 100% (13 sentencias, 0 sin cubrir)
 ```
 
-Ruff check y formato: los 7 Python modificados aprobados. MyPy configurado:
-70 archivos aprobados, incluidos esos 7. Se habilitó `check_untyped_defs` para
+Ruff check y formato: los 8 Python modificados aprobados. MyPy configurado:
+71 archivos aprobados, incluidos esos 8. Se habilitó `check_untyped_defs` para
 los tres módulos de producción modificados, la nueva suite de aislamiento,
-la suite híbrida y la nueva prueba visual. El test anterior `test_ai_stage3.py`
-mantiene la comprobación incremental configurada sin esa opción.
+la suite híbrida y la nueva prueba visual. Los tests anteriores `test_ai_stage3.py`
+y `test_observability.py` mantienen la comprobación incremental sin esa opción.
+
+La primera CI del aislamiento (`90dde31`) detectó tres expectativas anteriores
+en `test_observability.py`: exigían una segunda llamada al modelo después de una
+consulta de disponibilidad o de detectar un token faltante. Se actualizaron
+para exigir respuesta local, una sola llamada y ausencia de confirmaciones
+falsas. La regresión focal definitiva ejecutó:
+
+```text
+python -m pytest tests/test_calendar_ai_isolation.py tests/test_observability.py -o addopts='' -p no:cacheprovider -q --tb=short
+112 passed, 0 fallos/errores/omisiones
+```
+
+Esa CI fallida registró 3027 aprobadas, 3 fallidas, 9 omitidas y 129 subtests
+aprobados en la suite general; no se presenta como integral aprobada. La CI
+definitiva se vuelve a ejecutar con las expectativas corregidas.
 
 Una exploración con `--check-untyped-defs` global sobre siete targets produjo
 34 diagnósticos al extender el análisis a dependencias y pruebas anteriores.
