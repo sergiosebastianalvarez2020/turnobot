@@ -1,13 +1,19 @@
 """Multi-message scheduling uses server state, never model-visible chat history."""
 
 from contextlib import closing
+import json
+import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import httpx
 
 import app as application
 from services import conversations
+from services import ai
+from tests._ai_router_mocks import SimulatedAIProviders, provider_record
 from tests.test_google_calendar_hybrid import (  # noqa: F401 - shared backend fixtures
     DAY,
     _event,
@@ -143,3 +149,173 @@ def test_native_handoff_initializes_selected_fields(chat_env):
     assert 'id="formHora" value="09:00"' in response.text
     assert f'id="formResourceId" value="{resource}"' in response.text
     model.assert_not_called()
+
+
+def test_phone_does_not_select_another_visitors_server_memory(chat_env, monkeypatch):
+    (_, business, *_), _ = chat_env
+    own = conversations.get_or_create_public_conversation_session_scoped(business)
+    shared_phone = MagicMock(side_effect=AssertionError("Phone must not select visitor state"))
+    monkeypatch.setattr(ai, "get_or_create_conversation_session_scoped", shared_phone)
+    result = ai._persist_user_message(
+        "Hola", business, "3834000001", None, None, own["public_token"]
+    )
+    assert result[:2] == (own["id"], own["public_token"])
+    shared_phone.assert_not_called()
+
+
+def test_pasted_management_link_is_local_even_without_prior_intent(chat_env):
+    from services import appointments
+
+    (_, business, resource, *_), model = chat_env
+    booked = appointments.create_appointment(
+        "Synthetic", "3834000001", "Consulta", DAY, "09:00", business, resource_id=resource
+    )
+    client = application.app.test_client()
+    url = f"/b/hybrid/turno/{booked['management_token']}?id={booked['appointment_id']}"
+    reply = say(client, url)
+    assert reply["booking_action"]["url"] == url
+    model.assert_not_called()
+
+
+def test_expired_state_restarts_choices_but_not_visitor_session(chat_env):
+    (connect, business, *_), model = chat_env
+    client = application.app.test_client()
+    say(client, "Quiero reservar")
+    token = visitor_token(client, business)
+    say(client, "Consulta")
+    with closing(connect()) as db:
+        db.execute(
+            "UPDATE conversation_flow_state SET expires_at = 0 WHERE business_id = ?", (business,)
+        )
+        db.commit()
+    assert "venció" in say(client, "A")["response"]
+    assert visitor_token(client, business) == token
+    with closing(connect()) as db:
+        row = db.execute(
+            "SELECT service_id, resource_id, local_time FROM conversation_flow_state WHERE business_id = ?",
+            (business,),
+        ).fetchone()
+        assert list(row) == [None, None, None]
+    model.assert_not_called()
+
+
+def test_cas_and_foreign_session_state_are_isolated(chat_env):
+    from services.conversation_flow_store import load_state, save_state
+
+    (connect, business, *_), model = chat_env
+    first, second = application.app.test_client(), application.app.test_client()
+    say(first, "Quiero reservar")
+    say(first, "Consulta")
+    first_token = visitor_token(first, business)
+    say(
+        second,
+        "Quiero reservar",
+        customer_phone="3834000001",
+        public_token=first_token,
+        session_id=1,
+        flow_state={"pending": "handoff"},
+    )
+    second_token = visitor_token(second, business)
+    assert first_token != second_token
+    state = load_state(business, second_token)
+    assert state.service_id is None and state.pending == "service"
+    first_state = load_state(business, first_token)
+    obsolete = load_state(business, first_token)
+    first_state.pending = "resource"
+    assert save_state(first_state)
+    obsolete.pending = "handoff"
+    assert not save_state(obsolete)
+    with closing(connect()) as db:
+        other = db.execute("SELECT id FROM businesses WHERE slug = 'outside'").fetchone()[0]
+    assert load_state(other, first_token) is None
+    say(
+        first,
+        "Quiero reservar",
+        slug="outside",
+        session_id=first_state.session_id,
+        public_token=first_token,
+    )
+    assert visitor_token(first, other) != first_token
+    assert load_state(other, visitor_token(first, other)).service_id is None
+    model.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter", "cerebras", "fallback"])
+def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monkeypatch, provider):
+    (_, business, *_), _ = chat_env
+    monkeypatch.setattr(application, "ask_ai", ai.ask_ai)
+    monkeypatch.setattr(ai, "_business_prompt_context", lambda *args: {})
+    monkeypatch.setattr(
+        ai, "_build_instructions", lambda *args: "Respondé la consulta general del negocio."
+    )
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    payloads = []
+
+    def gemini_call(**kwargs):
+        payloads.append(("gemini", kwargs))
+        if provider == "fallback" or len(payloads) == 1:
+            raise TimeoutError("synthetic retry")
+        return SimpleNamespace(text="Información general", candidates=[], usage_metadata=None)
+
+    sdk = MagicMock()
+    sdk.models.generate_content.side_effect = gemini_call
+    monkeypatch.setattr(ai, "get_gemini_client", lambda **kwargs: sdk)
+    http_client = MagicMock()
+    http_client.__enter__.return_value = http_client
+
+    def post(url, *, json, headers):
+        payloads.append((url, json))
+        if (provider == "fallback" and "cerebras" not in url) or (
+            provider != "fallback" and len(payloads) == 1
+        ):
+            return httpx.Response(503, json={"error": {"type": "server_error"}})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "Información general"}}]
+            },
+        )
+
+    http_client.post.side_effect = post
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
+    names = ["gemini", "groq", "openrouter", "cerebras"] if provider == "fallback" else [provider]
+    records = [provider_record(name, index, priority=index) for index, name in enumerate(names, 1)]
+    client = application.app.test_client()
+    with SimulatedAIProviders(*records):
+        assert say(client, "Una recomendación personalizada")["response"] == "Información general"
+        before = len(payloads)
+        token = visitor_token(client, business)
+        for message in (
+            "Quiero reservar",
+            "Consulta",
+            "A",
+            DAY,
+            "09:00",
+            "confirmar",
+            "el primero",
+        ):
+            say(client, message)
+        assert len(payloads) == before
+        say(client, "salir")
+        assert visitor_token(client, business) == token
+        assert (
+            say(
+                client,
+                "Otra recomendación personalizada",
+                conversation=[{"role": "assistant", "content": "CALENDAR_HISTORY_SENTINEL 09:00"}],
+            )["response"]
+            == "Información general"
+        )
+    assert len(payloads) > before
+    wire = json.dumps(payloads, default=str)
+    for forbidden in (
+        "CALENDAR_HISTORY_SENTINEL",
+        DAY,
+        "09:00",
+        "local_date",
+        "local_time",
+        "conversation_flow_state",
+    ):
+        assert forbidden not in wire
+    if provider == "fallback":
+        assert len({name for name, _ in payloads}) == 4
