@@ -7,6 +7,7 @@ import app as application
 import database.database as database
 from services import appointments, notifications
 from services.ai import execute_tool
+from services.legal_acceptance import TERMS_VERSION
 
 
 def _next_open_day():
@@ -38,6 +39,8 @@ class ConditionalEmailBase(unittest.TestCase):
             "servicio": "Corte",
             "fecha": self.date,
             "hora": time,
+            "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         if email is not None:
             payload["email"] = email

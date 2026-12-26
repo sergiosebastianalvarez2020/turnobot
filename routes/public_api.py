@@ -704,6 +704,15 @@ def _validate_booking_payload(data, business_id):
     if contact_error is not None:
         return None, contact_error
 
+    from services.legal_acceptance import validate_terms_acceptance
+
+    terms_ok, terms_error = validate_terms_acceptance(data)
+    if not terms_ok:
+        return None, (
+            jsonify({"success": False, "code": "terms_required", "error": terms_error}),
+            400,
+        )
+
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
         return None, abuse_check
@@ -740,6 +749,7 @@ def _validate_booking_payload(data, business_id):
             "hora": hora,
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
+            "terms_version": data.get("terms_version", "").strip(),
         },
         None,
     )
@@ -831,6 +841,14 @@ def _create_public_appointment_response(business_id):
         resource_id = values["resource_id"]
         idempotency_key = values["idempotency_key"]
 
+        terms_acceptance = {
+            "subject_type": "customer",
+            "subject_id": telefono,
+            "channel": "api_reservar",
+            "terms_version": values["terms_version"],
+            "ip_address": get_client_ip(),
+            "user_agent": request.headers.get("User-Agent"),
+        }
         resultado = create_appointment(
             customer_name=nombre,
             phone=telefono,
@@ -841,6 +859,7 @@ def _create_public_appointment_response(business_id):
             email=email or None,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            terms_acceptance=terms_acceptance,
         )
 
         # ----------------------------------------------------

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import app as application
+from services.legal_acceptance import TERMS_VERSION
 
 
 class TestLandingPage(unittest.TestCase):
@@ -233,6 +234,8 @@ class TestWizardConfirmation(unittest.TestCase):
                         "servicio": "Corte",
                         "fecha": "2025-12-31",
                         "hora": "10:00",
+                        "terms_accepted": True,
+                        "terms_version": TERMS_VERSION,
                     },
                 )
                 self.assertEqual(response.status_code, 201)
@@ -290,6 +293,8 @@ class TestWizardConfirmation(unittest.TestCase):
             "servicio": "Corte",
             "fecha": "2025-12-31",
             "hora": "10:00",
+            "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         payload.update(overrides)
         return payload
@@ -507,6 +512,8 @@ class TestWizardRateLimiting(unittest.TestCase):
                 "servicio": "Corte",
                 "fecha": "2025-12-31",
                 "hora": "10:00",
+                "terms_accepted": True,
+                "terms_version": TERMS_VERSION,
             },
         )
 

@@ -35,6 +35,7 @@ import pytest
 import app as application
 import database.database as database
 from services import appointments
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 BUSINESS_SLUG = "el-corte"
@@ -91,6 +92,8 @@ class _CasoFuncional(unittest.TestCase, PostgreSQLTestCase):
             "servicio": "Corte",
             "fecha": fecha,
             "hora": hora,
+            "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         payload.update(extra)
         return payload
@@ -169,6 +172,8 @@ class _CasoFuncional(unittest.TestCase, PostgreSQLTestCase):
             "idempotency_key": f"test-{time.time_ns()}",
             honeypot_field: "",
             "form_rendered_at": rendered_at,
+            "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         payload.update(extra)
         return client.post(f"/b/{self.BUSINESS_SLUG}/reservar/confirmar", json=payload)
@@ -309,6 +314,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -332,6 +339,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     honeypot_field: "",
                     # Válido como entero, pero NO emitido por esta sesión.
                     "form_rendered_at": str(int(time.time()) + 3600),
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -354,6 +363,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": "no-es-un-timestamp",
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -375,6 +386,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "fecha": fecha,
                     "hora": slots[0],
                     honeypot_field: "",
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -400,6 +413,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -427,6 +442,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
             segunda = client.post(
@@ -440,6 +457,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                     "idempotency_key": "clave-reintento-legitimo",
                 },
             )
@@ -476,6 +495,8 @@ class TestTiempoMinimoDeEnvio(_CasoFuncional):
                     "hora": slots[0],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 
@@ -913,6 +934,8 @@ class TestFalloDeBackendNoDesactivaLaProteccion(_CasoFuncional):
                     "hora": slots[maximo],
                     honeypot_field: "",
                     "form_rendered_at": rendered_at,
+                    "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 

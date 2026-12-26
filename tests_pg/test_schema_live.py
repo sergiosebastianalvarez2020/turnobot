@@ -71,6 +71,7 @@ EXPECTED_TABLES = {
     "roles",
     "sessions",
     "services",
+    "terms_acceptances",
     "trusted_devices",
     "users",
     "weekly_schedules",

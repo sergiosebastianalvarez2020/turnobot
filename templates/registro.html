@@ -234,6 +234,15 @@
                        placeholder="Ej: dueño@negocio.com" autocomplete="email">
             </div>
 
+            <div class="form-group" style="display:flex;align-items:flex-start;gap:10px;">
+                <input type="checkbox" id="terms_accepted" name="terms_accepted" value="1" required
+                       style="width:auto;margin-top:3px;flex:0 0 auto;">
+                <label for="terms_accepted" style="text-transform:none;letter-spacing:0;font-weight:500;font-size:13px;line-height:1.4;margin-bottom:0;">
+                    Acepto los <a href="{{ url_for('terms') }}" target="_blank" rel="noopener">Términos y condiciones</a> (v{{ terms_version or '2026-12-26' }}) y tomé conocimiento de la <a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Política de privacidad</a>.
+                </label>
+                <input type="hidden" name="terms_version" value="{{ terms_version or '2026-12-26' }}">
+            </div>
+
             <button type="submit" class="btn">Enviar solicitud</button>
         </form>
 

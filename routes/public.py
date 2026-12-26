@@ -56,6 +56,26 @@ def _identity_verification_enabled(business_id):
         conn.close()
 
 
+def privacy():
+    """Política de privacidad pública, sin autenticación."""
+    from services.legal_acceptance import PRIVACY_EFFECTIVE_DATE, PRIVACY_VERSION
+
+    return render_template(
+        "privacidad.html",
+        privacy_effective_date=PRIVACY_EFFECTIVE_DATE,
+        privacy_version=PRIVACY_VERSION,
+    )
+
+
+def terms():
+    """Términos y condiciones públicos, sin autenticación."""
+    from services.legal_acceptance import TERMS_EFFECTIVE_DATE, TERMS_VERSION
+
+    return render_template(
+        "terminos.html", terms_effective_date=TERMS_EFFECTIVE_DATE, terms_version=TERMS_VERSION
+    )
+
+
 def index():
     """Landing comercial de TurnoBot.
 
@@ -343,6 +363,7 @@ def _wizard_booking_resource_id(resource_id_raw):
 
 def _validate_wizard_booking_payload(data, business_id):
     from database.database import get_active_services_scoped
+    from services.legal_acceptance import validate_terms_acceptance
     from services.notifications import notifications_enabled
 
     nombre = (data.get("nombre") or "").strip()
@@ -356,6 +377,13 @@ def _validate_wizard_booking_payload(data, business_id):
     field_error = _wizard_booking_field_error(nombre, telefono, email, servicio, fecha, hora)
     if field_error is not None:
         return None, field_error
+
+    terms_ok, terms_error = validate_terms_acceptance(data)
+    if not terms_ok:
+        return None, (
+            jsonify({"success": False, "code": "terms_required", "error": terms_error}),
+            400,
+        )
 
     abuse_check = enforce_public_booking_abuse_checks(data, telefono, email, business_id)
     if abuse_check is not None:
@@ -399,6 +427,7 @@ def _validate_wizard_booking_payload(data, business_id):
             "hora": hora,
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
+            "terms_version": data.get("terms_version", "").strip(),
         },
         None,
     )
@@ -505,6 +534,14 @@ def _handle_wizard_booking_post(data, business_id, application):
     if error:
         return error
 
+    terms_acceptance = {
+        "subject_type": "customer",
+        "subject_id": values["telefono"],
+        "channel": "wizard",
+        "terms_version": values["terms_version"],
+        "ip_address": get_client_ip(),
+        "user_agent": request.headers.get("User-Agent"),
+    }
     resultado = create_appointment(
         customer_name=values["nombre"],
         phone=values["telefono"],
@@ -516,6 +553,7 @@ def _handle_wizard_booking_post(data, business_id, application):
         resource_id=values["resource_id"],
         idempotency_key=values["idempotency_key"],
         verification_id=_current_verification_id(business_id),
+        terms_acceptance=terms_acceptance,
     )
 
     if not resultado.get("success"):

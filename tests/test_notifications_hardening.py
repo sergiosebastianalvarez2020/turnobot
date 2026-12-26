@@ -33,6 +33,7 @@ import database.database as database
 import scripts.retry_failed_notifications as retry_runner
 from database.database import list_failed_notifications_scoped
 from services import appointments, notifications
+from services.legal_acceptance import TERMS_VERSION
 from services.notifications import BUSINESS_CONFIRMATION, CONFIRMATION, send_confirmation_email
 from tests._pg_compat import PostgreSQLTestCase
 
@@ -331,6 +332,8 @@ class TestReservaNotificationLog(NotificationsHardeningBase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "email": "ana@example.com",
+            "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         payload.update(extra)
         return payload

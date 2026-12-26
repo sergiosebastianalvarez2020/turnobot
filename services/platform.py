@@ -19,6 +19,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 # Re-export: helpers de datos de plataforma usados desde app.py
 from database.database import (  # noqa: F401
+    BusinessProvisioningRejected,
     _reset_timestamp,
     consume_invitation_atomically,
     consume_password_reset_token,
@@ -146,7 +147,7 @@ def establish_platform_session(platform_user_id, token, expires_at_iso):
 # ============================================================
 
 
-def provision_business(name, slug, owner_email):
+def provision_business(name, slug, owner_email, terms_acceptance=None):
     """Crea un negocio PENDIENTE DE APROBACIÓN con owner pendiente (active=0).
 
     El negocio nace active=0, pending=1 y NO se genera invitación en este paso:
@@ -156,8 +157,10 @@ def provision_business(name, slug, owner_email):
     Devuelve {"success", "reason", "business_id", "slug", "user_id", "pending"}.
     """
     try:
-        result = create_business_with_owner(name, owner_email, password=None, slug=slug)
-    except ValueError as error:
+        result = create_business_with_owner(
+            name, owner_email, password=None, slug=slug, terms_acceptance=terms_acceptance
+        )
+    except BusinessProvisioningRejected as error:
         return {"success": False, "reason": str(error)}
     return {
         "success": True,
@@ -231,7 +234,7 @@ def _find_owner(business_id):
     return None
 
 
-def accept_invitation(business_id, token, password):
+def accept_invitation(business_id, token, password, terms_acceptance=None):
     """El owner establece su contraseña y la invitación queda invalidada.
 
     Devuelve {"success": bool, "reason": str|None, "user_id": int|None}.
@@ -239,7 +242,10 @@ def accept_invitation(business_id, token, password):
     if not password or len(password) < 12:
         return {"success": False, "reason": "weak_password", "user_id": None}
     user_id = consume_invitation_atomically(
-        business_id, hash_token(token), generate_password_hash(password)
+        business_id,
+        hash_token(token),
+        generate_password_hash(password),
+        terms_acceptance=terms_acceptance,
     )
     if user_id is None:
         return {"success": False, "reason": "invalid_token", "user_id": None}

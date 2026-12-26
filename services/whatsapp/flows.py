@@ -289,6 +289,22 @@ def _confirm_step(
             business_id, date_str, service_name, "El horario seleccionado no es válido."
         )
 
+    from services.legal_acceptance import optional_terms_acceptance
+
+    terms_acceptance, terms_error = optional_terms_acceptance(
+        data,
+        subject_type="customer",
+        subject_id=str(session.get("sender_phone") or session.get("sender_bsuid") or "unknown"),
+        channel="whatsapp_flow",
+    )
+    if terms_error is not None:
+        return _datetime_error_response(
+            business_id,
+            date_str,
+            service_name,
+            "Debés aceptar los Términos y Condiciones vigentes para continuar.",
+        )
+
     result = create_appointment(
         customer_name=customer_name,
         phone=session.get("sender_phone"),
@@ -301,6 +317,7 @@ def _confirm_step(
         idempotency_key=session["idempotency_key"],
         external_customer_id=session.get("sender_bsuid"),
         authenticated_customer_id=session.get("authenticated_customer_id"),
+        terms_acceptance=terms_acceptance,
     )
     if not result.get("success"):
         return _datetime_error_response(

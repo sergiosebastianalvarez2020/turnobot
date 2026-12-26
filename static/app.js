@@ -2264,6 +2264,45 @@ emailInput.autocomplete =
 
 emailInput.required =
     NOTIFICATIONS_ENABLED;
+
+    const termsWrap =
+        document.createElement("label");
+    termsWrap.className =
+        "terms-consent-label";
+    termsWrap.style.display =
+        "flex";
+    termsWrap.style.alignItems =
+        "flex-start";
+    termsWrap.style.gap =
+        "8px";
+    termsWrap.style.fontSize =
+        "12px";
+    termsWrap.style.lineHeight =
+        "1.4";
+    termsWrap.style.margin =
+        "8px 0";
+
+    const termsInput =
+        document.createElement("input");
+    termsInput.type =
+        "checkbox";
+    termsInput.checked =
+        false;
+    termsInput.required =
+        true;
+    termsInput.style.width =
+        "auto";
+    termsInput.style.marginTop =
+        "3px";
+
+    const termsText =
+        document.createElement("span");
+    termsText.innerHTML =
+        'Acepto los <a href="/terminos" target="_blank" rel="noopener">Términos y condiciones</a> (v2026-12-26) y tomé conocimiento de la <a href="/privacidad" target="_blank" rel="noopener">Política de privacidad</a>.';
+
+    termsWrap.appendChild(termsInput);
+    termsWrap.appendChild(termsText);
+
     // ========================================================
     // CONFIRMAR
     // ========================================================
@@ -2755,6 +2794,19 @@ async function loadTimes(
                 return;
             }
 
+            if (!termsInput.checked) {
+
+                addMessage(
+                    "Debés aceptar los Términos y Condiciones vigentes para confirmar tu reserva.",
+                    "bot",
+                    "error"
+                );
+
+                termsInput.focus();
+
+                return;
+            }
+
 
             confirmButton.disabled =
                 true;
@@ -2796,6 +2848,10 @@ async function loadTimes(
                                         fecha,
 
                                         hora,
+
+                                        terms_accepted: true,
+
+                                        terms_version: "2026-12-26",
 
                                         idempotency_key:
                                             getBookingIdempotencyKey(
@@ -3023,6 +3079,8 @@ async function loadTimes(
     bubble.appendChild(emailLabel);
 
     bubble.appendChild(emailInput);
+
+    bubble.appendChild(termsWrap);
 
     bubble.appendChild(confirmButton);
 

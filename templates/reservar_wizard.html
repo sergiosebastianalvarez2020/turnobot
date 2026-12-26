@@ -352,6 +352,8 @@
         .loading-overlay.show {
             display: block;
         }
+        .privacy-footer { text-align: center; padding: 1rem; overflow-wrap: anywhere; }
+        .privacy-footer a { color: inherit; text-decoration: underline; }
     </style>
 </head>
 
@@ -547,6 +549,13 @@
                 <input type="hidden" name="{{ honeypot_field }}" id="honeypotFieldStep4" value="" tabindex="-1" aria-hidden="true">
                 <input type="hidden" name="form_rendered_at" id="formRenderedAtStep4" value="{{ form_rendered_at or '' }}">
                 {% endif %}
+                <div class="terms-consent-row" style="margin-top:16px;display:flex;align-items:flex-start;gap:10px;">
+                    <input type="checkbox" id="termsAccepted" name="terms_accepted" value="1" style="width:auto;margin-top:3px;flex:0 0 auto;">
+                    <label for="termsAccepted" style="font-size:13px;line-height:1.4;">
+                        Acepto los <a href="{{ url_for('terms') }}" target="_blank" rel="noopener">Términos y condiciones</a> (v{{ terms_version or '2026-12-26' }}) y tomé conocimiento de la <a href="{{ url_for('privacy') }}" target="_blank" rel="noopener">Política de privacidad</a>.
+                    </label>
+                    <input type="hidden" id="termsVersion" name="terms_version" value="{{ terms_version or '2026-12-26' }}">
+                </div>
             </div>
             <div class="wizard-actions">
                 <button type="button" class="btn btn-secondary" onclick="prevStep(3)">
@@ -558,6 +567,8 @@
             </div>
         </div>
     </div>
+
+    <footer class="privacy-footer"><a href="{{ url_for('privacy') }}">Política de privacidad</a> · <a href="{{ url_for('terms') }}">Términos y condiciones</a></footer>
 
     <script src="{{ url_for('static', filename='landing.js') }}"></script>
     <script>

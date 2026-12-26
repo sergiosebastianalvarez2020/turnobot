@@ -95,6 +95,8 @@ def forgot_password():
 
 
 def _handle_registro_submission():
+    from services.legal_acceptance import TERMS_VERSION, validate_terms_acceptance
+
     business_name = (request.form.get("business_name", "") or "").strip()
     slug = (request.form.get("slug", "") or "").strip().lower()
     owner_email = (request.form.get("owner_email", "") or "").strip().lower()
@@ -105,10 +107,30 @@ def _handle_registro_submission():
     if not is_valid_email(owner_email):
         return redirect(url_for("registro", error=" Ingresá un email válido."))
 
+    terms_ok, terms_error = validate_terms_acceptance(request.form)
+    if not terms_ok:
+        return redirect(url_for("registro", error=f" {terms_error}"))
+
+    terms_acceptance = {
+        "subject_type": "business_owner",
+        "subject_id": owner_email,
+        "channel": "registro",
+        "terms_version": TERMS_VERSION,
+        "ip_address": get_client_ip(),
+        "user_agent": request.headers.get("User-Agent"),
+    }
     try:
-        result = platform_service.provision_business(business_name, slug or None, owner_email)
+        result = platform_service.provision_business(
+            business_name, slug or None, owner_email, terms_acceptance=terms_acceptance
+        )
     except Exception:
-        return redirect(url_for("registro", sent="1"))
+        current_app.logger.error("No se pudo persistir el registro y su aceptación legal")
+        return redirect(
+            url_for(
+                "registro",
+                error=" No se pudo completar el registro. Intentá nuevamente en unos minutos.",
+            )
+        )
 
     if not result["success"]:
         return redirect(url_for("registro", sent="1"))
@@ -139,13 +161,21 @@ def registro():
             )
         return _handle_registro_submission()
 
+    from services.legal_acceptance import TERMS_VERSION
+
     error = request.args.get("error")
     sent = request.args.get("sent") == "1"
     settings = get_business_settings()
     business_name = (
         settings["business_name"] if settings and settings["business_name"] else "TurnoBot"
     )
-    return render_template("registro.html", business_name=business_name, sent=sent, error=error)
+    return render_template(
+        "registro.html",
+        business_name=business_name,
+        sent=sent,
+        error=error,
+        terms_version=TERMS_VERSION,
+    )
 
 
 def reset_password(token):

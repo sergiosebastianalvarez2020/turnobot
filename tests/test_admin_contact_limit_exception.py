@@ -24,6 +24,7 @@ from werkzeug.security import generate_password_hash
 
 import app as application
 import database.database as database
+from services.legal_acceptance import TERMS_VERSION
 
 TELEFONO_SHARED = "3838439222"
 
@@ -157,6 +158,8 @@ class TestExcepcionAdminDelCupo(unittest.TestCase):
                 "servicio": "Corte",
                 "fecha": self._fecha[0],
                 "hora": hora,
+                "terms_accepted": True,
+                "terms_version": TERMS_VERSION,
             },
         )
 

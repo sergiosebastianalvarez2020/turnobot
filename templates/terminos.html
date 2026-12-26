@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Términos y condiciones | TurnoBot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='marketing.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='privacy.css') }}">
+</head>
+<body class="marketing-theme">
+    <a class="marketing-skip-link" href="#contenido">Saltar al contenido</a>
+    <header class="marketing-header">
+        <a class="marketing-logo" href="{{ url_for('index') }}">TurnoBot</a>
+        <a href="{{ url_for('privacy') }}">Política de privacidad</a>
+        <a href="{{ url_for('index') }}">Volver al inicio</a>
+    </header>
+    <main id="contenido" class="privacy-content">
+        <h1>Términos y condiciones de uso</h1>
+        <p><strong>Fecha de vigencia:</strong> {{ terms_effective_date }} · <strong>Versión:</strong> {{ terms_version }}</p>
+        <p>Estos términos regulan el acceso y uso de la plataforma TurnoBot por parte de los comercios adheridos y de las personas que consultan disponibilidad o gestionan turnos a través de sus páginas públicas.</p>
+
+        <section id="titular">
+            <h2>1. Titular de la plataforma y canal oficial</h2>
+            <p><strong>Responsable legal:</strong> Sebastián Álvarez (persona física).</p>
+            <p><strong>Domicilio:</strong> General Roca 76, Belén, Catamarca, Argentina.</p>
+            <p><strong>Correo oficial de soporte y derechos sobre datos personales:</strong> <a href="mailto:turnobot.sistema@gmail.com">turnobot.sistema@gmail.com</a>.</p>
+            <p>Las comunicaciones formales, consultas de soporte técnico y solicitudes vinculadas a datos personales se reciben en el correo oficial indicado. El uso de la plataforma implica la lectura de estos términos y de la <a href="{{ url_for('privacy') }}">Política de privacidad</a>.</p>
+        </section>
+
+        <nav aria-label="Contenido de los términos">
+            <a href="#titular">Titular y contacto</a>
+            <a href="#alcance">Objeto y alcance</a>
+            <a href="#responsabilidades">Responsabilidades</a>
+            <a href="#uso-reservas">Reservas y uso aceptable</a>
+            <a href="#integraciones">Integraciones y IA</a>
+            <a href="#ley">Legislación y reclamos</a>
+        </nav>
+
+        <section id="alcance">
+            <h2>2. Objeto y alcance del servicio</h2>
+            <p>TurnoBot ofrece herramientas tecnológicas para que cada comercio publique su agenda, muestre horarios disponibles, reciba reservas, gestione reprogramaciones o cancelaciones y habilite integraciones opcionales como Google Calendar o canales de avisos.</p>
+            <p>TurnoBot provee la infraestructura de software y no presta los servicios profesionales, médicos, estéticos, técnicos ni comerciales ofrecidos por cada negocio.</p>
+        </section>
+
+        <section id="responsabilidades">
+            <h2>3. Delimitación de responsabilidades</h2>
+            <p>Las partes asumen obligaciones diferenciadas conforme a su rol efectivo y a la legislación argentina aplicable, sin que ninguna disposición de este documento implique renuncia a derechos irrenunciables ni exención frente a dolo o culpa grave.</p>
+            <h3>TurnoBot (Sebastián Álvarez)</h3>
+            <ul>
+                <li>Administra la plataforma tecnológica con diligencia técnica razonable, controles de acceso por comercio, validaciones transaccionales y medidas de seguridad acordes al servicio.</li>
+                <li>Procura la continuidad operativa de la aplicación, aunque no garantiza disponibilidad ininterrumpida frente a mantenimientos programados, fallas de conectividad o interrupciones de proveedores externos.</li>
+                <li>No asume responsabilidad por el cumplimiento, calidad, puntualidad, precios, cancelaciones o facturación de los servicios prestados por los comercios, ni por información inexacta cargada por estos o por sus clientes.</li>
+            </ul>
+            <h3>Comercios adheridos</h3>
+            <ul>
+                <li>Son responsables exclusivos de la veracidad de sus datos comerciales, horarios, servicios, precios, políticas de atención, cancelación o señas, y de la prestación efectiva de los turnos confirmados.</li>
+                <li>Actúan como responsables frente a sus clientes por el tratamiento de datos que administran en su agenda y por cualquier gestión realizada fuera de TurnoBot (atención presencial, telefónica, WhatsApp o calendario externo).</li>
+                <li>Deben custodiar sus credenciales de acceso, configurar lícitamente las integraciones que decidan habilitar y atender los reclamos o pedidos de sus clientes vinculados a sus turnos.</li>
+            </ul>
+            <h3>Clientes y personas usuarias</h3>
+            <ul>
+                <li>Deben brindar datos de contacto veraces y actualizados al solicitar un turno, revisar el resumen antes de confirmar y conservar su enlace o código de gestión para reprogramar o cancelar.</li>
+                <li>Deben utilizar la plataforma de buena fe, absteniéndose de automatizar consultas abusivas, intentar eludir límites técnicos o ingresar datos sensibles innecesarios o de terceros sin autorización en campos libres.</li>
+            </ul>
+        </section>
+
+        <section id="uso-reservas">
+            <h2>4. Reservas, confirmaciones y uso aceptable</h2>
+            <p>Una consulta en el chat o una selección parcial de horario no constituye una reserva confirmada. La creación, reprogramación o cancelación de un turno se perfecciona únicamente mediante la confirmación expresa en el formulario o endpoint nativo correspondiente, previa aceptación explícita y versionada de estos Términos y Condiciones, y queda sujeta a la validación de disponibilidad vigente al momento de confirmarse.</p>
+            <p>La gestión de un turno existente requiere el enlace o token de gestión válido emitido para esa reserva. TurnoBot puede aplicar límites de frecuencia o verificación de contacto configurados por el comercio para prevenir abusos.</p>
+        </section>
+
+        <section id="integraciones">
+            <h2>5. Integraciones externas y asistente</h2>
+            <p>La conexión con Google Calendar es voluntaria para cada comercio y puede desconectarse desde la configuración de agenda, conforme a los alcances y límites detallados en la <a href="{{ url_for('privacy') }}#google-calendar">Política de privacidad</a>. El funcionamiento de integraciones de terceros (Google, correo SMTP, WhatsApp o proveedores de IA) depende también de la disponibilidad y condiciones de esos servicios externos.</p>
+            <p>Las consultas de disponibilidad y operaciones de agenda se resuelven localmente sin enviar intervalos de calendario ni historiales de chat a modelos de IA externos. Para consultas generales fuera de flujos locales, el asistente utiliza proveedores de IA sobre el mensaje actual ingresado por la persona usuaria; sus respuestas tienen carácter informativo y no reemplazan la confirmación nativa de un turno.</p>
+        </section>
+
+        <section id="ley">
+            <h2>6. Datos personales, legislación aplicable y reclamos</h2>
+            <p>El tratamiento de datos personales y el ejercicio de los derechos de acceso, rectificación, actualización y supresión previstos en la Ley 25.326 se rigen por la <a href="{{ url_for('privacy') }}">Política de privacidad</a> y pueden canalizarse a través de <a href="mailto:turnobot.sistema@gmail.com">turnobot.sistema@gmail.com</a>.</p>
+            <p>Estos términos se rigen por las leyes de la República Argentina. Las disposiciones sobre delimitación de responsabilidad se interpretan en armonía con el Código Civil y Comercial de la Nación, la Ley 25.326 de Protección de los Datos Personales y la Ley 24.240 de Defensa del Consumidor cuando resulte aplicable, sin restringir las vías administrativas o judiciales que correspondan por ley.</p>
+        </section>
+    </main>
+    <footer class="marketing-footer"><a class="marketing-logo" href="{{ url_for('index') }}">TurnoBot</a><a href="{{ url_for('privacy') }}">Política de privacidad</a><a href="#contenido">Volver arriba</a></footer>
+</body>
+</html>

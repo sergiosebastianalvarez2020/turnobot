@@ -216,6 +216,16 @@ def _handle_nfm_reply(
 
     appointment_id = session.get("appointment_id")
     if appointment_id is None:
+        from services.legal_acceptance import optional_terms_acceptance
+
+        terms_acceptance, terms_error = optional_terms_acceptance(
+            data,
+            subject_type="customer",
+            subject_id=str(sender_phone or sender_bsuid or "unknown"),
+            channel="whatsapp_flow",
+        )
+        if terms_error is not None:
+            return
         result = create_appointment(
             customer_name=str(data.get("customer_name") or "Cliente WhatsApp").strip(),
             phone=sender_phone,
@@ -227,6 +237,7 @@ def _handle_nfm_reply(
             resource_id=data.get("resource_id"),
             idempotency_key=session["idempotency_key"],
             external_customer_id=sender_bsuid,
+            terms_acceptance=terms_acceptance,
         )
         if not result.get("success"):
             return

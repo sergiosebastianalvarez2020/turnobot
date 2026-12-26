@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import re
 import secrets
 import sqlite3
@@ -21,6 +22,7 @@ from database.database import (
 from email_validation import is_valid_email
 from services.calendar_availability import calendar_availability
 
+logger = logging.getLogger(__name__)
 DEFAULT_TIMEZONE = "America/Argentina/Buenos_Aires"
 _BUSINESS_ID_REQUIRED = "business_id es obligatorio"
 _BEGIN_IMMEDIATE = "BEGIN IMMEDIATE"
@@ -999,7 +1001,6 @@ def _insert_appointment_row(connection, draft: AppointmentDraft):
             draft.resolved_customer_id,
         ),
     )
-    connection.commit()
     return cursor.lastrowid, management_token
 
 
@@ -1028,9 +1029,40 @@ def _build_appointment_result(
     return result
 
 
-def _insert_and_build_result(connection, draft: AppointmentDraft, identity_resolution=None):
+def _insert_and_build_result(
+    connection, draft: AppointmentDraft, identity_resolution=None, terms_acceptance=None
+):
     """Inserta el turno y devuelve la respuesta completa (frontera de `create_appointment`)."""
     appointment_id, management_token = _insert_appointment_row(connection, draft)
+    if terms_acceptance is not None:
+        try:
+            from services.legal_acceptance import (
+                PRIVACY_VERSION,
+                TERMS_VERSION,
+                record_terms_acceptance,
+            )
+
+            record_terms_acceptance(
+                terms_acceptance.get("subject_type", "customer"),
+                terms_acceptance.get("subject_id")
+                or draft.normalized_phone
+                or draft.clean_external_id
+                or draft.customer_email
+                or "unknown",
+                business_id=draft.business_id,
+                appointment_id=appointment_id,
+                channel=terms_acceptance.get("channel", "api_reservar"),
+                terms_version=terms_acceptance.get("terms_version", TERMS_VERSION),
+                privacy_version=terms_acceptance.get("privacy_version", PRIVACY_VERSION),
+                ip_address=terms_acceptance.get("ip_address"),
+                user_agent=terms_acceptance.get("user_agent"),
+                connection=connection,
+            )
+        except Exception:
+            connection.rollback()
+            logger.exception("No se pudo registrar la aceptación legal del turno")
+            return _booking_error("legal_acceptance_failed")
+    connection.commit()
     return _build_appointment_result(appointment_id, management_token, draft, identity_resolution)
 
 
@@ -1162,6 +1194,7 @@ def create_appointment(
     external_customer_id=None,
     verification_id=None,
     authenticated_customer_id=None,
+    terms_acceptance=None,
 ):
     """
     Crea un turno.
@@ -1361,7 +1394,10 @@ def create_appointment(
                 resolved_customer_id=resolved_customer_id,
             )
             return _insert_and_build_result(
-                connection, draft, identity_resolution=identity_resolution
+                connection,
+                draft,
+                identity_resolution=identity_resolution,
+                terms_acceptance=terms_acceptance,
             )
 
         except sqlite3.IntegrityError:

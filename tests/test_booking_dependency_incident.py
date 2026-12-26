@@ -11,6 +11,7 @@ import pytest
 
 from database.database import get_connection
 from services import google_calendar_outbox
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 
@@ -45,6 +46,8 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
             servicio="Corte",
             fecha=day.isoformat(),
             hora="09:00",
+            terms_accepted=True,
+            terms_version=TERMS_VERSION,
             idempotency_key="dependency-incident-replay",
         )
         endpoint = "/b/el-corte/api/reservar"
@@ -107,6 +110,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
                 expect(modal).to_be_visible()
                 modal.locator('input[type="text"]').fill("Cliente Prueba")
                 modal.locator('input[type="tel"]').fill("3838439222")
+                modal.locator('input[type="checkbox"]').check()
                 with page.expect_response(
                     lambda r: "/api/reservar" in r.url and r.request.method == "POST"
                 ) as response:
