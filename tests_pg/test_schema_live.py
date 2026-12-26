@@ -37,6 +37,7 @@ EXPECTED_TABLES = {
     "business_whatsapp_settings",
     "contact_verifications",
     "conversation_analytics",
+    "conversation_flow_state",
     "conversation_messages",
     "conversation_sessions",
     "customer_channels",
@@ -112,6 +113,36 @@ def test_pk_de_appointments(pg_test_database):
         ).fetchall()
     assert len(rows) == 1
     assert rows[0][0] == "appointments_pkey"
+
+
+def test_estado_conversacion_tiene_columnas_y_claves_compuestas(pg_test_database):
+    with connect_autocommit(pg_test_database) as conn:
+        columns = conn.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = 'conversation_flow_state'"
+        ).fetchall()
+        constraints = conn.execute(
+            "SELECT contype, pg_get_constraintdef(oid) FROM pg_constraint "
+            "WHERE conrelid = 'conversation_flow_state'::regclass"
+        ).fetchall()
+    assert {row[0] for row in columns} == {
+        "business_id",
+        "session_id",
+        "intent",
+        "pending",
+        "service_id",
+        "resource_id",
+        "local_date",
+        "local_time",
+        "revision",
+        "expires_at",
+    }
+    definitions = {(kind, "".join(definition.split())) for kind, definition in constraints}
+    assert ("p", "PRIMARYKEY(business_id,session_id)") in definitions
+    assert (
+        "f",
+        "FOREIGNKEY(business_id,session_id)REFERENCESconversation_sessions(business_id,id)ONDELETECASCADE",
+    ) in definitions
 
 
 def test_fks_de_appointments(pg_test_database):

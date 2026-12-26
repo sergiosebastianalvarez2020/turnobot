@@ -153,8 +153,8 @@ python -m pytest tests/visual/test_conversation_flow_browser.py tests/visual/tes
 4 passed, 0 fallos/errores/omisiones
 ```
 
-Ruff check y formato: los ocho Python modificados en esta ampliación aprobados.
-MyPy: 76 archivos configurados, incluidos esos ocho. Se comprueban los cuerpos
+Ruff check y formato: los nueve Python modificados en esta ampliación aprobados.
+MyPy: 77 archivos configurados, incluidos esos nueve. Se comprueban los cuerpos
 del código nuevo de flujo/almacenamiento y las anotaciones de los nuevos helpers
 de rutas, además del alcance reforzado previo de #91. No se afirma tipado estricto
 de todos los módulos anteriores; sus límites constan en la auditoría anterior.
@@ -162,3 +162,9 @@ de todos los módulos anteriores; sus límites constan en la auditoría anterior
 Una selección local más amplia incluyó grupos antiguos que requieren PostgreSQL
 y fue interrumpida al acumular omisiones, sin presentarla como aprobada. La CI
 integral es la evidencia final para esas variantes y la suite completa.
+
+La primera CI de esta ampliación (`2f1023c`, run `51964695850`) registró 224
+aprobadas y una fallida en `tests_pg`, sin omisiones ni errores: el inventario
+cerrado de tablas no incluía aún `conversation_flow_state`. Se actualizó el
+contrato y se añadió una comprobación explícita de columnas, PK y FK compuestas.
+Esa ejecución fallida no se presenta como validación integral aprobada.

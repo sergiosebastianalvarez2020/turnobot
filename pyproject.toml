@@ -79,6 +79,7 @@ files = [
     "services/conversation_flow_store.py",
     "routes/public_api.py",
     "tests/test_conversation_flow.py",
+    "tests_pg/test_schema_live.py",
     "tests/visual/test_conversation_flow_browser.py",
     "services/ai.py",
     "services/ai_router.py",
