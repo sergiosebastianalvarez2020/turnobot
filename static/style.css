@@ -898,6 +898,7 @@ body::after {
     color: var(--text-muted);
     font-size: 10px;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 4px;
@@ -1278,11 +1279,12 @@ body::after {
     }
 
     .app-footer {
-        flex: 0 0 42px;
+        flex: 0 0 auto;
         max-width: none;
-        padding: 14px 8px;
+        padding: 12px 8px;
         font-size: 10px;
-        white-space: nowrap;
+        white-space: normal;
+        line-height: 1.4;
     }
 }
 
