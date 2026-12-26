@@ -444,7 +444,11 @@ def test_management_native_confirmation_preserves_token_checks_and_closes_flow(
             (booked["appointment_id"],),
         ).fetchone()
         assert appointment["status"] == ("cancelled" if intent == "cancel" else "confirmed")
-        assert appointment["appointment_time"] == ("09:00" if intent == "cancel" else "12:00")
+        raw_time = appointment["appointment_time"]
+        appointment_time = (
+            raw_time.strftime("%H:%M") if hasattr(raw_time, "strftime") else str(raw_time)[:5]
+        )
+        assert appointment_time == ("09:00" if intent == "cancel" else "12:00")
         messages = db.execute("SELECT content FROM conversation_messages").fetchall()
         assert all(booked["management_token"] not in row["content"] for row in messages)
     assert visitor_token(client, business) == token
