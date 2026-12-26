@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from services.ai_config import get_ai_provider_by_name, get_decrypted_api_key, list_ai_providers
+from services.ai_data_boundary import contains_local_agenda_data
 from services.ai_encryption import is_configured as encryption_is_configured
 from services.ai_providers.base import AIProvider, ProviderError, classify_provider_error
 from services.ai_providers.gemini import GeminiProvider
@@ -417,6 +418,8 @@ class AIProviderRouter:
             Tupla (respuesta_o_None, solicitudes_http, ProviderError|None).
             ``solicitudes_http`` suma los intentos de red reales de cada proveedor.
         """
+        if contains_local_agenda_data(contents):
+            return None, 0, ProviderError("data_policy", "LocalAgendaData")
         provider_list = self._build_provider_list()
         if not provider_list:
             return None, 0, ProviderError("unknown", "NoProvidersAvailable")

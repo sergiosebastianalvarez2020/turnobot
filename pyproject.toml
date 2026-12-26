@@ -75,6 +75,10 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/ai.py",
+    "services/ai_router.py",
+    "services/ai_data_boundary.py",
+    "tests/test_calendar_ai_isolation.py",
     "database/migration_window.py",
     "routes/agenda.py",
     "routes/register_agenda.py",

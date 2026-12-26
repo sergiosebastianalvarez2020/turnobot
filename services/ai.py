@@ -1470,27 +1470,13 @@ def execute_tool(name, arguments, business_id=None, session_id=None, idempotency
 
 
 def build_contents(conversation, message):
+    """Visual history is untrusted: it may contain locally rendered Calendar data.
 
-    contents = []
-
-    for item in conversation:
-        role = item.get("role")
-
-        content = item.get("content", "")
-
-        if role == "assistant":
-            role = "model"
-
-        if role not in ("user", "model"):
-            logger.warning("Rol desconocido descartado: %s", role)
-
-            continue
-
-        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=str(content))]))
-
-    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
-
-    return contents
+    Do not replay it, including after disconnecting Calendar or switching modes.
+    This deliberately applies to all businesses and to both user/assistant roles;
+    client flags and current connection state cannot establish historical provenance.
+    """
+    return [types.Content(role="user", parts=[types.Part.from_text(text=message)])]
 
 
 def truncate_history_by_total_chars(contents, max_total_chars=MAX_HISTORY_TOTAL_CHARS):
@@ -1892,10 +1878,6 @@ def _failed_mutation_response(tool_name, result, session_id, public_token):
         return None
     if result.get("success") is not False:
         return None
-    if result.get("reason") == "missing_management_token":
-        return {
-            "part": types.Part.from_function_response(name=tool_name, response={"result": result})
-        }
     if tool_name == "cancelar_turno":
         logger.info("CANCELACIÓN FALLIDA.")
         action = "cancelar"
@@ -1928,12 +1910,27 @@ def _invalid_mutation_response(tool_name, result, session_id, public_token):
 def _tool_result_response(
     tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
 ):
-    if (
-        tool_name == "buscar_turnos_cliente"
-        and result.get("success") is True
-        and not result.get("turnos")
-    ):
-        return {"return": (format_customer_appointments([]), session_id, public_token)}
+    # Terminal local rendering is unconditional: never send these results back
+    # to a model, even for empty/expired snapshots, lookup errors or tool batches.
+    if tool_name == "consultar_disponibilidad":
+        if result.get("success") is True:
+            slots = result.get("horarios_disponibles") or []
+            text = (
+                "Horarios disponibles: " + ", ".join(str(slot) for slot in slots) + "."
+                if slots
+                else "No hay horarios disponibles para esa consulta."
+            )
+            text += " Usá el selector de turnos para elegir y confirmar tu reserva."
+        else:
+            text = "No se pudo consultar la disponibilidad. Usá el selector de turnos o intentá nuevamente."
+        return {"return": (text, session_id, public_token)}
+    if tool_name == "buscar_turnos_cliente":
+        text = (
+            format_customer_appointments(result.get("turnos") or [])
+            if result.get("success") is True
+            else "No se pudieron consultar los turnos. Usá la opción Mis turnos con tu código de gestión."
+        )
+        return {"return": (text, session_id, public_token)}
     outcome = _reservation_result_response(
         tool_name, arguments, result, business_id, session_id, public_token
     )

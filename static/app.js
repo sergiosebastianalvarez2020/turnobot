@@ -4406,12 +4406,6 @@ async function sendMessage(
         true;
 
 
-    const history =
-        conversation.slice(
-            -MAX_HISTORY_MESSAGES
-        );
-
-
     const data =
         await withTyping(
             "Pensando...",
@@ -4430,10 +4424,7 @@ async function sendMessage(
                             JSON.stringify({
 
                                 message:
-                                    message,
-
-                                conversation:
-                                    history
+                                    message
 
                             })
                     },
