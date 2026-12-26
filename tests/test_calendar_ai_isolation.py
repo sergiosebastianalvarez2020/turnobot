@@ -1,7 +1,9 @@
 """Synthetic Calendar data must terminate locally, never enter model payloads."""
 
 import json
+import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 
 import httpx
@@ -108,7 +110,7 @@ def test_every_provider_receives_no_history_or_calendar_tool_result(
 
         def post(self, url, *, json, headers):
             payloads.append(json)
-            message = {"role": "assistant", "content": "Unsafe follow-up"}
+            message: dict[str, Any] = {"role": "assistant", "content": "Unsafe follow-up"}
             if len(payloads) == 1:
                 message = {
                     "role": "assistant",
@@ -163,7 +165,7 @@ def test_router_rejects_calendar_tool_payload_before_any_fallback(monkeypatch, s
     response, attempts, error = router.generate(contents, None, business_id=1)
     assert response is None
     assert attempts == 0
-    assert error.code == "LocalAgendaData"
+    assert error is not None and error.code == "LocalAgendaData"
     build.assert_not_called()
 
 
@@ -184,3 +186,172 @@ def test_other_ai_functions_still_return_text(isolated_ai, monkeypatch, provider
     with SimulatedAIProviders(provider_record(provider, 1)):
         text, *_ = ai.ask_ai("Qué servicios ofrecen", business_id=1)
     assert text == "Servicios del negocio"
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter", "cerebras"])
+def test_provider_retries_do_not_reintroduce_history(isolated_ai, monkeypatch, provider):
+    payloads = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+
+    def gemini_call(**kwargs):
+        payloads.append(kwargs["contents"])
+        if len(payloads) == 1:
+            raise TimeoutError("synthetic transient failure")
+        return tool_response()
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = gemini_call
+    monkeypatch.setattr(ai, "get_gemini_client", lambda **kwargs: client)
+    http_client = MagicMock()
+    http_client.__enter__.return_value = http_client
+
+    def post(url, *, json, headers):
+        payloads.append(json)
+        if len(payloads) == 1:
+            return httpx.Response(503, json={"error": {"type": "server_error"}})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "id": "retry",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "consultar_disponibilidad",
+                                        "arguments": '{"fecha":"2031-02-05"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    http_client.post.side_effect = post
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
+    with SimulatedAIProviders(provider_record(provider, 1)):
+        result, *_ = ai.ask_ai(
+            "Disponibilidad",
+            [{"role": "assistant", "content": "CALENDAR_RETRY_SENTINEL 18:47"}],
+            business_id=1,
+        )
+    assert "11:23" in result
+    assert len(payloads) == 2
+    wire = json.dumps(payloads, default=str)
+    assert "CALENDAR_RETRY_SENTINEL" not in wire
+    assert "18:47" not in wire
+    assert "11:23" not in wire
+
+
+def test_fallback_chain_only_receives_current_query(isolated_ai, monkeypatch):
+    from services.ai_providers.groq import CerebrasProvider, GroqProvider, OpenRouterProvider
+
+    payloads = []
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    client = MagicMock()
+
+    def gemini_call(**kwargs):
+        payloads.append(("gemini", kwargs["contents"]))
+        raise TimeoutError("synthetic")
+
+    client.models.generate_content.side_effect = gemini_call
+    monkeypatch.setattr(ai, "get_gemini_client", lambda **kwargs: client)
+    http_client = MagicMock()
+    http_client.__enter__.return_value = http_client
+
+    def post(url, *, json, headers):
+        payloads.append((url, json))
+        if url == CerebrasProvider()._chat_endpoint:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "id": "fallback",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "consultar_disponibilidad",
+                                            "arguments": '{"fecha":"2031-02-05"}',
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(503, json={"error": {"type": "server_error"}})
+
+    http_client.post.side_effect = post
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
+    records = [
+        provider_record(name, index, priority=index)
+        for index, name in enumerate(["gemini", "groq", "openrouter", "cerebras"], 1)
+    ]
+    with SimulatedAIProviders(*records):
+        result, *_ = ai.ask_ai(
+            "Disponibilidad",
+            [{"role": "assistant", "content": "CALENDAR_FALLBACK_SENTINEL 18:47"}],
+            business_id=1,
+        )
+    assert "11:23" in result
+    endpoints = {name for name, payload in payloads}
+    assert {
+        "gemini",
+        GroqProvider()._chat_endpoint,
+        OpenRouterProvider()._chat_endpoint,
+        CerebrasProvider()._chat_endpoint,
+    } <= endpoints
+    assert all(
+        "CALENDAR_FALLBACK_SENTINEL" not in json.dumps(payload, default=str)
+        and "11:23" not in json.dumps(payload, default=str)
+        for _, payload in payloads
+    )
+
+
+@pytest.mark.parametrize("tool", ["reservar_turno", "reprogramar_turno", "cancelar_turno"])
+@pytest.mark.parametrize("success", [True, False, None])
+def test_mutation_results_are_terminal_local_for_all_outcomes(
+    isolated_ai, monkeypatch, tool, success
+):
+    monkeypatch.setattr(
+        ai, "format_reservation_confirmation", lambda **kwargs: "Confirmación local"
+    )
+    monkeypatch.setattr(ai, "format_reschedule_confirmation", lambda **kwargs: "Confirmación local")
+    arguments = {
+        "nombre": "Synthetic",
+        "servicio": "Consulta",
+        "fecha": "2031-02-05",
+        "hora": "11:23",
+    }
+    result = {
+        "success": success,
+        "nueva_fecha": "2031-02-05",
+        "nueva_hora": "11:23",
+        "reason": "missing_management_token",
+    }
+    outcome = ai._tool_result_response(tool, arguments, result, 1, None, None, set())
+    assert "return" in outcome
+    assert "part" not in outcome
+
+
+def test_tool_batch_terminates_before_provider_can_receive_partial_results(
+    isolated_ai, monkeypatch
+):
+    calls = [
+        types.FunctionCall(name="consultar_recursos", args={}),
+        types.FunctionCall(name="consultar_disponibilidad", args={"fecha": "2031-02-05"}),
+    ]
+    monkeypatch.setattr(ai, "get_resources_scoped", lambda business_id: [])
+    result, parts = ai._execute_function_calls(calls, 1, None, None, None, set())
+    assert "11:23" in result[0]
+    assert parts is None

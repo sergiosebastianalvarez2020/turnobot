@@ -2045,7 +2045,7 @@ def _run_tool_iteration(
 def _run_tool_loop(
     response, contents, config, request_id, business_id, session_id, public_token, idempotency_key
 ):
-    confirmed_mutations = set()
+    confirmed_mutations: set[str] = set()
     for iteration in range(1, MAX_TOOL_ITERATIONS + 2):
         logger.info(
             "tool_loop request_id=%s business_id=%s iteration=%d",

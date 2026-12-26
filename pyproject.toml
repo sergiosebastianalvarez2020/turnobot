@@ -79,6 +79,9 @@ files = [
     "services/ai_router.py",
     "services/ai_data_boundary.py",
     "tests/test_calendar_ai_isolation.py",
+    "tests/test_google_calendar_hybrid.py",
+    "tests/test_ai_stage3.py",
+    "tests/visual/test_calendar_chat_boundary.py",
     "database/migration_window.py",
     "routes/agenda.py",
     "routes/register_agenda.py",
@@ -147,6 +150,17 @@ files = [
 # código permanece sin tipos hasta que se cubra (ver docs/adr/ADR-0005).
 # El runner PostgreSQL y su CLI se incluyen para que `python -m mypy` (el
 # comando de CI) los compruebe explícitamente junto a services/product.py.
+
+[[tool.mypy.overrides]]
+module = [
+    "services.ai",
+    "services.ai_router",
+    "services.ai_data_boundary",
+    "tests.test_calendar_ai_isolation",
+    "tests.test_google_calendar_hybrid",
+    "tests.visual.test_calendar_chat_boundary",
+]
+check_untyped_defs = true
 
 [[tool.mypy.overrides]]
 module = "services.product"
