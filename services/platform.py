@@ -19,6 +19,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 # Re-export: helpers de datos de plataforma usados desde app.py
 from database.database import (  # noqa: F401
+    BusinessProvisioningRejected,
     _reset_timestamp,
     consume_invitation_atomically,
     consume_password_reset_token,
@@ -159,7 +160,7 @@ def provision_business(name, slug, owner_email, terms_acceptance=None):
         result = create_business_with_owner(
             name, owner_email, password=None, slug=slug, terms_acceptance=terms_acceptance
         )
-    except ValueError as error:
+    except BusinessProvisioningRejected as error:
         return {"success": False, "reason": str(error)}
     return {
         "success": True,

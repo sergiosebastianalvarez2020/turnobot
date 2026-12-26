@@ -476,11 +476,15 @@ def _init_postgresql():
         connection.close()
 
 
+class BusinessProvisioningRejected(ValueError):
+    """Expected invalid input or duplicate, distinct from persistence failures."""
+
+
 def _provision_business_slug(connection, slug, base_slug):
     if slug is not None:
         if connection.execute("SELECT 1 FROM businesses WHERE slug = ?", (slug,)).fetchone():
             connection.rollback()
-            raise ValueError("slug ya existe")
+            raise BusinessProvisioningRejected("slug ya existe")
         return slug
     final_slug = base_slug
     suffix = 2
@@ -504,9 +508,14 @@ def _provision_business_owner(connection, name, email, password, pending, busine
         password_hash = generate_password_hash(password)
         active = True
     user_cursor = connection.execute(
-        "INSERT INTO users (email, password_hash, active) VALUES (?, ?, ?)",
+        """INSERT INTO users (email, password_hash, active) VALUES (?, ?, ?)
+           ON CONFLICT(email) DO NOTHING""",
         (email, password_hash, active),
     )
+    # Only an email conflict is an expected duplicate. Other constraints and
+    # persistence failures must propagate and roll back the whole provisioning.
+    if user_cursor.rowcount == 0:
+        raise BusinessProvisioningRejected("email ya existe")
     user_id = user_cursor.lastrowid
     owner_role = connection.execute("SELECT id FROM roles WHERE name = 'owner'").fetchone()
     connection.execute(
@@ -580,17 +589,17 @@ def create_business_with_owner(name, email, password=None, slug=None, terms_acce
     email = email.strip().lower() if isinstance(email, str) else ""
     password = password if isinstance(password, str) else None
     if not 2 <= len(name) <= 120:
-        raise ValueError("nombre de negocio inválido")
+        raise BusinessProvisioningRejected("nombre de negocio inválido")
     if not is_valid_email(email):
-        raise ValueError("email inválido")
+        raise BusinessProvisioningRejected("email inválido")
     pending = password is None
     if not pending and len(password) < 12:
-        raise ValueError("la contraseña debe tener al menos 12 caracteres")
+        raise BusinessProvisioningRejected("la contraseña debe tener al menos 12 caracteres")
 
     if slug is not None:
         slug = (slug or "").strip().lower()
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug):
-            raise ValueError("slug inválido")
+            raise BusinessProvisioningRejected("slug inválido")
     else:
         base_slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-") or "negocio"
 

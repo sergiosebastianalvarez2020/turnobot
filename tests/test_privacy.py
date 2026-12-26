@@ -1,6 +1,8 @@
 """Public privacy and terms access and rendered links without external services."""
 
+import sqlite3
 from html.parser import HTMLParser
+from unittest import mock
 
 import pytest
 from flask import render_template
@@ -447,6 +449,104 @@ def test_business_provisioning_rolls_back_when_acceptance_fails(sqlite_temp_db):
                 "SELECT COUNT(*) FROM users WHERE email = ?", ("fallido@example.com",)
             ).fetchone()[0]
             == 0
+        )
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def _post_registration(client, name, email):
+    import re
+
+    from services.legal_acceptance import TERMS_VERSION
+
+    page = client.get("/registro")
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert csrf is not None
+    return client.post(
+        "/registro",
+        data={
+            "business_name": name,
+            "owner_email": email,
+            "csrf_token": csrf.group(1),
+            "terms_accepted": "1",
+            "terms_version": TERMS_VERSION,
+        },
+    )
+
+
+def test_registration_duplicate_email_is_neutral_and_rolls_back(sqlite_temp_db):
+    import database.database as database
+    from services.legal_acceptance import PRIVACY_VERSION, TERMS_VERSION
+
+    application.rate_limit_state.clear()
+    with (
+        application.app.test_client() as client,
+        mock.patch("services.notifications.send_apply_confirmation_email") as confirmation,
+        mock.patch("services.notifications.send_apply_notice_to_superadmin") as notice,
+    ):
+        first = _post_registration(client, "Primero", "duplicate@example.com")
+        assert first.headers["Location"] == "/registro?sent=1"
+        confirmation.reset_mock()
+        notice.reset_mock()
+        duplicate = _post_registration(client, "Segundo", "DUPLICATE@example.com")
+        assert duplicate.headers["Location"] == first.headers["Location"]
+        confirmation.assert_not_called()
+        notice.assert_not_called()
+
+    connection = database.get_connection()
+    try:
+        assert (
+            connection.execute("SELECT 1 FROM businesses WHERE slug = 'segundo'").fetchone() is None
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM users WHERE email = 'duplicate@example.com'"
+            ).fetchone()[0]
+            == 1
+        )
+        rows = connection.execute(
+            "SELECT terms_version, privacy_version FROM terms_acceptances WHERE subject_id = ?",
+            ("duplicate@example.com",),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["terms_version"] == TERMS_VERSION
+        assert rows[0]["privacy_version"] == PRIVACY_VERSION
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("failure", [sqlite3.IntegrityError, RuntimeError, ValueError])
+def test_registration_acceptance_failure_is_not_a_duplicate(sqlite_temp_db, failure):
+    import database.database as database
+
+    application.rate_limit_state.clear()
+    with (
+        application.app.test_client() as client,
+        mock.patch(
+            "services.legal_acceptance.record_terms_acceptance", side_effect=failure("failure")
+        ),
+        mock.patch("services.notifications.send_apply_confirmation_email") as confirmation,
+        mock.patch("services.notifications.send_apply_notice_to_superadmin") as notice,
+        mock.patch.object(application.app.logger, "error") as log_error,
+    ):
+        response = _post_registration(client, "Fallido", "failed@example.com")
+        assert response.status_code == 302
+        assert "error=" in response.headers["Location"]
+        assert "sent=1" not in response.headers["Location"]
+        assert "failure" not in response.headers["Location"]
+        log_error.assert_called_once()
+        confirmation.assert_not_called()
+        notice.assert_not_called()
+
+    connection = database.get_connection()
+    try:
+        assert (
+            connection.execute("SELECT 1 FROM businesses WHERE slug = 'fallido'").fetchone() is None
+        )
+        assert (
+            connection.execute("SELECT 1 FROM users WHERE email = 'failed@example.com'").fetchone()
+            is None
         )
         assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
     finally:

@@ -124,6 +124,7 @@ def _handle_registro_submission():
             business_name, slug or None, owner_email, terms_acceptance=terms_acceptance
         )
     except Exception:
+        current_app.logger.error("No se pudo persistir el registro y su aceptación legal")
         return redirect(
             url_for(
                 "registro",
