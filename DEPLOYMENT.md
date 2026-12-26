@@ -1,5 +1,23 @@
 # Despliegue
 
+## Dependencias del entorno activo
+
+Antes de cambiar el SHA o reiniciar la aplicación, sincronizar las dependencias
+de `requirements.txt` en el virtualenv que utiliza systemd y ejecutar, desde la
+raíz del checkout y con ese mismo intérprete:
+
+```bash
+python -m pip check
+python -c "import phonenumbers; import services.identity.verification"
+```
+
+Un checkout actualizado y `/health` exitoso no demuestran que las dependencias
+de rutas cargadas bajo demanda estén instaladas. `phonenumbers` ya está fijado
+en `requirements.txt`: su ausencia impide reservas con identidad/OTP habilitados.
+No deshabilitar esos controles para compensar una dependencia faltante. Si la
+comprobación falla, corregir el entorno mediante el procedimiento autorizado
+antes de desplegar; no continuar con un virtualenv incompleto.
+
 ## Configuración
 
 El archivo `.env` debe contener `FLASK_ENV=production`, `COOKIE_SECURE=1`,
