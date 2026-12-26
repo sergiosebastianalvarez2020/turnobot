@@ -132,8 +132,6 @@ files = [
     "routes/public.py",
     "routes/register_public.py",
     "tests/test_privacy.py",
-    "tests/test_application_factory.py",
-    "tests/test_standalone_create_app.py",
     "routes/register_public_api.py",
     "services/appointments.py",
     "services/whatsapp/flows.py",
