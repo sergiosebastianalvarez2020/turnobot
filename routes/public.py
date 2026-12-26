@@ -427,6 +427,7 @@ def _validate_wizard_booking_payload(data, business_id):
             "hora": hora,
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
+            "terms_version": data.get("terms_version", "").strip(),
         },
         None,
     )
@@ -533,6 +534,14 @@ def _handle_wizard_booking_post(data, business_id, application):
     if error:
         return error
 
+    terms_acceptance = {
+        "subject_type": "customer",
+        "subject_id": values["telefono"],
+        "channel": "wizard",
+        "terms_version": values["terms_version"],
+        "ip_address": get_client_ip(),
+        "user_agent": request.headers.get("User-Agent"),
+    }
     resultado = create_appointment(
         customer_name=values["nombre"],
         phone=values["telefono"],
@@ -544,6 +553,7 @@ def _handle_wizard_booking_post(data, business_id, application):
         resource_id=values["resource_id"],
         idempotency_key=values["idempotency_key"],
         verification_id=_current_verification_id(business_id),
+        terms_acceptance=terms_acceptance,
     )
 
     if not resultado.get("success"):
@@ -555,20 +565,6 @@ def _handle_wizard_booking_post(data, business_id, application):
         return jsonify(
             {"success": False, "code": code, "reason": resultado.get("reason"), "error": msg}
         ), 400
-
-    if not resultado.get("idempotent_replay"):
-        from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
-
-        record_terms_acceptance(
-            "customer",
-            values["telefono"],
-            business_id=business_id,
-            appointment_id=resultado.get("appointment_id"),
-            channel="wizard",
-            terms_version=TERMS_VERSION,
-            ip_address=get_client_ip(),
-            user_agent=request.headers.get("User-Agent"),
-        )
 
     session.pop("verified_identity", None)
     return _wizard_booking_response(resultado, business_id, application)

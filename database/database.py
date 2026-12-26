@@ -541,7 +541,28 @@ def _provision_business_owner(connection, name, email, password, pending, busine
     return user_id
 
 
-def create_business_with_owner(name, email, password=None, slug=None):
+def _record_legal_acceptance(
+    connection, terms_acceptance, *, business_id=None, appointment_id=None
+):
+    if terms_acceptance is None:
+        return None
+    from services.legal_acceptance import PRIVACY_VERSION, record_terms_acceptance
+
+    return record_terms_acceptance(
+        terms_acceptance["subject_type"],
+        terms_acceptance["subject_id"],
+        business_id=business_id,
+        appointment_id=appointment_id,
+        channel=terms_acceptance["channel"],
+        terms_version=terms_acceptance["terms_version"],
+        privacy_version=terms_acceptance.get("privacy_version", PRIVACY_VERSION),
+        ip_address=terms_acceptance.get("ip_address"),
+        user_agent=terms_acceptance.get("user_agent"),
+        connection=connection,
+    )
+
+
+def create_business_with_owner(name, email, password=None, slug=None, terms_acceptance=None):
     """Provisiona un negocio completo en una única transacción.
 
     Dos modos:
@@ -585,6 +606,7 @@ def create_business_with_owner(name, email, password=None, slug=None):
         )
         business_id = business_cursor.lastrowid
         user_id = _provision_business_owner(connection, name, email, password, pending, business_id)
+        _record_legal_acceptance(connection, terms_acceptance, business_id=business_id)
         connection.commit()
         return {
             "business_id": business_id,
@@ -2795,7 +2817,7 @@ def mark_invitation_used(invitation_id):
         connection.close()
 
 
-def consume_invitation_atomically(business_id, token_hash, password_hash):
+def consume_invitation_atomically(business_id, token_hash, password_hash, terms_acceptance=None):
     """Consume una invitación y activa su usuario en una única transacción.
 
     El UPDATE condicional es el lock lógico: exactamente una conexión puede
@@ -2828,6 +2850,7 @@ def consume_invitation_atomically(business_id, token_hash, password_hash):
         if cursor.rowcount != 1:
             connection.rollback()
             return None
+        _record_legal_acceptance(connection, terms_acceptance, business_id=business_id)
         connection.commit()
         return row["user_id"]
     except Exception:

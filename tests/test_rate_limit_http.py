@@ -14,6 +14,7 @@ import unittest
 import app as application
 import database.database as database
 from extensions import RATE_LIMIT_WINDOW_SECONDS
+from services.legal_acceptance import TERMS_VERSION
 
 
 class _RateLimitHTTPBase(unittest.TestCase):
@@ -107,6 +108,7 @@ class TestWizardRateLimit(_RateLimitHTTPBase):
                 "fecha": "2025-12-31",
                 "hora": "10:00",
                 "terms_accepted": True,
+                "terms_version": TERMS_VERSION,
             },
         )
 

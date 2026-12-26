@@ -23,6 +23,7 @@ import app as application
 import database.database as database
 from application.requests import _human_reschedule_error, contact_limit_response
 from services import ai, appointments
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 MENSAJE_CUPO = (
@@ -83,6 +84,7 @@ class _BaseCupo(PostgreSQLTestCase):
                     "fecha": fecha,
                     "hora": hora,
                     "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 }
                 response = client.post("/b/el-corte/api/reservar", json=payload)
                 self.assertEqual(response.status_code, 201, f"Fallo preparando el cupo en {hora}.")

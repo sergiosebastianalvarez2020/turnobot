@@ -749,6 +749,7 @@ def _validate_booking_payload(data, business_id):
             "hora": hora,
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
+            "terms_version": data.get("terms_version", "").strip(),
         },
         None,
     )
@@ -840,6 +841,14 @@ def _create_public_appointment_response(business_id):
         resource_id = values["resource_id"]
         idempotency_key = values["idempotency_key"]
 
+        terms_acceptance = {
+            "subject_type": "customer",
+            "subject_id": telefono,
+            "channel": "api_reservar",
+            "terms_version": values["terms_version"],
+            "ip_address": get_client_ip(),
+            "user_agent": request.headers.get("User-Agent"),
+        }
         resultado = create_appointment(
             customer_name=nombre,
             phone=telefono,
@@ -850,6 +859,7 @@ def _create_public_appointment_response(business_id):
             email=email or None,
             resource_id=resource_id,
             idempotency_key=idempotency_key,
+            terms_acceptance=terms_acceptance,
         )
 
         # ----------------------------------------------------
@@ -864,20 +874,6 @@ def _create_public_appointment_response(business_id):
             return contact_limit_response(resultado.get("contact_limit_kind"))
 
         if resultado.get("success"):
-            if not resultado.get("idempotent_replay"):
-                from app import get_client_ip
-                from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
-
-                record_terms_acceptance(
-                    "customer",
-                    telefono,
-                    business_id=business_id,
-                    appointment_id=resultado.get("appointment_id"),
-                    channel="api_reservar",
-                    terms_version=TERMS_VERSION,
-                    ip_address=get_client_ip(),
-                    user_agent=request.headers.get("User-Agent"),
-                )
             return _booking_success_response(resultado, business_id)
 
         reason = resultado.get("reason")

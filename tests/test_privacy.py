@@ -144,7 +144,28 @@ def test_registro_and_wizard_checkboxes_are_never_prechecked():
 
 def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypatch):
     import database.database as database
-    from services.legal_acceptance import TERMS_VERSION
+    from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
+
+    def _fake_booking(appointment_id):
+        def _inner(**kwargs):
+            acceptance = kwargs["terms_acceptance"]
+            record_terms_acceptance(
+                acceptance["subject_type"],
+                acceptance["subject_id"],
+                business_id=kwargs.get("business_id"),
+                appointment_id=appointment_id,
+                channel=acceptance["channel"],
+                terms_version=acceptance["terms_version"],
+                ip_address=acceptance.get("ip_address"),
+                user_agent=acceptance.get("user_agent"),
+            )
+            return {
+                "success": True,
+                "appointment_id": appointment_id,
+                "management_token": f"tok-{appointment_id}",
+            }
+
+        return _inner
 
     db_path = tmp_path / "terms_audit.db"
     monkeypatch.setattr(database, "DATABASE_PATH", db_path)
@@ -228,14 +249,8 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
             "database.database.get_active_services_scoped",
             lambda business_id: [{"id": 1, "name": "Corte", "duration": 30, "price": 100}],
         )
-        monkeypatch.setattr(
-            "routes.public_api.create_appointment",
-            lambda **kwargs: {"success": True, "appointment_id": 77, "management_token": "tok"},
-        )
-        monkeypatch.setattr(
-            "services.appointments.create_appointment",
-            lambda **kwargs: {"success": True, "appointment_id": 78, "management_token": "tok2"},
-        )
+        monkeypatch.setattr("routes.public_api.create_appointment", _fake_booking(77))
+        monkeypatch.setattr("services.appointments.create_appointment", _fake_booking(78))
         api_ok = client.post(
             "/b/el-corte/api/reservar",
             json={
@@ -314,3 +329,211 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
     assert rows[2]["subject_id"] == "3834000002"
     assert rows[2]["channel"] == "wizard"
     assert all(r["accepted_at"] for r in rows)
+
+
+def test_validate_terms_requires_affirmative_acceptance_and_current_version():
+    from services.legal_acceptance import TERMS_VERSION, validate_terms_acceptance
+
+    ok, error = validate_terms_acceptance({"terms_accepted": True})
+    assert ok is False
+    assert "obligatoria" in error
+
+    ok, error = validate_terms_acceptance({"terms_accepted": "1", "terms_version": ""})
+    assert ok is False
+    assert "obligatoria" in error
+
+    ok, error = validate_terms_acceptance({"terms_accepted": True, "terms_version": "1999-01-01"})
+    assert ok is False
+    assert "no coincide" in error
+
+    ok, error = validate_terms_acceptance({"terms_accepted": True, "terms_version": TERMS_VERSION})
+    assert ok is True
+    assert error is None
+
+
+def test_record_terms_acceptance_respects_caller_transaction(sqlite_temp_db):
+    import database.database as database
+    from services.legal_acceptance import TERMS_VERSION, record_terms_acceptance
+
+    connection = database.get_connection()
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        record_terms_acceptance(
+            "customer",
+            "3834000099",
+            channel="api_reservar",
+            terms_version=TERMS_VERSION,
+            connection=connection,
+        )
+        connection.rollback()
+        count = connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0]
+        assert count == 0
+
+        with pytest.raises(ValueError):
+            record_terms_acceptance(
+                "customer",
+                "3834000099",
+                channel="api_reservar",
+                terms_version="1999-01-01",
+                connection=connection,
+            )
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_business_provisioning_rolls_back_when_acceptance_fails(sqlite_temp_db):
+    import database.database as database
+
+    terms_acceptance = {
+        "subject_type": "business_owner",
+        "subject_id": "fallido@example.com",
+        "channel": "registro",
+        "terms_version": "1999-01-01",
+    }
+    with pytest.raises(ValueError):
+        database.create_business_with_owner(
+            "Negocio Fallido",
+            "fallido@example.com",
+            slug="negocio-fallido",
+            terms_acceptance=terms_acceptance,
+        )
+
+    connection = database.get_connection()
+    try:
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM businesses WHERE slug = ?", ("negocio-fallido",)
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM users WHERE email = ?", ("fallido@example.com",)
+            ).fetchone()[0]
+            == 0
+        )
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_invitation_acceptance_rolls_back_when_acceptance_fails(sqlite_temp_db):
+    import database.database as database
+    from services import platform as platform_service
+    from services.legal_acceptance import TERMS_VERSION
+
+    created = database.create_business_with_owner(
+        "Negocio Invitacion", "invitado@example.com", password="PasswordInicial123"
+    )
+    business_id = created["business_id"]
+    user_id = created["user_id"]
+    token, _expires_at = platform_service.resend_invitation(
+        business_id, user_id, "invitado@example.com"
+    )
+    bad_acceptance = {
+        "subject_type": "business_owner",
+        "subject_id": "invitado@example.com",
+        "channel": "invitacion",
+        "terms_version": "1999-01-01",
+    }
+    with pytest.raises(ValueError):
+        platform_service.accept_invitation(
+            business_id, token, "PasswordNueva123", terms_acceptance=bad_acceptance
+        )
+
+    assert platform_service.get_invitation_for_business(business_id, token) is not None
+    connection = database.get_connection()
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+    good_acceptance = dict(bad_acceptance, terms_version=TERMS_VERSION)
+    result = platform_service.accept_invitation(
+        business_id, token, "PasswordNueva123", terms_acceptance=good_acceptance
+    )
+    assert result["success"] is True
+    connection = database.get_connection()
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+def test_appointment_acceptance_is_atomic_and_idempotent(sqlite_temp_db, monkeypatch):
+    from datetime import date, timedelta
+
+    import database.database as database
+    from services import appointments, legal_acceptance
+    from services.legal_acceptance import TERMS_VERSION
+
+    day = date.today() + timedelta(days=1)
+    while day.weekday() == 6:
+        day += timedelta(days=1)
+
+    terms_acceptance = {
+        "subject_type": "customer",
+        "subject_id": "3834000077",
+        "channel": "api_reservar",
+        "terms_version": TERMS_VERSION,
+    }
+    original_record = legal_acceptance.record_terms_acceptance
+
+    def _fail_insert(*args, **kwargs):
+        raise RuntimeError("insert failed")
+
+    monkeypatch.setattr(legal_acceptance, "record_terms_acceptance", _fail_insert)
+    failed = appointments.create_appointment(
+        customer_name="Cliente Legal",
+        phone="3834000077",
+        service="Corte",
+        appointment_date=day.isoformat(),
+        appointment_time="10:00",
+        business_id=1,
+        idempotency_key="legal-atomic-key",
+        terms_acceptance=terms_acceptance,
+    )
+    assert failed["success"] is False
+    assert failed["reason"] == "legal_acceptance_failed"
+    connection = database.get_connection()
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM appointments").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM terms_acceptances").fetchone()[0] == 0
+    finally:
+        connection.close()
+
+    monkeypatch.setattr(legal_acceptance, "record_terms_acceptance", original_record)
+    created = appointments.create_appointment(
+        customer_name="Cliente Legal",
+        phone="3834000077",
+        service="Corte",
+        appointment_date=day.isoformat(),
+        appointment_time="10:00",
+        business_id=1,
+        idempotency_key="legal-atomic-key",
+        terms_acceptance=terms_acceptance,
+    )
+    assert created["success"] is True
+    replay = appointments.create_appointment(
+        customer_name="Cliente Legal",
+        phone="3834000077",
+        service="Corte",
+        appointment_date=day.isoformat(),
+        appointment_time="10:00",
+        business_id=1,
+        idempotency_key="legal-atomic-key",
+        terms_acceptance=terms_acceptance,
+    )
+    assert replay.get("idempotent_replay") is True
+    connection = database.get_connection()
+    try:
+        assert connection.execute("SELECT COUNT(*) FROM appointments").fetchone()[0] == 1
+        rows = connection.execute(
+            "SELECT appointment_id, channel, terms_version FROM terms_acceptances"
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["appointment_id"] == created["appointment_id"]
+        assert rows[0]["channel"] == "api_reservar"
+    finally:
+        connection.close()

@@ -15,6 +15,7 @@ import unittest
 import app as application
 from database.database import get_connection
 from services import platform as platform_service
+from services.legal_acceptance import TERMS_VERSION
 
 
 class ProvisionBase(unittest.TestCase):
@@ -110,6 +111,7 @@ class ProvisionBase(unittest.TestCase):
                 "password2": password2 if password2 is not None else password,
                 "csrf_token": csrf,
                 "terms_accepted": "1",
+                "terms_version": TERMS_VERSION,
             },
         )
 

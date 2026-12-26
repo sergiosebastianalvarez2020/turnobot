@@ -11,6 +11,7 @@ import pytest
 
 from database.database import get_connection
 from services import google_calendar_outbox
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 
@@ -46,6 +47,7 @@ class TestBookingWithoutIdentityDependency(PostgreSQLTestCase):
             fecha=day.isoformat(),
             hora="09:00",
             terms_accepted=True,
+            terms_version=TERMS_VERSION,
             idempotency_key="dependency-incident-replay",
         )
         endpoint = "/b/el-corte/api/reservar"

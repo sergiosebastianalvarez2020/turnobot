@@ -30,6 +30,7 @@ from database.database import (
 )
 from services import appointments, notifications
 from services import platform as platform_service
+from services.legal_acceptance import TERMS_VERSION
 from services.notifications import (
     BUSINESS_CONFIRMATION,
     CONFIRMATION,
@@ -398,6 +399,7 @@ class EmailReservas(EmailBase):
                     "hora": "09:00",
                     "email": "ana@example.com",
                     "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 },
             )
 

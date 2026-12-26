@@ -107,11 +107,7 @@ def public_invitation(slug, token):
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 404
 
-    from services.legal_acceptance import (
-        TERMS_VERSION,
-        record_terms_acceptance,
-        validate_terms_acceptance,
-    )
+    from services.legal_acceptance import TERMS_VERSION, validate_terms_acceptance
 
     if request.method == "GET":
         return render_template(
@@ -152,7 +148,27 @@ def public_invitation(slug, token):
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 400
 
-    result = platform_service.accept_invitation(business_id, token, password)
+    terms_acceptance = {
+        "subject_type": "business_owner",
+        "subject_id": invitation.get("user_email") or str(business_id),
+        "channel": "invitacion",
+        "terms_version": TERMS_VERSION,
+        "ip_address": request.remote_addr,
+        "user_agent": request.headers.get("User-Agent"),
+    }
+    try:
+        result = platform_service.accept_invitation(
+            business_id, token, password, terms_acceptance=terms_acceptance
+        )
+    except Exception:
+        return render_template(
+            _PUBLIC_INVITATION_TEMPLATE,
+            business=business,
+            invitation=invitation,
+            error="No se pudo aceptar la invitación. Intentá nuevamente en unos minutos.",
+            terms_version=TERMS_VERSION,
+            public_frontend_config=_invitation_frontend_config(business_id),
+        ), 200
     if not result["success"]:
         if result["reason"] == "weak_password":
             error = "La contraseña debe tener al menos 12 caracteres."
@@ -169,15 +185,6 @@ def public_invitation(slug, token):
             public_frontend_config=_invitation_frontend_config(business_id),
         ), 200
 
-    record_terms_acceptance(
-        "business_owner",
-        invitation.get("user_email") or str(business_id),
-        business_id=business_id,
-        channel="invitacion",
-        terms_version=TERMS_VERSION,
-        ip_address=request.remote_addr,
-        user_agent=request.headers.get("User-Agent"),
-    )
     return redirect(f"/b/{business['slug']}/login")
 
 

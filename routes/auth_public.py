@@ -95,11 +95,7 @@ def forgot_password():
 
 
 def _handle_registro_submission():
-    from services.legal_acceptance import (
-        TERMS_VERSION,
-        record_terms_acceptance,
-        validate_terms_acceptance,
-    )
+    from services.legal_acceptance import TERMS_VERSION, validate_terms_acceptance
 
     business_name = (request.form.get("business_name", "") or "").strip()
     slug = (request.form.get("slug", "") or "").strip().lower()
@@ -115,24 +111,30 @@ def _handle_registro_submission():
     if not terms_ok:
         return redirect(url_for("registro", error=f" {terms_error}"))
 
+    terms_acceptance = {
+        "subject_type": "business_owner",
+        "subject_id": owner_email,
+        "channel": "registro",
+        "terms_version": TERMS_VERSION,
+        "ip_address": get_client_ip(),
+        "user_agent": request.headers.get("User-Agent"),
+    }
     try:
-        result = platform_service.provision_business(business_name, slug or None, owner_email)
+        result = platform_service.provision_business(
+            business_name, slug or None, owner_email, terms_acceptance=terms_acceptance
+        )
     except Exception:
-        return redirect(url_for("registro", sent="1"))
+        return redirect(
+            url_for(
+                "registro",
+                error=" No se pudo completar el registro. Intentá nuevamente en unos minutos.",
+            )
+        )
 
     if not result["success"]:
         return redirect(url_for("registro", sent="1"))
 
     business_id = result["business_id"]
-    record_terms_acceptance(
-        "business_owner",
-        owner_email,
-        business_id=business_id,
-        channel="registro",
-        terms_version=TERMS_VERSION,
-        ip_address=get_client_ip(),
-        user_agent=request.headers.get("User-Agent"),
-    )
     notifications.send_apply_confirmation_email(owner_email, business_name)
     notifications.send_apply_notice_to_superadmin(business_name, business_id)
     return redirect(url_for("registro", sent="1"))

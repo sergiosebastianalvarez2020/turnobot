@@ -14,6 +14,7 @@ import app as application
 from database.database import get_connection
 from services import notifications
 from services import platform as platform_service
+from services.legal_acceptance import TERMS_VERSION
 
 SMTP_ENV = {
     "SMTP_HOST": "smtp.test",
@@ -82,6 +83,7 @@ class RegistroPublicoBase(unittest.TestCase):
             "owner_email": owner_email,
             "csrf_token": csrf,
             "terms_accepted": "1",
+            "terms_version": TERMS_VERSION,
         }
         if slug is not None:
             data["slug"] = slug

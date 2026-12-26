@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import app as application
 import database.database as database
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 ZONA_HORARIA = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -377,6 +378,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         payload.update(extra)
         return payload
@@ -1237,6 +1239,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1253,6 +1256,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         with patch.object(application, "resolve_business", return_value=self._business(2)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1300,6 +1304,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "hora": "09:00",
             "business_id": 2,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)
@@ -1319,6 +1324,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
             "fecha": self.valid_date,
             "hora": "09:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         with patch.object(application, "resolve_business", return_value=self._business(1)):
             response = self.client.post("/api/reservar", json=payload)

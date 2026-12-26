@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 import app as application
 import database.database as database
 from database.database import create_resource_scoped, update_business_settings_scoped
+from services.legal_acceptance import TERMS_VERSION
 from tests._pg_compat import PostgreSQLTestCase
 
 ZONA_HORARIA = ZoneInfo("America/Argentina/Buenos_Aires")
@@ -284,6 +285,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "10:00",
             "resource_id": court1,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -307,6 +309,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         outgoing = []
         with (
@@ -346,6 +349,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "11:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -379,6 +383,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "10:00",
             "idempotency_key": "clave-http-1",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         url = "/b/padel-club/api/reservar"
         primera = client.post(url, data=json.dumps(payload), content_type="application/json")
@@ -407,6 +412,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         url = "/b/padel-club/api/reservar"
         assert (
@@ -429,6 +435,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "12:00",
             "resource_id": 999,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -450,6 +457,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "13:00",
             "resource_id": court5,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -474,6 +482,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
                     "hora": "14:00",
                     "resource_id": 9999,
                     "terms_accepted": True,
+                    "terms_version": TERMS_VERSION,
                 }
             ),
             content_type="application/json",
@@ -495,6 +504,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "15:00",
             "resource_id": court1,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp1 = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload1), content_type="application/json"
@@ -509,6 +519,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "15:00",
             "resource_id": court1,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp2 = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload2), content_type="application/json"
@@ -528,6 +539,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "16:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
 
         payload1 = {
@@ -564,6 +576,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "17:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp_global = client.post(
             "/b/padel-club/api/reservar",
@@ -580,6 +593,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "17:00",
             "resource_id": 1,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp_cancha = client.post(
             "/b/padel-club/api/reservar",
@@ -601,6 +615,7 @@ class TestPublicReservationWithResource(BaseResourcePublicAPITest):
             "hora": "18:00",
             "resource_id": "abc",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -653,6 +668,7 @@ class TestAislamientoMultiTenant(BaseResourcePublicAPITest):
             "hora": "10:00",
             "resource_id": court1,
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         client.post(
             "/b/padel-club/api/reservar", data=json.dumps(payload), content_type="application/json"
@@ -676,6 +692,7 @@ class TestNegocioSinRecursos(BaseResourcePublicAPITest):
             "fecha": self.date,
             "hora": "10:00",
             "terms_accepted": True,
+            "terms_version": TERMS_VERSION,
         }
         resp = client.post(
             "/b/el-corte/api/reservar", data=json.dumps(payload), content_type="application/json"

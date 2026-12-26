@@ -13,6 +13,7 @@ import pytest
 
 import app as application
 from services import ai, conversations
+from services.legal_acceptance import TERMS_VERSION
 from tests._ai_router_mocks import SimulatedAIProviders, provider_record
 from tests.test_google_calendar_hybrid import (  # noqa: F401 - shared backend fixtures
     DAY,
@@ -356,6 +357,7 @@ def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, mo
         "csrf_token": csrf,
         "form_rendered_at": timestamp,
         "terms_accepted": True,
+        "terms_version": TERMS_VERSION,
         "idempotency_key": "conversation-native-synthetic",
     }
     # The trusted chat state does not bypass CSRF or final availability checks.
