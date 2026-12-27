@@ -438,7 +438,7 @@ class OpenAICompatibleProvider(AIProvider):
     ) -> float:
         """Timeout base de la petición respetando lo pedido y lo configurado."""
         if requested_timeout_s is not None:
-            return min(requested_timeout_s, configured_timeout_s)
+            return requested_timeout_s
         return configured_timeout_s
 
     @staticmethod

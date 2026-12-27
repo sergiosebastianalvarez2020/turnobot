@@ -961,12 +961,10 @@ class TestTimeoutBudget:
 
         assert _MAX_GLOBAL_TIMEOUT_S == 30
 
-    def test_gemini_default_timeout_is_8s(self):
-        """E: El timeout por defecto de Gemini es 8 segundos."""
-        import os
+    def test_gemini_default_timeout_is_10s(self):
+        from services.ai import _DEFAULT_GEMINI_TIMEOUT_MS
 
-        default = int(os.getenv("GEMINI_TIMEOUT_MS", "8000"))
-        assert default == 8000
+        assert _DEFAULT_GEMINI_TIMEOUT_MS == 10000
 
     def test_groq_default_timeout_is_8s(self):
         """E: El timeout por defecto de Groq es 8 segundos."""
@@ -974,19 +972,14 @@ class TestTimeoutBudget:
 
         assert _GROQ_TIMEOUT_S == 8.0
 
-    def test_router_distributes_time_per_provider(self):
-        """E: El router distribuye el tiempo entre proveedores activos."""
-        from services.ai_router import AIProviderRouter
+    def test_router_provider_defaults_and_remaining_budget(self):
+        from services.ai_timeouts import attempt_timeout
 
-        router = AIProviderRouter()
-        # Con 2 proveedores, el tiempo por proveedor debería ser ~10s
-        # (máximo permitido por proveedor)
-        # Esto se verifica indirectamente mediante el código del router
-        import inspect
-
-        source = inspect.getsource(router.generate)
-        assert "time_per_provider" in source
-        assert "remaining" in source
+        assert attempt_timeout("groq", {}, 30) == 7
+        assert attempt_timeout("gemini", {}, 30) == 10
+        assert attempt_timeout("openrouter", {}, 30) == 7
+        assert attempt_timeout("groq", {}, 4) == 4
+        assert attempt_timeout("gemini", {}, 9.999) is None
 
 
 # ------------------------------------------------------------------
@@ -2053,7 +2046,7 @@ class TestGeminiUnknownErrorFallback:
 
 
 class TestGeminiMinimumTimeout:
-    """El default del cliente no debe imponer un piso a deadlines menores."""
+    """El contrato de Gemini exige 10 segundos sin ampliar el presupuesto."""
 
     def test_default_gemini_timeout_is_10000_ms(self, monkeypatch):
         from services import ai as ai_service
@@ -2070,7 +2063,7 @@ class TestGeminiMinimumTimeout:
         ai_service.get_gemini_client(api_key="test-key-default")
         assert captured["timeout"] == 10000
 
-    def test_call_gemini_respects_requested_timeout_of_5000_ms(self, monkeypatch):
+    def test_call_gemini_respects_explicit_timeout_above_legacy_default(self, monkeypatch):
         from services import ai as ai_service
 
         monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
@@ -2084,14 +2077,14 @@ class TestGeminiMinimumTimeout:
 
         monkeypatch.setattr(ai_service, "get_gemini_client", fake_get_client)
         resp, attempts, err = ai_service._call_gemini_with_retry(
-            [], None, api_key="k", timeout_s=5.0, deadline_s=None
+            [], None, api_key="k", timeout_s=12.5, deadline_s=None
         )
         assert resp is not None
         assert attempts == 1
         assert err is None
-        assert captured["timeout_ms"] == 5000
+        assert captured["timeout_ms"] == 12500
 
-    def test_call_gemini_aborts_when_remaining_below_one_ms(self, monkeypatch):
+    def test_call_gemini_aborts_when_remaining_below_minimum(self, monkeypatch):
         from services import ai as ai_service
 
         mock_get_client = MagicMock()
@@ -2104,11 +2097,11 @@ class TestGeminiMinimumTimeout:
         assert resp is None
         assert attempts == 0
         assert err is not None
-        assert err[1] == "GlobalTimeout"
+        assert err[1] == "InsufficientGeminiBudget"
         assert err.fallback_next_provider is True
         mock_get_client.assert_not_called()
 
-    def test_router_caps_each_provider_at_7s_and_preserves_others(self, monkeypatch):
+    def test_router_uses_provider_caps_and_preserves_others(self, monkeypatch):
         from services.ai_router import ProviderError
 
         r = router
@@ -2175,7 +2168,7 @@ class TestGeminiMinimumTimeout:
         resp, attempts, err = r.generate([], None, business_id=1)
         assert resp is not None
         assert err is None
-        assert recorded_timeouts["gemini"] == 7.0
+        assert recorded_timeouts["gemini"] == 10.0
         assert recorded_timeouts["groq"] == 7.0
 
     def test_global_timeout_budget_is_30_seconds_with_2_3_4_providers(self, monkeypatch):
@@ -2243,5 +2236,5 @@ class TestGeminiMinimumTimeout:
             resp, _, err = r.generate([], None, business_id=1)
             assert resp is not None
             assert err is None
-            assert recorded["gemini"] == (7.0, 130.0)
+            assert recorded["gemini"] == (10.0, 130.0)
             assert recorded["groq"] == (expected_other, 130.0)

@@ -77,6 +77,8 @@ explicit_package_bases = true
 files = [
     "services/ai_adaptive.py",
     "services/ai_adaptive_policy.py",
+    "services/ai_timeouts.py",
+    "tests/test_ai_provider_timeouts.py",
     "services/ai_adaptive_store.py",
     "services/ai_adaptive_admin.py",
     "services/ai_adaptive_alerts.py",
@@ -185,6 +187,7 @@ files = [
 module = [
     "services.ai_adaptive",
     "services.ai_adaptive_policy",
+    "services.ai_timeouts",
     "services.ai_adaptive_store",
     "services.ai_adaptive_admin",
     "services.ai_adaptive_alerts",

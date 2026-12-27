@@ -37,11 +37,18 @@ def test_monitoring_real_buttons_and_layout(sqlite_temp_db, width):
             assert page.get_by_role("heading", name="Monitoreo y rendimiento IA").is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.get_by_text("Administrar selección y recuperación", exact=True).click()
-            page.locator("input[name=individual_timeout]").fill("6")
+            page.locator("input[name=timeout_groq]").fill("6")
+            gemini = page.locator("input[name=timeout_gemini]")
+            for value in ["9.999", "30.001"]:
+                gemini.fill(value)
+                assert not gemini.evaluate("element => element.checkValidity()")
+            gemini.fill("12.5")
+            assert gemini.evaluate("element => element.checkValidity()")
             page.get_by_role("button", name="Guardar configuración", exact=True).click()
             page.wait_for_url("**/superadmin/ia/monitoreo?saved=1")
             assert page.get_by_role("status").inner_text() == "Cambios guardados."
-            assert store.load_config()["individual_timeout"] == 6
+            assert store.load_config()["provider_timeouts"]["groq"] == 6
+            assert store.load_config()["provider_timeouts"]["gemini"] == 12.5
             page.locator("select[name=days]").select_option("7")
             page.get_by_role("button", name="Consultar", exact=True).click()
             page.wait_for_url("**/superadmin/ia/monitoreo?days=7**")

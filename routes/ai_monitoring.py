@@ -55,6 +55,10 @@ def monitoring():
                             if key in {"individual_timeout", "hysteresis"}
                             else int(request.form[key])
                         )
+                cfg["provider_timeouts"] = {
+                    name: float(request.form.get("timeout_" + name, value))
+                    for name, value in cfg["provider_timeouts"].items()
+                }
                 cfg["weights"] = {
                     k: float(request.form["weight_" + k]) for k in DEFAULTS["weights"]
                 }

@@ -377,11 +377,15 @@ def _attempt(
     cfg: dict[str, Any],
     reason: str,
 ) -> tuple[Any | None, int, ProviderError | None]:
+    from services.ai_timeouts import attempt_timeout
+
     started = time.monotonic()
     sample = None
     used = 0
     token = single_attempt.set(True)
     try:
+        if attempt_timeout(entry["provider"], cfg, limit - time.monotonic()) is None:
+            return None, 0, None
         sample = store.reserve(
             entry["scope"],
             entry["provider"],
@@ -396,10 +400,11 @@ def _attempt(
         if sample is None:
             return None, 0, None
         provider = router._instantiate_provider(entry["provider"])
-        remaining = limit - time.monotonic()
-        if provider is None or remaining <= 0:
-            _safe_finish(sample, False, time.monotonic() - started, "internal")
+        timeout = attempt_timeout(entry["provider"], cfg, limit - time.monotonic())
+        if provider is None or timeout is None:
+            store.discard(sample)
             return None, 0, None
+        attempt_limit = min(limit, time.monotonic() + timeout)
         used = 1
         response, attempts, error = provider.generate(
             contents,
@@ -407,15 +412,19 @@ def _attempt(
             business_id=business_id,
             request_id=request_id,
             api_key=entry["key"],
-            timeout_s=min(cfg["individual_timeout"], remaining),
+            timeout_s=timeout,
             deadline_s=limit,
             idempotency_key=idempotency_key,
             model=entry["model"],
         )
         used = router._safe_attempts(attempts)
         error = classify_provider_error(error) if error is not None else None
-        if time.monotonic() > limit:
-            error = ProviderError("timeout", "GlobalTimeout", fallback_next_provider=True)
+        if error is not None and error.category in {"configuration", "budget"} and used == 0:
+            store.discard(sample)
+            return None, 0, error
+        if time.monotonic() > attempt_limit:
+            response = None
+            error = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
         valid, error = _record_outcome(sample, response, error, entry, config, started)
         return response if valid else None, used, error
     except Exception as exc:

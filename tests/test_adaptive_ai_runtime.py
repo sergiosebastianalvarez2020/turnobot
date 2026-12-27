@@ -97,7 +97,7 @@ def test_shared_deadline_bounds_all_provider_passes(router_env, monkeypatch):
     def fail(*args, **kwargs):
         calls.append(("timeout", kwargs))
         assert kwargs["deadline_s"] == 30
-        assert 0 < kwargs["timeout_s"] <= 7
+        assert 0 < kwargs["timeout_s"] <= 10
         clock[0] += kwargs["timeout_s"]
         return (
             None,
@@ -110,8 +110,91 @@ def test_shared_deadline_bounds_all_provider_passes(router_env, monkeypatch):
     for provider in providers.values():
         provider.generate = fail
     result, attempts, error = invoke(router)
-    assert result is None and clock[0] <= 30 and attempts == 5
+    assert result is None and clock[0] == 30 and attempts == 4
+    assert [kw["timeout_s"] for _, kw in calls] == [7, 10, 7, 6]
     assert deadline.get() is None and single_attempt.get() is False
+
+
+def test_remaining_budget_skips_gemini_without_sample_or_penalty(router_env, monkeypatch):
+    router, providers, calls = router_env
+    monkeypatch.setattr(adaptive.time, "monotonic", lambda: 22.0)
+    token = deadline.set(30.0)
+    providers["groq"].generate = Mock(
+        return_value=(None, 1, ProviderError("server", "503", fallback_next_provider=True))
+    )
+    providers["gemini"].generate = Mock(side_effect=AssertionError("Gemini cannot fit"))
+    try:
+        answer, attempts, error = invoke(router)
+        assert answer and attempts == 2 and error is None
+        assert calls[0][0] == "openrouter" and calls[0][1]["deadline_s"] == 30
+        assert calls[0][1]["idempotency_key"] == "operation"
+        assert not any(s["provider"] == "gemini" for s in store.samples())
+        providers["gemini"].generate.assert_not_called()
+    finally:
+        deadline.reset(token)
+
+
+def test_budget_crosses_minimum_while_reserving_releases_quota(router_env, monkeypatch):
+    router, providers, calls = router_env
+    clock = [0.0]
+    monkeypatch.setattr(adaptive.time, "monotonic", lambda: clock[0])
+    providers["groq"].generate = Mock(
+        return_value=(None, 1, ProviderError("server", "503", fallback_next_provider=True))
+    )
+    providers["gemini"].generate = Mock(side_effect=AssertionError("No eligible budget"))
+    reserve = store.reserve
+
+    def delayed(*args, **kwargs):
+        sample = reserve(*args, **kwargs)
+        if args[1] == "gemini":
+            clock[0] = 20.001
+        return sample
+
+    monkeypatch.setattr(store, "reserve", delayed)
+    assert invoke(router)[0]
+    assert sorted(s["provider"] for s in store.samples()) == ["groq", "openrouter"]
+    providers["gemini"].generate.assert_not_called()
+
+
+def test_internal_timeout_configuration_does_not_consume_quota_or_open_circuit(router_env):
+    router, providers, calls = router_env
+    providers["groq"].generate = Mock(
+        return_value=(
+            None,
+            0,
+            ProviderError("configuration", "InvalidTimeout", fallback_next_provider=True),
+        )
+    )
+    assert invoke(router)[0]
+    assert [s["provider"] for s in store.samples()] == ["gemini"]
+    scope = store.scope_for("groq", "groq-test", "synthetic-key")
+    with store.transaction() as db:
+        state = store.state(db, scope)
+        assert state["status"] == "CLOSED" and state["failures"] == 0
+        assert not db.execute(
+            "SELECT 1 FROM ai_router_incidents WHERE scope=?", (scope,)
+        ).fetchone()
+
+
+@pytest.mark.parametrize("elapsed", [7.001, 30.001])
+def test_late_success_rejected_before_fallback_and_selection(router_env, monkeypatch, elapsed):
+    router, providers, calls = router_env
+    clock = [0.0]
+    monkeypatch.setattr(adaptive.time, "monotonic", lambda: clock[0])
+
+    def late(*args, **kwargs):
+        clock[0] = elapsed
+        return response(), 1, None
+
+    providers["groq"].generate = late
+    answer, attempts, error = invoke(router)
+    first = next(s for s in store.samples() if s["provider"] == "groq")
+    assert not first["success"] and first["error"] == "timeout"
+    if elapsed < 30:
+        assert answer and attempts == 2 and calls[0][0] == "gemini"
+    else:
+        assert answer is None and attempts == 1
+        assert calls == []
 
 
 def test_no_nested_attempts_and_preserves_operation_on_fallback(router_env):

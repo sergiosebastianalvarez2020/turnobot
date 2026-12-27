@@ -34,6 +34,7 @@ from services.ai_providers.gemini import GeminiProvider
 from services.ai_providers.groq import CerebrasProvider, GroqProvider, OpenRouterProvider
 from services.ai_request_budget import deadline as shared_deadline
 from services.ai_request_budget import single_attempt, within_budget
+from services.ai_timeouts import attempt_timeout
 
 logger = logging.getLogger("turnobot.ai.router")
 
@@ -423,10 +424,12 @@ class AIProviderRouter:
         """
         if contains_local_agenda_data(contents):
             return None, 0, ProviderError("data_policy", "LocalAgendaData")
+        timeout_config = {}
         try:
             from services import ai_adaptive, ai_adaptive_store
 
-            if ai_adaptive_store.load_config()["enabled"]:
+            timeout_config = ai_adaptive_store.load_config()
+            if timeout_config["enabled"]:
                 return ai_adaptive.generate(
                     self, contents, config, business_id, request_id, idempotency_key, model
                 )
@@ -442,9 +445,6 @@ class AIProviderRouter:
         last_error: ProviderError | None = None
         any_provider_attempted = False
 
-        active_count = len(provider_list)
-        time_per_provider = min(7.0, _MAX_GLOBAL_TIMEOUT_S / active_count)
-
         for provider_entry in provider_list:
             provider_name = provider_entry["provider"]
 
@@ -454,12 +454,20 @@ class AIProviderRouter:
                     provider_name, start_global, total_http_attempts, last_error
                 )
 
-            provider_timeout = min(time_per_provider, remaining)
+            provider_timeout = attempt_timeout(provider_name, timeout_config, remaining)
+            if provider_timeout is None:
+                continue
 
             prepared = self._prepare_attempt(provider_entry, model)
             if prepared is None:
                 continue
             provider, api_key, resolved_model = prepared
+            provider_timeout = attempt_timeout(
+                provider_name, timeout_config, deadline - time.monotonic()
+            )
+            if provider_timeout is None:
+                continue
+            attempt_limit = min(deadline, time.monotonic() + provider_timeout)
 
             any_provider_attempted = True
             attempt_token = single_attempt.set(True)
@@ -481,6 +489,9 @@ class AIProviderRouter:
                 single_attempt.reset(attempt_token)
 
             total_http_attempts += self._safe_attempts(attempts_used)
+            if time.monotonic() > attempt_limit:
+                response = None
+                error_info = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
 
             terminal, last_error = self._handle_attempt_result(
                 response, error_info, provider_name, total_http_attempts, last_error
