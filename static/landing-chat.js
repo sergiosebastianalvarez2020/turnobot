@@ -118,7 +118,8 @@
                 credentials: "same-origin",
                 headers: {
                     Accept: "application/json",
-                    "Content-Type": "application/json"
+                    "Content-Type": "application/json",
+                    ...(window.customerIdentityHeaders ? window.customerIdentityHeaders() : {})
                 },
                 body: JSON.stringify({
                     message,

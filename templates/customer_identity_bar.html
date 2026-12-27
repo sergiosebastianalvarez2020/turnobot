@@ -1,0 +1,18 @@
+{% if persistent_identity_enabled and business %}
+<section class="customer-identity" data-customer-root="/b/{{ business.slug }}/cliente" aria-label="Identidad del cliente">
+  <p data-customer-greeting aria-live="polite">Podés verificar tu identidad y recordar este dispositivo.</p>
+  <div data-customer-anonymous>
+    <a href="/b/{{ business.slug }}/cliente">Verificar identidad y abrir Mis turnos</a>
+    <label><input type="checkbox" id="rememberCustomerDevice"> Recordarme en este dispositivo personal</label>
+    <small>En un dispositivo compartido dejá esta opción desmarcada y cerrá sesión al terminar.</small>
+  </div>
+  <div data-customer-authenticated hidden>
+    <a href="/b/{{ business.slug }}/cliente">Mis turnos y dispositivos</a>
+    <button type="button" data-customer-session-action="switch">Usar otra identidad</button>
+    <button type="button" data-customer-session-action="forget">Cerrar sesión y olvidar dispositivo</button>
+    <label data-customer-consent hidden><input type="checkbox" data-customer-consent-check> Autorizo vincular mi identidad con este comercio al reservar.</label>
+  </div>
+</section>
+<link rel="stylesheet" href="{{ url_for('static',filename='customer_identity.css') }}">
+<script src="{{ url_for('static',filename='customer_identity.js') }}" defer></script>
+{% endif %}

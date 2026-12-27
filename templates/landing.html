@@ -55,6 +55,8 @@
     style="--primary: {{ theme.get('primary', '#1463FF')|e }}; --primary-dark: {{ theme.get('primary_dark', '#0757E8')|e }}; --primary-hover: {{ theme.get('primary_hover', '#0757E8')|e }}; --primary-light: {{ theme.get('primary_light', '#3B82F6')|e }}; --primary-rgb: {{ theme.get('primary_rgb', '20, 99, 255')|e }}; --primary-deep: {{ theme.get('secondary', '#0B1B3A')|e }}; --bg: {{ theme.get('background', '#EAF4FF')|e }}; --surface: {{ theme.get('surface', '#FFFFFF')|e }}; --text: {{ theme.get('text', '#102A56')|e }}; --text-secondary: {{ theme.get('text_secondary', '#4A6590')|e }}; --border: {{ theme.get('border', '#C9DDF8')|e }}; --blue-border: {{ theme.get('blue_border', '#C9DDF8')|e }}; --font-family: '{{ safe_font|e }}'; --header-overlay-opacity: {{ public_frontend_config.branding.header_overlay_opacity }};"
 
 >
+{% include 'customer_identity_bar.html' %}
+
 
     <a class="skip-link" href="#chat">Saltar al contenido</a>
 

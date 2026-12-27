@@ -42,6 +42,7 @@ EXPECTED_TABLES = {
     "conversation_sessions",
     "customer_channels",
     "customer_consents",
+    "customer_identity_config",
     "customer_sessions",
     "customers",
     "identity_backfill_issues",

@@ -75,6 +75,15 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/identity/config.py",
+    "services/identity/sessions.py",
+    "services/identity/authorization.py",
+    "services/identity/chat.py",
+    "services/identity/whatsapp.py",
+    "routes/customer_identity.py",
+    "routes/customer_identity_admin.py",
+    "tests/test_persistent_identity.py",
+
     "services/ai_adaptive.py",
     "services/ai_adaptive_policy.py",
     "services/ai_timeouts.py",
@@ -177,6 +186,11 @@ files = [
     "tests/test_identity_services.py",
     "tests_pg/test_helpers_security.py",
     "tests_pg/test_identity_services_pg.py",
+    "tests/visual/test_customer_identity_browser.py",
+    "services/identity/verification.py",
+    "services/identity/delivery.py",
+    "tests/test_identity_delivery_and_public.py",
+    "tests/test_identity_multichannel_integration.py",
 ]
 # Incremental: solo los módulos listados exigen anotaciones. El resto del
 # código permanece sin tipos hasta que se cubra (ver docs/adr/ADR-0005).
@@ -186,6 +200,18 @@ files = [
 [[tool.mypy.overrides]]
 module = [
     "services.ai_adaptive",
+    "services.identity.config",
+    "services.identity.sessions",
+    "services.identity.authorization",
+    "services.identity.chat",
+    "services.identity.whatsapp",
+    "routes.customer_identity",
+    "routes.customer_identity_admin",
+    "routes.admin",
+    "services.queue_worker",
+    "services.identity.verification",
+    "services.identity.delivery",
+
     "services.ai_adaptive_policy",
     "services.ai_timeouts",
     "services.ai_adaptive_store",

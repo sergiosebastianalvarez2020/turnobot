@@ -30,6 +30,32 @@ def deliver_otp(
             or {"ok": True, "provider": "mock"}
         )
 
+    if channel == "email":
+        from email_validation import is_valid_email
+        from services.notifications import _send_email
+
+        if (
+            not is_valid_email(destination)
+            or len(code) != 6
+            or not code.isascii()
+            or not code.isdigit()
+        ):
+            raise DeliveryError("Datos de entrega inválidos")
+        body = (
+            "Tu código de verificación de TurnoBot es "
+            + code
+            + ". Vence en 10 minutos. No lo compartas. Si no lo solicitaste, ignorá este mensaje."
+        )
+        accepted, _ = _send_email(
+            destination,
+            "Tu código de verificación de TurnoBot",
+            "<p>" + body + "</p>",
+            body,
+            sensitive=True,
+        )
+        if not accepted:
+            raise DeliveryError("No se pudo entregar el código. Intentá nuevamente más tarde.")
+        return {"ok": True, "provider": "email"}
     if channel == "phone":
         template_name = os.environ.get("TURNOBOT_WA_OTP_TEMPLATE", "").strip()
         if not template_name:

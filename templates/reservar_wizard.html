@@ -358,6 +358,8 @@
 </head>
 
 <body>
+{% include 'customer_identity_bar.html' %}
+
     <div class="wizard-container" id="wizard">
         <!-- Wizard Header -->
         <div class="wizard-header">
@@ -457,6 +459,7 @@
                 <div class="step-subtitle">Completá los datos para tu reserva</div>
 
                 <form id="bookingForm" method="POST" action="/b/{{ business.slug }}/reservar/confirmar">
+                    <input type="hidden" name="customer_csrf" value="">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="servicio" id="formServicio" value="{{ selected_service.name if selected_service else '' }}">
                     <input type="hidden" name="fecha" id="formFecha" value="{{ selected_fecha or '' }}">
@@ -485,6 +488,9 @@
 
                     {% if identity_verification_enabled %}
                     <div class="otp-box" id="otpBox" style="margin-top:18px;padding:16px;border:1px solid var(--blue-border);border-radius:12px;background:var(--blue-50);">
+<label>Canal de verificación<select id="otpChannel"><option value="phone">WhatsApp (si está disponible)</option><option value="email">Email</option></select></label>
+<label><input id="otpIdentityConsent" type="checkbox"> Autorizo vincular mi identidad con este comercio al reservar, según la política de privacidad.</label>
+
                         <div class="step-title" style="font-size:14px;margin-bottom:6px;">Verificación de contacto</div>
                         <p class="step-subtitle" style="margin-bottom:12px;">Te enviaremos un código al teléfono indicado para confirmar tu identidad antes de reservar.</p>
                         <div class="form-row" style="margin-bottom:10px;">

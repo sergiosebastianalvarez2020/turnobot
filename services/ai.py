@@ -1281,6 +1281,12 @@ def _reserva_error_response(resultado):
 
 
 def _execute_reservar_turno(arguments, business_id, session_id=None, idempotency_key=None):
+    from services.identity.chat import tool_guard
+
+    private_guard = tool_guard(business_id)
+    if private_guard is not None:
+        return private_guard
+
     try:
         active_services_a = get_active_services_scoped(business_id)
 
@@ -1362,6 +1368,12 @@ def _execute_reservar_turno(arguments, business_id, session_id=None, idempotency
 
 
 def _execute_buscar_turnos_cliente(arguments, business_id, session_id=None, idempotency_key=None):
+    from services.identity.chat import tool_guard
+
+    private_guard = tool_guard(business_id)
+    if private_guard is not None:
+        return private_guard
+
     try:
         nombre = arguments["nombre"]
 
@@ -1399,6 +1411,12 @@ def _execute_buscar_turnos_cliente(arguments, business_id, session_id=None, idem
 
 
 def _execute_cancelar_turno(arguments, business_id, session_id=None, idempotency_key=None):
+    from services.identity.chat import tool_guard
+
+    private_guard = tool_guard(business_id)
+    if private_guard is not None:
+        return private_guard
+
     try:
         appointment_id = arguments["appointment_id"]
 
@@ -1441,6 +1459,12 @@ def _execute_cancelar_turno(arguments, business_id, session_id=None, idempotency
 
 
 def _execute_reprogramar_turno(arguments, business_id, session_id=None, idempotency_key=None):
+    from services.identity.chat import tool_guard
+
+    private_guard = tool_guard(business_id)
+    if private_guard is not None:
+        return private_guard
+
     try:
         appointment_id = arguments["appointment_id"]
 

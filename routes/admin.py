@@ -1129,16 +1129,20 @@ def admin_create_appointment_manual(slug=None):
     # y reserva EN NOMBRE de un cliente (incluida la reprogramación de series),
     # de modo que frenarlo por un umbral anti-bot sería una regresión de la
     # operatoria. El cupo sigue aplicándose en el wizard y en /api/reservar.
-    res = create_appointment(
-        customer_name=customer_name,
-        phone=phone,
-        service=service_name,
-        appointment_date=appointment_date,
-        appointment_time=appointment_time,
-        business_id=business_id,
-        resource_id=resource_id,
-        enforce_contact_limit=False,
-    )
+    from services.identity.authorization import operator_booking
+
+    with operator_booking(business_id):
+        res = create_appointment(
+            customer_name=customer_name,
+            phone=phone,
+            service=service_name,
+            appointment_date=appointment_date,
+            appointment_time=appointment_time,
+            business_id=business_id,
+            resource_id=resource_id,
+            enforce_contact_limit=False,
+        )
+
     if not res.get("success"):
         reason = res.get("reason") or "No se pudo crear la reserva."
         return _manual_appointment_error(

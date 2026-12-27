@@ -738,7 +738,7 @@ class TestRegressions:
             == 0
         )
 
-    def test_r07_rollback_after_consuming_evidence(self, db):
+    def test_r07_rollback_after_consuming_evidence(self, db, monkeypatch):
         business_id = _new_business(db)
         _enable_identity(db, business_id)
         customer_id = _new_customer(db)
@@ -754,6 +754,16 @@ class TestRegressions:
         )
         db.commit()
 
+        def unavailable_link(conn, *args, **kwargs):
+            assert (
+                conn.execute(
+                    "SELECT status FROM contact_verifications WHERE id=?", (ev,)
+                ).fetchone()[0]
+                == "consumed"
+            )
+            raise IdentityError("synthetic link persistence failure after evidence consumption")
+
+        monkeypatch.setattr("services.identity.resolution.verify_link", unavailable_link)
         with pytest.raises(IdentityError):
             verify_and_link_customer(
                 db,

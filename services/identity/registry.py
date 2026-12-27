@@ -168,6 +168,12 @@ def set_customer_status(conn: Any, customer_id: int, status: str) -> bool:
         f"WHERE id = {placeholder}",
         (status, now, int(customer_id)),
     )
+    if status in {"blocked", "merged"}:
+        for table in ("customer_sessions", "trusted_devices"):
+            conn.execute(
+                f"UPDATE {table} SET revoked_at = {placeholder} WHERE customer_id = {placeholder} AND revoked_at IS NULL",
+                (now, int(customer_id)),
+            )
     return getattr(cursor, "rowcount", 0) == 1
 
 

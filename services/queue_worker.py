@@ -874,6 +874,17 @@ def _process_iteration(once: bool) -> bool:
         process_one()
     except Exception:
         logger.warning("AI incident queue unavailable")
+    try:
+        from services.identity.sessions import cleanup
+
+        connection = get_connection()
+        try:
+            cleanup(connection)
+            connection.commit()
+        finally:
+            connection.close()
+    except Exception:
+        logger.exception("Customer session cleanup unavailable")
     _process_reports()
     requeue_errored_tasks()
     processed_calendar = process_calendar_outbox()

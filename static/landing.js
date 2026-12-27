@@ -11,6 +11,8 @@
         email: ''
     };
 
+    const reservationKey = document.querySelector('input[name="idempotency_key"]')?.value || window.crypto.randomUUID();
+
     const otpState = {
         verificationId: null,
         verified: false,
@@ -364,7 +366,7 @@
 
         const nombreValid = nombre.value.trim().length >= 2;
         const telefonoValid = telefono.value.trim().length >= 7 && /^\d+$/.test(telefono.value.trim());
-        const otpOk = !otpRequired() || otpState.verified;
+        const otpOk = !otpRequired() || otpState.verified || window.customerIdentityAuthenticated?.();
         const step3Valid = nombreValid && telefonoValid && otpOk;
 
         nextBtn.disabled = !step3Valid;
@@ -383,7 +385,8 @@
         clearError();
         const telefono = document.getElementById('telefono');
         const csrfToken = document.querySelector('input[name="csrf_token"]')?.value || '';
-        const destination = telefono ? telefono.value.trim() : '';
+        const channel = document.getElementById('otpChannel')?.value || 'phone';
+        const destination = channel === 'email' ? (document.getElementById('email')?.value || '').trim() : (telefono ? telefono.value.trim() : '');
         if (!destination || destination.length < 7) {
             setOtpStatus('otpRequestStatus', 'Ingresá un teléfono válido antes de solicitar el código.', true);
             return;
@@ -397,11 +400,11 @@
         const apiBase = slug ? '/b/' + slug : '';
             const resp = await fetch(apiBase + '/api/verify/request', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...(window.customerIdentityHeaders ? window.customerIdentityHeaders() : {}) },
                 credentials: 'same-origin',
                 body: JSON.stringify({
                     csrf_token: csrfToken,
-                    channel: 'phone',
+                    channel: channel,
                     destination: destination,
                     purpose: 'booking'
                 })
@@ -446,19 +449,22 @@
         const apiBase = slug ? '/b/' + slug : '';
             const resp = await fetch(apiBase + '/api/verify/confirm', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', ...(window.customerIdentityHeaders ? window.customerIdentityHeaders() : {}) },
                 credentials: 'same-origin',
                 body: JSON.stringify({
                     csrf_token: csrfToken,
                     verification_id: otpState.verificationId,
                     code: code,
                     purpose: 'booking',
-                    consent_granted: true
+                    consent_granted: document.getElementById('otpIdentityConsent')?.checked === true,
+                    remember_device: document.getElementById('rememberCustomerDevice')?.checked === true,
+                    display_name: document.getElementById('nombre')?.value || ''
                 })
             });
             const data = await resp.json().catch(() => ({}));
             if (resp.ok && data?.ok) {
                 otpState.verified = true;
+                if (window.refreshCustomerIdentity) window.refreshCustomerIdentity();
                 setOtpStatus('otpConfirmStatus', 'Contacto verificado correctamente.', false);
             } else {
                 otpState.verified = false;
@@ -501,7 +507,7 @@
 
     function submitReservation() {
         clearError();
-        if (otpRequired() && !otpState.verified) {
+        if (otpRequired() && !otpState.verified && !window.customerIdentityAuthenticated?.()) {
             showError('Confirmá tu código de verificación antes de reservar.');
             return;
         }
@@ -536,6 +542,7 @@
             servicio: form.servicio,
             fecha: form.fecha,
             hora: form.hora,
+            idempotency_key: reservationKey,
             terms_accepted: true,
             terms_version: termsVersion
         };
@@ -553,7 +560,7 @@
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-Requested-With': 'XMLHttpRequest'
+                'X-Requested-With': 'XMLHttpRequest', ...(window.customerIdentityHeaders ? window.customerIdentityHeaders() : {})
             },
             body: JSON.stringify(payload),
             credentials: 'same-origin'

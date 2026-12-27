@@ -72,7 +72,9 @@ def _authenticated_booking_result(
     if customer is None:
         raise IdentityError("Cliente autenticado no encontrado")
     if customer["status"] == "merged":
-        raise IdentityError("Cliente fusionado, usar raíz")
+        raise IdentityNotLinkableError("Cliente fusionado, usar raíz")
+    if customer["status"] == "blocked" or customer["anonymized_at"] is not None:
+        raise IdentityNotLinkableError("Identidad no disponible")
 
     link = get_business_customer(conn, business_id, authenticated_customer_id)
     if link is not None:
