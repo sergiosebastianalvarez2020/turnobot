@@ -233,3 +233,7 @@ En una ejecución separada, navegador: **3 aprobadas**; PostgreSQL: **3 omitidas
 ausencia de servidor local. Ruff check y formato Python aprobados; MyPy comprueba
 explícitamente 96 archivos, incluidos todos los módulos nuevos y Python modificado.
 La validación integral del commit final queda pendiente de GitHub Actions.
+
+Después de las últimas correcciones se revalidaron por separado el núcleo de
+política/router/alertas (**58 aprobadas**) y el panel con navegador (**25 aprobadas**).
+Son ejecuciones focales independientes, no un total de suite integral.

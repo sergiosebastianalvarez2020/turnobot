@@ -164,6 +164,7 @@ def test_severity_escalation_and_flapping_never_duplicate_or_downgrade(sqlite_te
     with store.transaction() as db:
         store.incident(db, "scope", "IMPORTANTE", "server", 100)
         store.incident(db, "scope", "CRITICO", "auth", 101)
+        assert db.execute("SELECT reason FROM ai_router_incidents").fetchone()[0] == "auth"
         db.execute("UPDATE ai_router_alerts SET status='sent'")
         store.recover(db, "scope", 102)
         store.incident(db, "scope", "IMPORTANTE", "server", 103)

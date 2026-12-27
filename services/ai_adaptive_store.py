@@ -89,7 +89,10 @@ def incident(db: Any, scope: str, severity: str, reason: str, now: float) -> Non
         if row[1] == "CRITICO":
             severity = "CRITICO"
         if severity == "CRITICO" and row[1] != "CRITICO":
-            db.execute("UPDATE ai_router_incidents SET severity=? WHERE id=?", (severity, iid))
+            db.execute(
+                "UPDATE ai_router_incidents SET severity=?,reason=? WHERE id=?",
+                (severity, reason, iid),
+            )
     else:
         recent = db.execute(
             "SELECT id,severity FROM ai_router_incidents WHERE scope=? AND resolved>=? ORDER BY started DESC LIMIT 1",
