@@ -1141,6 +1141,9 @@ pillow==13.0.0 \
     # via
     #   -r requirements.txt
     #   qrcode
+phonenumbers==9.0.45 \
+    --hash=sha256:2bfce602d4256317daedaf54749d09c37dca6013f2d35b6c640b763206f93b80
+    # via -r requirements.txt
 playwright==1.64.1 \
     --hash=sha256:29453ff76e25c17d0b45658cacd6b92e9eec46e8db21e134fb3b7143df50f013 \
     --hash=sha256:577b8d88778c245cfbd145ae17cf53044f084b1b46c55c69081d4069d56057e2 \
