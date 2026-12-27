@@ -237,6 +237,7 @@
     </div>
 
     <nav class="menu">
+        <a class="menu-link" href="/superadmin/ia/monitoreo">Monitoreo y rendimiento IA</a>
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'businesses' else '' }}" href="/superadmin">Negocios</a>
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'visual_identity' else '' }}" href="/superadmin/identidad">Identidad visual</a>
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'audit' else '' }}" href="/superadmin/auditoria">Auditoría</a>
@@ -805,7 +806,7 @@
                 </div>
                 <div class="field">
                     <label for="ia-model">Modelo</label>
-                    <input type="text" id="ia-model" name="model" required value="{{ ia_edit.model if ia_edit else '' }}" placeholder="Ej: gemini-2.5-flash">
+                    <input type="text" id="ia-model" name="model" required value="{{ ia_edit.model if ia_edit else '' }}" placeholder="Ej: gemini-3.5-flash-lite">
                 </div>
                 <div class="field">
                     <label for="ia-priority">Prioridad</label>

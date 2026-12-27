@@ -75,6 +75,22 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/ai_adaptive.py",
+    "services/ai_adaptive_policy.py",
+    "services/ai_adaptive_store.py",
+    "services/ai_adaptive_admin.py",
+    "services/ai_adaptive_alerts.py",
+    "services/ai_provider_feedback.py",
+    "services/ai_request_budget.py",
+    "services/ai_providers/base.py",
+    "services/ai_providers/openai_compatible.py",
+    "routes/ai_monitoring.py",
+    "routes/register_superadmin.py",
+    "tests/test_ai_adaptive.py",
+    "tests/test_adaptive_ai_runtime.py",
+    "tests/test_ai_monitoring.py",
+    "tests/visual/test_ai_monitoring_browser.py",
+    "tests_pg/test_ai_adaptive_live.py",
     "services/conversation_flow.py",
     "services/conversation_flow_store.py",
     "services/legal_acceptance.py",
@@ -163,6 +179,14 @@ files = [
 
 [[tool.mypy.overrides]]
 module = [
+    "services.ai_adaptive",
+    "services.ai_adaptive_policy",
+    "services.ai_adaptive_store",
+    "services.ai_adaptive_admin",
+    "services.ai_adaptive_alerts",
+    "services.ai_provider_feedback",
+    "services.ai_request_budget",
+    "routes.ai_monitoring",
     "services.conversation_flow",
     "services.conversation_flow_store",
     "services.ai",

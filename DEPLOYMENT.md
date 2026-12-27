@@ -127,6 +127,12 @@ tamaño del campo solicitado más 64 KB para la envoltura multipart.
 
 ## Migraciones PostgreSQL
 
+El router adaptativo A-15 agrega las migraciones PostgreSQL 020/021 y SQLite
+042/043. Su arquitectura, activación, validación y rollback sin eliminar tablas
+están documentados en [ADAPTIVE_AI_ROUTER.md](docs/ADAPTIVE_AI_ROUTER.md).
+Estas migraciones requieren una ventana de despliegue autorizada; publicar el PR
+no las aplica a producción.
+
 El arranque solo aplica `migrations_pg/001_initial_schema.sql` a una base vacía.
 Si ya existe `businesses`, asume que el esquema está actualizado y no aplica
 migraciones incrementales. Los cambios de esquema tienen un proceso EXPLÍCITO,
