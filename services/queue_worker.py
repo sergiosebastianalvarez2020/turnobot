@@ -868,6 +868,12 @@ def _process_reports() -> None:
 
 def _process_iteration(once: bool) -> bool:
     """Procesa una iteración; devuelve True si el worker debe terminar."""
+    try:
+        from services.ai_adaptive_alerts import process_one
+
+        process_one()
+    except Exception:
+        logger.warning("AI incident queue unavailable")
     _process_reports()
     requeue_errored_tasks()
     processed_calendar = process_calendar_outbox()

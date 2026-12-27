@@ -37,7 +37,7 @@ def tool_response(name="consultar_disponibilidad"):
 
 
 @pytest.fixture
-def isolated_ai(monkeypatch):
+def isolated_ai(monkeypatch, sqlite_temp_db):
     monkeypatch.setattr(
         ai, "_persist_user_message", lambda *args: (None, "synthetic-session", False)
     )

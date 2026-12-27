@@ -30,11 +30,17 @@ pytestmark = pytest.mark.no_pg
 
 @pytest.fixture
 def chat_env(tenant, monkeypatch):  # noqa: F811 - imported pytest fixture
-    from services import conversation_flow_store
+    from database import database
+    from services import ai_adaptive, ai_adaptive_store, conversation_flow_store
 
     connect, business, resource, *_ = tenant
     monkeypatch.setattr(conversations, "get_connection", connect)
     monkeypatch.setattr(conversation_flow_store, "get_connection", connect)
+    # Keep the adaptive router on the same per-test database/backend as the flow.
+    # Imported connection/backend seams must not fall back to the module SQLite DB.
+    monkeypatch.setattr(ai_adaptive, "get_connection", connect)
+    monkeypatch.setattr(ai_adaptive_store, "get_connection", connect)
+    monkeypatch.setattr(ai_adaptive_store, "get_backend", database.get_backend)
 
     def resolve(slug=None):
         with closing(connect()) as db:
@@ -249,6 +255,8 @@ def test_cas_and_foreign_session_state_are_isolated(chat_env):
 
 @pytest.mark.parametrize("provider", ["gemini", "groq", "openrouter", "cerebras", "fallback"])
 def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monkeypatch, provider):
+    from services import ai_adaptive_store
+
     (_, business, *_), _ = chat_env
     monkeypatch.setattr(application, "ask_ai", ai.ask_ai)
     monkeypatch.setattr(ai, "_business_prompt_context", lambda *args: {})
@@ -289,6 +297,7 @@ def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monk
     records = [provider_record(name, index, priority=index) for index, name in enumerate(names, 1)]
     client = application.app.test_client()
     with SimulatedAIProviders(*records):
+        assert ai_adaptive_store.load_config()["enabled"] is True
         assert say(client, "Una recomendación personalizada")["response"] == "Información general"
         before = len(payloads)
         token = visitor_token(client, business)
@@ -314,6 +323,10 @@ def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monk
             == "Información general"
         )
     assert len(payloads) > before
+    samples = ai_adaptive_store.samples()
+    assert len(samples) == len(payloads)
+    assert all(sample["business_id"] == business for sample in samples)
+    assert any(sample["success"] == 1 for sample in samples)
     wire = json.dumps(payloads, default=str)
     for forbidden in (
         "CALENDAR_HISTORY_SENTINEL",

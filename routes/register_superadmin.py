@@ -34,6 +34,14 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes.ai_monitoring import monitoring
+
+    app.add_url_rule(
+        "/superadmin/ia/monitoreo",
+        endpoint="superadmin_ai_monitoring",
+        view_func=monitoring,
+        methods=["GET", "POST"],
+    )
     # Superadmin routes - platform level
     app.add_url_rule(
         "/superadmin/login",

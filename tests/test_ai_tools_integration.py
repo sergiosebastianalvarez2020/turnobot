@@ -279,12 +279,26 @@ class TestGeminiMalformedResponses(BaseAIToolsTest):
                 p.stop()
 
     def test_respuesta_sin_candidates_devuelve_mensaje_seguro(self):
-        result, _, _ = self._run_ask_ai(_FakeGenAIClient(responses=[_NoTextResponse()]))
-        self.assertEqual(result, "Disculpá, no pude generar una respuesta.")
+        client = _FakeGenAIClient(responses=[_NoTextResponse()])
+        result, _, _ = self._run_ask_ai(client)
+        self.assertEqual(result, ai.ai_router.contingency_message())
+        self.assertEqual(client.call_count, 1)
+        self._assert_empty_response_was_not_successful()
 
     def test_respuesta_sin_respuestas_disponibles_devuelve_mensaje_seguro(self):
-        result, _, _ = self._run_ask_ai(_FakeGenAIClient(responses=[]))
-        self.assertEqual(result, "Disculpá, no pude generar una respuesta.")
+        client = _FakeGenAIClient(responses=[])
+        result, _, _ = self._run_ask_ai(client)
+        self.assertEqual(result, ai.ai_router.contingency_message())
+        self.assertEqual(client.call_count, 1)
+        self._assert_empty_response_was_not_successful()
+
+    def _assert_empty_response_was_not_successful(self):
+        from services import ai_adaptive_store
+
+        samples = ai_adaptive_store.samples()
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["success"], 0)
+        self.assertEqual(samples[0]["error"], "invalid_response")
 
     def test_buscar_turnos_sin_resultados_formatea_no_encontramos(self):
         """Token verificado con turnos sin confirmar: formatea 'no encontramos'."""

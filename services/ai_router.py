@@ -32,6 +32,8 @@ from services.ai_encryption import is_configured as encryption_is_configured
 from services.ai_providers.base import AIProvider, ProviderError, classify_provider_error
 from services.ai_providers.gemini import GeminiProvider
 from services.ai_providers.groq import CerebrasProvider, GroqProvider, OpenRouterProvider
+from services.ai_request_budget import deadline as shared_deadline
+from services.ai_request_budget import single_attempt, within_budget
 
 logger = logging.getLogger("turnobot.ai.router")
 
@@ -402,6 +404,7 @@ class AIProviderRouter:
         """Normaliza el contador de intentos HTTP usados."""
         return max(0, int(attempts_used or 0))
 
+    @within_budget
     def generate(
         self,
         contents: Any,
@@ -420,18 +423,27 @@ class AIProviderRouter:
         """
         if contains_local_agenda_data(contents):
             return None, 0, ProviderError("data_policy", "LocalAgendaData")
+        try:
+            from services import ai_adaptive, ai_adaptive_store
+
+            if ai_adaptive_store.load_config()["enabled"]:
+                return ai_adaptive.generate(
+                    self, contents, config, business_id, request_id, idempotency_key, model
+                )
+        except Exception:
+            logger.warning("adaptive_monitor_unavailable; using configured fallback")
         provider_list = self._build_provider_list()
         if not provider_list:
             return None, 0, ProviderError("unknown", "NoProvidersAvailable")
 
         start_global = time.monotonic()
-        deadline = start_global + _MAX_GLOBAL_TIMEOUT_S
+        deadline = min(start_global + _MAX_GLOBAL_TIMEOUT_S, shared_deadline.get() or float("inf"))
         total_http_attempts = 0
         last_error: ProviderError | None = None
         any_provider_attempted = False
 
         active_count = len(provider_list)
-        time_per_provider = max(4.0, min(10.0, _MAX_GLOBAL_TIMEOUT_S / active_count))
+        time_per_provider = min(7.0, _MAX_GLOBAL_TIMEOUT_S / active_count)
 
         for provider_entry in provider_list:
             provider_name = provider_entry["provider"]
@@ -442,10 +454,7 @@ class AIProviderRouter:
                     provider_name, start_global, total_http_attempts, last_error
                 )
 
-            if provider_name == "gemini" and remaining >= 10.0:
-                provider_timeout = min(max(time_per_provider, 10.0), remaining)
-            else:
-                provider_timeout = min(time_per_provider, remaining)
+            provider_timeout = min(time_per_provider, remaining)
 
             prepared = self._prepare_attempt(provider_entry, model)
             if prepared is None:
@@ -453,6 +462,7 @@ class AIProviderRouter:
             provider, api_key, resolved_model = prepared
 
             any_provider_attempted = True
+            attempt_token = single_attempt.set(True)
             try:
                 response, attempts_used, error_info = provider.generate(
                     contents,
@@ -467,6 +477,8 @@ class AIProviderRouter:
                 )
             except Exception as exc:
                 response, attempts_used, error_info = self._provider_exception(exc, provider_name)
+            finally:
+                single_attempt.reset(attempt_token)
 
             total_http_attempts += self._safe_attempts(attempts_used)
 

@@ -502,7 +502,13 @@ class OpenAICompatibleProvider(AIProvider):
             error_payload = resp.json()
         except (ValueError, TypeError):
             error_payload = None
-        return self._classify_http_provider_error(resp.status_code, error_payload)
+        from services.ai_provider_feedback import feedback
+
+        return feedback(
+            self._classify_http_provider_error(resp.status_code, error_payload),
+            error_payload,
+            (getattr(resp, "headers", None) or {}).get("retry-after"),
+        )
 
     def _error_outcome(
         self,
@@ -653,7 +659,9 @@ class OpenAICompatibleProvider(AIProvider):
         headers = self._construct_headers(key)
 
         # --- 3. Preparación de reintentos ---
-        max_attempts = 2
+        from services.ai_request_budget import single_attempt
+
+        max_attempts = 1 if single_attempt.get() else 2
         http_attempts = 0
         last_error: ProviderError | None = None
 
@@ -751,7 +759,7 @@ class GroqProvider(OpenAICompatibleProvider):
     base_url_env = "GROQ_BASE_URL"
     default_base_url = "https://api.groq.com/openai/v1"
     model_env = "GROQ_MODEL"
-    default_model = "llama-3.1-8b-instant"
+    default_model = "openai/gpt-oss-120b"
     timeout_env = "GROQ_TIMEOUT_S"
     default_timeout_s = 8.0
     log_name = "turnobot.ai.groq"
@@ -763,7 +771,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     base_url_env = "OPENROUTER_BASE_URL"
     default_base_url = "https://openrouter.ai/api/v1"
     model_env = "OPENROUTER_MODEL"
-    default_model = "openai/gpt-4o-mini"
+    default_model = "openrouter/free"
     timeout_env = "OPENROUTER_TIMEOUT_S"
     default_timeout_s = 8.0
     log_name = "turnobot.ai.openrouter"

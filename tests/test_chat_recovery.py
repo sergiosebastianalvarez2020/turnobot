@@ -1,8 +1,8 @@
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from google.genai import types
 
 import database.database as database
 from app import app
@@ -63,10 +63,14 @@ class TestChatRecovery(unittest.TestCase):
         self.assertEqual([item["content"] for item in history], ["hola", "seguimiento"])
 
     def test_ask_ai_preserves_cookie_token_across_messages(self):
-        response = SimpleNamespace(
-            candidates=[SimpleNamespace(content=SimpleNamespace(parts=[]))],
-            text="Respuesta",
-            usage_metadata=None,
+        response = types.GenerateContentResponse(
+            candidates=[
+                types.Candidate(
+                    content=types.Content(
+                        role="model", parts=[types.Part.from_text(text="Respuesta")]
+                    )
+                )
+            ]
         )
         with (
             simulated_gemini_provider(),
