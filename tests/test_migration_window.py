@@ -51,6 +51,7 @@ def test_prepare_exactly_ten_with_manifest_and_no_011_to_015(tmp_path):
     assert mw.EXCLUDED_NAMES[13] not in sql_names
     assert mw.EXCLUDED_NAMES[14] not in sql_names
     assert mw.EXCLUDED_NAMES[15] not in sql_names
+    assert mw.EXCLUDED_NAMES[22] not in sql_names
     assert _hash(destination / "010_customer_identity.sql") == mw.APPROVED_SHA256_010
     assert _hash(SOURCE / "010_customer_identity.sql") == original_hash
 
@@ -122,7 +123,7 @@ def test_manifest_detects_tampered_checksum(tmp_path):
         mw.validate_window_manifest(destination, manifest_path)
 
 
-@pytest.mark.parametrize("version", [11, 12, 13, 14, 15])
+@pytest.mark.parametrize("version", [11, 12, 13, 14, 15, 22])
 def test_manifest_detects_extra_sql(tmp_path, version):
     destination = tmp_path / "window"
     mw.prepare_migration_window(destination, source_dir=SOURCE)

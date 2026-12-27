@@ -834,9 +834,18 @@ def _send_booking_confirmation_emails(resultado, business_id):
 
 
 def _booking_success_response(resultado, business_id):
-    from services.identity.authorization import record_booking_receipt
+    from database.customer_identity import is_identity_enabled
+    from database.database import get_connection
 
-    record_booking_receipt(business_id, resultado["appointment_id"])
+    conn = get_connection()
+    try:
+        enabled = is_identity_enabled(conn, business_id)
+    finally:
+        conn.close()
+    if enabled:
+        from services.identity.authorization import record_booking_receipt
+
+        record_booking_receipt(business_id, resultado["appointment_id"])
     _complete_local_scheduling(business_id, "book")
     if resultado.get("idempotent_replay"):
         return (

@@ -939,6 +939,10 @@ def _resolve_secondary_identity(
     authenticated_customer_id,
     customer_email=None,
 ):
+    from database.customer_identity import is_identity_enabled
+
+    if not is_identity_enabled(connection, business_id):
+        return resolved_customer_id, None
     from services.identity.authorization import booking_customer
 
     return booking_customer(
@@ -1079,10 +1083,13 @@ def _handle_insert_integrity_error(connection, business_id, idempotency_key):
     if idempotency_key:
         winner = _find_replay(connection, business_id, idempotency_key)
         if winner is not None:
-            from services.identity.authorization import replay_allowed
+            from database.customer_identity import is_identity_enabled
 
-            if not replay_allowed(connection, business_id, winner["id"], winner["customer_id"]):
-                return _booking_error("verification_required")
+            if is_identity_enabled(connection, business_id):
+                from services.identity.authorization import replay_allowed
+
+                if not replay_allowed(connection, business_id, winner["id"], winner["customer_id"]):
+                    return _booking_error("verification_required")
             return _idempotent_replay_response(winner, business_id)
     return _booking_error("occupied")
 
@@ -1322,13 +1329,16 @@ def create_appointment(
             if idempotency_key:
                 replay = _find_replay(connection, business_id, idempotency_key)
                 if replay is not None:
-                    from services.identity.authorization import replay_allowed
+                    from database.customer_identity import is_identity_enabled
 
-                    if not replay_allowed(
-                        connection, business_id, replay["id"], replay["customer_id"]
-                    ):
-                        connection.rollback()
-                        return _booking_error("verification_required")
+                    if is_identity_enabled(connection, business_id):
+                        from services.identity.authorization import replay_allowed
+
+                        if not replay_allowed(
+                            connection, business_id, replay["id"], replay["customer_id"]
+                        ):
+                            connection.rollback()
+                            return _booking_error("verification_required")
                     connection.execute("ROLLBACK")
                     return _idempotent_replay_response(replay, business_id)
 
@@ -1380,25 +1390,30 @@ def create_appointment(
             # Solo corre si el OTP no resolvió una identidad. Una resolución
             # posterior nunca debe pisar el customer_id ya verificado por OTP.
             # ------------------------------------------------
-            from services.identity.authorization import AuthorizationError
-            from services.identity.consent import ConsentRequiredError
+            from database.customer_identity import is_identity_enabled
 
-            try:
-                resolved_customer_id, identity_resolution = _resolve_secondary_identity(
-                    connection,
-                    business_id,
-                    resolved_customer_id,
-                    normalized_phone,
-                    authenticated_customer_id,
-                    customer_email,
-                )
-            except (AuthorizationError, ConsentRequiredError) as exc:
-                connection.rollback()
-                return _booking_error(
-                    "identity_consent_required"
-                    if isinstance(exc, ConsentRequiredError)
-                    else str(exc)
-                )
+            if is_identity_enabled(connection, business_id):
+                from services.identity.authorization import AuthorizationError
+                from services.identity.consent import ConsentRequiredError
+
+                try:
+                    resolved_customer_id, identity_resolution = _resolve_secondary_identity(
+                        connection,
+                        business_id,
+                        resolved_customer_id,
+                        normalized_phone,
+                        authenticated_customer_id,
+                        customer_email,
+                    )
+                except (AuthorizationError, ConsentRequiredError) as exc:
+                    connection.rollback()
+                    return _booking_error(
+                        "identity_consent_required"
+                        if isinstance(exc, ConsentRequiredError)
+                        else str(exc)
+                    )
+            else:
+                identity_resolution = None
 
             # ------------------------------------------------
             # CREAR TURNO

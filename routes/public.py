@@ -486,9 +486,18 @@ def _send_wizard_confirmation_emails(resultado, business_id, application):
 
 
 def _wizard_booking_response(resultado, business_id, application):
-    from services.identity.authorization import record_booking_receipt
+    from database.customer_identity import is_identity_enabled
+    from database.database import get_connection
 
-    record_booking_receipt(business_id, resultado["appointment_id"])
+    conn = get_connection()
+    try:
+        enabled = is_identity_enabled(conn, business_id)
+    finally:
+        conn.close()
+    if enabled:
+        from services.identity.authorization import record_booking_receipt
+
+        record_booking_receipt(business_id, resultado["appointment_id"])
     from routes.public_api import _complete_local_scheduling
 
     _complete_local_scheduling(business_id, "book")

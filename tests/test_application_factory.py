@@ -2,7 +2,7 @@
 
 Cubren los contratos arquitectónicos introducidos por create_app():
     C1 - instancia funcional, reutilizable y bien conectada a root_path/templates/static
-    C2 - registro central de rutas: 226 rules / 187 endpoints + endpoints
+    C2 - registro central de rutas: 235 rules / 196 endpoints + endpoints
                                        canónicos
     C3 - hooks (before_request / after_request), context processors y CSRF
     C4 - security headers inyectados por add_security_headers
@@ -104,9 +104,9 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 226)
+        self.assertEqual(len(rules), 235)
         self.assertTrue(any(r.rule == "/superadmin/ia/monitoreo" for r in rules))
-        self.assertEqual(len(endpoints), 187)
+        self.assertEqual(len(endpoints), 196)
 
         for endpoint in (
             "health",
@@ -179,7 +179,7 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         ]
 
         self.assertEqual(before_request, ["load_current_business", "_reject_oversized_requests"])
-        self.assertEqual(after_request, ["add_security_headers"])
+        self.assertEqual(after_request, ["add_security_headers", "private_customer_response"])
         self.assertIn("inject_admin_prefix", context_processors)
         self.assertIn("inject_business_settings", context_processors)
         self.assertTrue(callable(new_app.jinja_env.globals.get("csrf_token")))

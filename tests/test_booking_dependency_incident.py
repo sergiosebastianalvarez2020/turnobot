@@ -142,10 +142,5 @@ def test_optional_import_does_not_bypass_enabled_identity(verified_customer_id: 
         patch("database.customer_identity.is_identity_enabled", return_value=True),
         patch("builtins.__import__", side_effect=missing_identity),
     ):
-        if verified_customer_id is None:
-            with pytest.raises(ModuleNotFoundError, match="phonenumbers"):
-                _resolve_secondary_identity(None, 1, None, "3838439222", None)
-        else:
-            assert _resolve_secondary_identity(
-                None, 1, verified_customer_id, "3838439222", None
-            ) == (42, None)
+        with pytest.raises(ModuleNotFoundError, match="phonenumbers"):
+            _resolve_secondary_identity(None, 1, verified_customer_id, "3838439222", None)
