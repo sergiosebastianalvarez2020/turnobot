@@ -241,6 +241,18 @@ def chat():
             session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
 
         payload = {"success": True, "response": response}
+        from services.ai_router import router as provider_router
+
+        if response == provider_router.contingency_message():
+            current = getattr(g, "current_business", None) or {}
+            if current.get("slug"):
+                from urllib.parse import quote
+
+                payload["booking_action"] = {
+                    "kind": "book",
+                    "label": "Abrir reserva web",
+                    "url": "/b/" + quote(current["slug"], safe="") + "/reservar",
+                }
 
         return jsonify(payload)
 

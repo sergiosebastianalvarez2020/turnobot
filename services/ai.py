@@ -20,6 +20,7 @@ from database.database import (
     get_weekly_schedule_scoped,
 )
 from services.ai_providers.base import ProviderError, classify_status_code
+from services.ai_request_budget import remaining, single_attempt, within_budget
 from services.ai_router import router as ai_router
 from services.appointments import (
     cancel_appointment,
@@ -81,7 +82,8 @@ def _client_cache_key(api_key: str) -> str:
 
 
 _DEFAULT_GEMINI_TIMEOUT_MS = 10000
-_MIN_GEMINI_TIMEOUT_MS = 10000
+_MIN_GEMINI_TIMEOUT_MS = 1
+_MAX_GEMINI_CLIENTS = 16
 
 
 def get_gemini_client(api_key: str | None = None, timeout_ms: int | None = None):
@@ -104,7 +106,15 @@ def get_gemini_client(api_key: str | None = None, timeout_ms: int | None = None)
     with _clients_lock:
         client = _clients.get(cache_key)
         if client is None:
-            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=timeout_ms))
+            client = genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(
+                    timeout=timeout_ms, retry_options=types.HttpRetryOptions(attempts=1)
+                ),
+            )
+            if len(_clients) >= _MAX_GEMINI_CLIENTS:
+                # Drop the cache reference without closing a client used by another request.
+                _clients.pop(next(iter(_clients)))
             _clients[cache_key] = client
         return client
 
@@ -119,13 +129,16 @@ def invalidate_gemini_client(api_key: str | None = None):
     key = api_key or API_KEY
     if not key:
         return
-    timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS)))
-    cache_key = _client_cache_key(key) + f":{timeout_ms}"
+    prefix = _client_cache_key(key) + ":"
     with _clients_lock:
-        _clients.pop(cache_key, None)
+        for cache_key in list(_clients):
+            if cache_key.startswith(prefix):
+                _clients.pop(cache_key)
 
 
-MODEL = os.getenv("AI_MODEL", "gemini-2.5-flash")
+MODEL = os.getenv("AI_MODEL", "gemini-3.5-flash-lite")
+if MODEL == "gemini-3.5-flash":
+    MODEL = "gemini-3.5-flash-lite"
 
 DEFAULT_TIMEZONE = "America/Argentina/Buenos_Aires"
 
@@ -474,7 +487,10 @@ def _handle_gemini_call_error(
     normalized = _classify_and_log_error(
         error, request_id, business_id, latency_ms, attempt, _log_gemini_call
     )
-    if not normalized.retry_same_provider or attempt >= MAX_RETRIES:
+    from services.ai_provider_feedback import feedback
+
+    normalized = feedback(normalized, getattr(error, "response_json", None))
+    if single_attempt.get() or not normalized.retry_same_provider or attempt >= MAX_RETRIES:
         return (None, http_attempts, normalized), normalized, http_attempts
 
     delay = _calculate_backoff_delay(
@@ -527,7 +543,7 @@ def _call_gemini_with_retry(
     http_attempts = 0
     last_error: ProviderError | None = None
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    for attempt in range(1, (1 if single_attempt.get() else MAX_RETRIES) + 1):
         if deadline_s is not None:
             remaining = deadline_s - monotonic()
             remaining_ms = int(remaining * 1000)
@@ -1957,6 +1973,14 @@ def _tool_result_response(
 def _execute_function_call(
     function_call, business_id, session_id, idempotency_key, public_token, confirmed_mutations
 ):
+    if remaining() <= 0:
+        return {
+            "return": (
+                "Se agotó el tiempo de consulta. Verificá el estado en Mis turnos antes de reintentar.",
+                session_id,
+                public_token,
+            )
+        }
     tool_name = function_call.name
     arguments = dict(function_call.args or {})
     logger.info("Herramienta solicitada: %s", tool_name)
@@ -1964,8 +1988,10 @@ def _execute_function_call(
         result = execute_tool(
             tool_name, arguments, business_id, session_id, idempotency_key=idempotency_key
         )
+        _record_tool_health(True)
     except Exception:
         logger.exception("Error ejecutando herramienta.")
+        _record_tool_health(False)
         result = {"success": False, "error": "No se pudo procesar la respuesta del servicio de IA."}
     logger.info(
         "Resultado de %s: success=%s reason=%s",
@@ -1976,6 +2002,15 @@ def _execute_function_call(
     return _tool_result_response(
         tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
     )
+
+
+def _record_tool_health(success: bool) -> None:
+    try:
+        from services.ai_adaptive_store import record_tool_outcome
+
+        record_tool_outcome(success)
+    except Exception:
+        logger.warning("adaptive_tool_monitor_unavailable")
 
 
 def _execute_function_calls(
@@ -2077,6 +2112,7 @@ def _run_tool_loop(
         response = next_response
 
 
+@within_budget
 def ask_ai(
     message,
     conversation=None,

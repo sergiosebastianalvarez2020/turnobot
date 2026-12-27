@@ -18,10 +18,15 @@ from services.ai_adaptive_policy import DEFAULTS, day_start, next_daily_reset
 def transaction() -> Iterator[Any]:
     db = get_connection()
     try:
+        from services.ai_request_budget import remaining
+
+        lock_ms = max(1, min(200, int(remaining() * 1000)))
+        if get_backend() != "postgresql":
+            db.execute(f"PRAGMA busy_timeout = {lock_ms}")
         db.execute("BEGIN IMMEDIATE")
         if get_backend() == "postgresql":
             # Short transaction only: never hold a database lock during HTTP/SMTP.
-            db.execute("SET LOCAL lock_timeout = '1000ms'")
+            db.execute(f"SET LOCAL lock_timeout = '{lock_ms}ms'")
             db.execute("SELECT pg_advisory_xact_lock(17290844)")
         yield db
         db.commit()
@@ -62,10 +67,11 @@ def state(db: Any, scope: str) -> dict[str, Any]:
 
 
 def save_state(db: Any, scope: str, value: dict[str, Any]) -> None:
-    db.execute(
-        "INSERT INTO ai_router_state(scope,document) VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET document=excluded.document",
+    cursor = db.execute(
+        "INSERT INTO ai_router_state(scope,document) VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET document=excluded.document RETURNING scope",
         (scope, json.dumps(value)),
     )
+    cursor.fetchall()
 
 
 def scope_for(provider: str, model: str, credential: str, group: str = "") -> str:
@@ -80,14 +86,33 @@ def incident(db: Any, scope: str, severity: str, reason: str, now: float) -> Non
     ).fetchone()
     if row:
         iid = row[0]
+        if row[1] == "CRITICO":
+            severity = "CRITICO"
         if severity == "CRITICO" and row[1] != "CRITICO":
             db.execute("UPDATE ai_router_incidents SET severity=? WHERE id=?", (severity, iid))
     else:
-        iid = uuid.uuid4().hex
-        db.execute(
-            "INSERT INTO ai_router_incidents(id,scope,started,severity,reason) VALUES (?,?,?,?,?)",
-            (iid, scope, now, severity, reason),
-        )
+        recent = db.execute(
+            "SELECT id,severity FROM ai_router_incidents WHERE scope=? AND resolved>=? ORDER BY started DESC LIMIT 1",
+            (scope, now - configuration(db)["cooldown_seconds"]),
+        ).fetchone()
+        if recent:
+            iid = recent[0]
+            if recent[1] == "CRITICO":
+                severity = "CRITICO"
+            db.execute(
+                "UPDATE ai_router_incidents SET resolved=NULL,severity=?,reason=? WHERE id=?",
+                (severity, reason, iid),
+            )
+            db.execute(
+                "UPDATE ai_router_alerts SET status='cancelled' WHERE incident_id=? AND severity='RECUPERACION' AND status='queued'",
+                (iid,),
+            )
+        else:
+            iid = uuid.uuid4().hex
+            db.execute(
+                "INSERT INTO ai_router_incidents(id,scope,started,severity,reason) VALUES (?,?,?,?,?)",
+                (iid, scope, now, severity, reason),
+            )
     if severity in configuration(db)["alerts"]:
         if (
             scope != "service"
@@ -103,6 +128,10 @@ def incident(db: Any, scope: str, severity: str, reason: str, now: float) -> Non
         db.execute(
             "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
             (uuid.uuid4().hex, iid, severity, now),
+        )
+        db.execute(
+            "UPDATE ai_router_alerts SET status='queued',available=? WHERE incident_id=? AND severity=? AND status='cancelled'",
+            (now, iid, severity),
         )
 
 
@@ -125,6 +154,10 @@ def recover(db: Any, scope: str, now: float) -> None:
             db.execute(
                 "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
                 (uuid.uuid4().hex, iid, "RECUPERACION", now),
+            )
+            db.execute(
+                "UPDATE ai_router_alerts SET status='queued',available=? WHERE incident_id=? AND severity='RECUPERACION' AND status='cancelled'",
+                (now, iid),
             )
 
 
@@ -185,15 +218,46 @@ def finish(
     retry_after: float | None = None,
     daily_quota: bool = False,
     now: float | None = None,
+    tool_used: bool | None = None,
 ) -> None:
     now = time.time() if now is None else now
     with transaction() as db:
         row = db.execute(
-            "SELECT scope,finished FROM ai_router_samples WHERE id=?", (sample,)
+            "SELECT scope,finished,provider,model,business_id,started,tools,reason FROM ai_router_samples WHERE id=?",
+            (sample,),
         ).fetchone()
         if row is None or row[1] is not None:
             return
         scope = row[0]
+        tool_flag = int(tool_used) if tool_used is not None else row[6]
+        db.execute("UPDATE ai_router_samples SET tools=? WHERE id=?", (tool_flag, sample))
+        day = time.strftime("%Y-%m-%d", time.gmtime(row[5]))
+        rollup_id = hashlib.sha256(f"{scope}:{row[4]}:{day}".encode()).hexdigest()
+        db.execute(
+            """INSERT INTO ai_router_daily(id,scope,provider,model,business_id,day,requests,successes,input_tokens,output_tokens,cost,latency_sum,tool_requests,tool_successes,switches)
+            VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            requests=ai_router_daily.requests+1,successes=ai_router_daily.successes+excluded.successes,
+            input_tokens=ai_router_daily.input_tokens+excluded.input_tokens,output_tokens=ai_router_daily.output_tokens+excluded.output_tokens,
+            cost=ai_router_daily.cost+excluded.cost,latency_sum=ai_router_daily.latency_sum+excluded.latency_sum,
+            tool_requests=ai_router_daily.tool_requests+excluded.tool_requests,tool_successes=ai_router_daily.tool_successes+excluded.tool_successes,
+            switches=ai_router_daily.switches+excluded.switches""",
+            (
+                rollup_id,
+                scope,
+                row[2],
+                row[3],
+                row[4],
+                day,
+                int(success),
+                max(0, input_tokens),
+                max(0, output_tokens),
+                cost or 0,
+                max(0, latency),
+                tool_flag,
+                int(success and tool_flag),
+                int(row[7].startswith(("fallback", "switch_"))),
+            ),
+        )
         config = configuration(db)
         db.execute(
             "UPDATE ai_router_samples SET finished=?,success=?,latency=?,input_tokens=?,output_tokens=?,cost=?,error=? WHERE id=?",
@@ -210,7 +274,9 @@ def finish(
         )
         value = state(db, scope)
         # A late HTTP completion may not close another process's recovery lease.
-        owns = value.get("lease") in ("", sample)
+        owns = (value["status"] == "CLOSED" and value.get("lease", "") == "") or value.get(
+            "lease"
+        ) == sample
         if success and owns:
             value.update(
                 failures=0,
@@ -268,6 +334,22 @@ def finish(
         save_state(db, scope, value)
 
 
+def record_tool_outcome(success: bool) -> None:
+    """Track internal execution failures separately from provider/business outcomes."""
+    with transaction() as db:
+        value = state(db, "tools")
+        if success:
+            if not value["failures"]:
+                return
+            value["failures"] = 0
+            recover(db, "tools", time.time())
+        else:
+            value["failures"] += 1
+            if value["failures"] >= configuration(db)["failures_to_open"]:
+                incident(db, "tools", "CRITICO", "tool_runtime", time.time())
+        save_state(db, "tools", value)
+
+
 def samples(scope: str | None = None, since: float = 0) -> list[dict[str, Any]]:
     db = get_connection()
     try:
@@ -282,3 +364,25 @@ def samples(scope: str | None = None, since: float = 0) -> list[dict[str, Any]]:
         ]
     finally:
         db.close()
+
+
+def maintain(now: float | None = None) -> None:
+    """Hourly bounded retention work using the existing worker, no extra daemon."""
+    now = time.time() if now is None else now
+    with transaction() as db:
+        previous = state(db, "maintenance")
+        if now < previous.get("next", 0):
+            return
+        cfg = configuration(db)
+        db.execute(
+            "DELETE FROM ai_router_samples WHERE id IN (SELECT id FROM ai_router_samples WHERE started<? ORDER BY started LIMIT 1000)",
+            (now - cfg["retention_days"] * 86400,),
+        )
+        old = time.strftime("%Y-%m-%d", time.gmtime(max(0, now - 365 * 86400)))
+        db.execute("DELETE FROM ai_router_daily WHERE day<?", (old,))
+        db.execute(
+            "DELETE FROM ai_router_alerts WHERE incident_id IN (SELECT id FROM ai_router_incidents WHERE resolved<?)",
+            (now - 365 * 86400,),
+        )
+        db.execute("DELETE FROM ai_router_incidents WHERE resolved<?", (now - 365 * 86400,))
+        save_state(db, "maintenance", {"next": now + 3600})

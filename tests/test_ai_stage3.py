@@ -28,6 +28,13 @@ pytestmark = pytest.mark.no_pg
 def _reset_router_cache(monkeypatch):
     """Limpia la caché del router entre tests."""
     router.clear_cache()
+    # This module specifies the retained legacy/manual fallback contract.
+    # Adaptive mode with real persistent state is exercised in test_adaptive_ai_runtime.
+    from services.ai_adaptive_policy import DEFAULTS
+
+    monkeypatch.setattr(
+        "services.ai_adaptive_store.load_config", lambda: {**DEFAULTS, "enabled": False}
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2041,12 +2048,12 @@ class TestGeminiUnknownErrorFallback:
 
 
 # ------------------------------------------------------------------
-# Pruebas: Timeout mínimo de 10s para Gemini
+# Pruebas: timeout individual acotado al presupuesto compartido A-15
 # ------------------------------------------------------------------
 
 
 class TestGeminiMinimumTimeout:
-    """Verifica que Gemini nunca reciba un deadline menor a 10.000 ms."""
+    """El default del cliente no debe imponer un piso a deadlines menores."""
 
     def test_default_gemini_timeout_is_10000_ms(self, monkeypatch):
         from services import ai as ai_service
@@ -2063,7 +2070,7 @@ class TestGeminiMinimumTimeout:
         ai_service.get_gemini_client(api_key="test-key-default")
         assert captured["timeout"] == 10000
 
-    def test_call_gemini_clamps_timeout_to_10000_ms(self, monkeypatch):
+    def test_call_gemini_respects_requested_timeout_of_5000_ms(self, monkeypatch):
         from services import ai as ai_service
 
         monkeypatch.delenv("GEMINI_TIMEOUT_MS", raising=False)
@@ -2082,9 +2089,9 @@ class TestGeminiMinimumTimeout:
         assert resp is not None
         assert attempts == 1
         assert err is None
-        assert captured["timeout_ms"] == 10000
+        assert captured["timeout_ms"] == 5000
 
-    def test_call_gemini_aborts_when_remaining_below_10000_ms(self, monkeypatch):
+    def test_call_gemini_aborts_when_remaining_below_one_ms(self, monkeypatch):
         from services import ai as ai_service
 
         mock_get_client = MagicMock()
@@ -2092,7 +2099,7 @@ class TestGeminiMinimumTimeout:
         monkeypatch.setattr(ai_service, "monotonic", lambda: 100.0)
 
         resp, attempts, err = ai_service._call_gemini_with_retry(
-            [], None, api_key="k", timeout_s=10.0, deadline_s=104.0
+            [], None, api_key="k", timeout_s=10.0, deadline_s=100.0005
         )
         assert resp is None
         assert attempts == 0
@@ -2101,9 +2108,7 @@ class TestGeminiMinimumTimeout:
         assert err.fallback_next_provider is True
         mock_get_client.assert_not_called()
 
-    def test_router_gives_gemini_10s_with_multiple_providers_and_preserves_others(
-        self, monkeypatch
-    ):
+    def test_router_caps_each_provider_at_7s_and_preserves_others(self, monkeypatch):
         from services.ai_router import ProviderError
 
         r = router
@@ -2170,8 +2175,8 @@ class TestGeminiMinimumTimeout:
         resp, attempts, err = r.generate([], None, business_id=1)
         assert resp is not None
         assert err is None
-        assert recorded_timeouts["gemini"] == 10.0
-        assert recorded_timeouts["groq"] == 7.5
+        assert recorded_timeouts["gemini"] == 7.0
+        assert recorded_timeouts["groq"] == 7.0
 
     def test_global_timeout_budget_is_30_seconds_with_2_3_4_providers(self, monkeypatch):
         from services.ai_router import _MAX_GLOBAL_TIMEOUT_S, ProviderError
@@ -2179,7 +2184,7 @@ class TestGeminiMinimumTimeout:
         assert _MAX_GLOBAL_TIMEOUT_S == 30
         r = router
 
-        for count, expected_other in [(2, 10.0), (3, 10.0), (4, 7.5)]:
+        for count, expected_other in [(2, 7.0), (3, 7.0), (4, 7.0)]:
             providers = [
                 {
                     "id": 1,
@@ -2238,5 +2243,5 @@ class TestGeminiMinimumTimeout:
             resp, _, err = r.generate([], None, business_id=1)
             assert resp is not None
             assert err is None
-            assert recorded["gemini"] == (10.0, 130.0)
+            assert recorded["gemini"] == (7.0, 130.0)
             assert recorded["groq"] == (expected_other, 130.0)

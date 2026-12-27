@@ -24,6 +24,8 @@ class ProviderError(tuple):
     code: str
     retry_same_provider: bool
     fallback_next_provider: bool
+    retry_after: float | None = None
+    daily_quota: bool = False
 
     def __new__(
         cls,

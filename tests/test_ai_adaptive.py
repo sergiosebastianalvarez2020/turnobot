@@ -129,3 +129,22 @@ def test_http_success_requires_valid_protocol():
     assert not valid_response(
         response(SimpleNamespace(function_call=SimpleNamespace(name="unexpected", args={}))), cfg
     )
+    thought = response(SimpleNamespace(text="reasoning", thought=True))
+    thought.text = "reasoning"
+    assert not valid_response(thought, cfg)
+
+
+def test_quota_recovers_at_local_day_boundary_and_keys_share_project(sqlite_temp_db):
+    now = datetime(2026, 3, 8, 23, 59, tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()
+    first = store.scope_for("gemini", "lite", "key-one", "project")
+    second = store.scope_for("gemini", "lite", "key-two", "project")
+    assert first == second
+    sid = store.reserve(first, "gemini", "lite", 1, False, {"rpd": 1}, "test", now=now)
+    assert sid
+    store.finish(sid, False, 0.2, "rate_limit", daily_quota=True, now=now)
+    assert (
+        store.reserve(second, "gemini", "lite", 2, False, {"rpd": 1}, "test", now=now + 1) is None
+    )
+    assert store.reserve(
+        second, "gemini", "lite", 2, False, {"rpd": 1}, "test", now=policy.next_daily_reset(now) + 1
+    )

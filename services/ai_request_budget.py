@@ -33,6 +33,16 @@ def within_budget(function: Callable[..., Any]) -> Callable[..., Any]:
     @wraps(function)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         with request_budget():
-            return function(*args, **kwargs)
+            try:
+                return function(*args, **kwargs)
+            except Exception:
+                try:
+                    from services import ai_adaptive_store as store
+
+                    with store.transaction() as db:
+                        store.incident(db, "service", "CRITICO", "internal", time.time())
+                except Exception:
+                    pass
+                raise
 
     return wrapped
