@@ -893,7 +893,7 @@ def _find_replay(connection, business_id, idempotency_key):
         """
         SELECT id, customer_name, customer_email, service,
                appointment_date, appointment_time, appointment_end,
-               duration, resource_id
+               duration, resource_id, customer_id
         FROM appointments
         WHERE business_id = ?
         AND idempotency_key = ?
@@ -906,9 +906,13 @@ def _consume_otp(connection, verification_id, business_id, phone, customer_email
     """Consume la evidencia OTP. Devuelve (customer_id, respuesta de error|None)."""
     if verification_id is None:
         return None, None
+    from services.identity.authorization import AuthorizationError, booking_verification
     from services.identity.verification import VerificationError, consume_verification_for_booking
 
     try:
+        verification_id = booking_verification(connection, business_id, verification_id)
+        if verification_id is None:
+            return None, None
         customer_id = consume_verification_for_booking(
             connection,
             verification_id,
@@ -922,25 +926,24 @@ def _consume_otp(connection, verification_id, business_id, phone, customer_email
     except VerificationError:
         connection.execute("ROLLBACK")
         return None, _booking_error("invalid_verification")
+    except AuthorizationError as exc:
+        connection.rollback()
+        return None, _booking_error(str(exc))
 
 
 def _resolve_secondary_identity(
-    connection, business_id, resolved_customer_id, normalized_phone, authenticated_customer_id
+    connection,
+    business_id,
+    resolved_customer_id,
+    normalized_phone,
+    authenticated_customer_id,
+    customer_email=None,
 ):
-    from database.customer_identity import is_identity_enabled
+    from services.identity.authorization import booking_customer
 
-    if resolved_customer_id is not None or not is_identity_enabled(connection, business_id):
-        return resolved_customer_id, None
-    from services.identity.resolution import resolve_identity_for_booking
-
-    identity_resolution = resolve_identity_for_booking(
-        connection,
-        business_id,
-        normalized_phone,
-        region="AR",
-        authenticated_customer_id=authenticated_customer_id,
+    return booking_customer(
+        connection, business_id, normalized_phone, resolved_customer_id, customer_email
     )
-    return identity_resolution.get("customer_id"), identity_resolution
 
 
 @dataclass(frozen=True)
@@ -1076,6 +1079,10 @@ def _handle_insert_integrity_error(connection, business_id, idempotency_key):
     if idempotency_key:
         winner = _find_replay(connection, business_id, idempotency_key)
         if winner is not None:
+            from services.identity.authorization import replay_allowed
+
+            if not replay_allowed(connection, business_id, winner["id"], winner["customer_id"]):
+                return _booking_error("verification_required")
             return _idempotent_replay_response(winner, business_id)
     return _booking_error("occupied")
 
@@ -1315,6 +1322,13 @@ def create_appointment(
             if idempotency_key:
                 replay = _find_replay(connection, business_id, idempotency_key)
                 if replay is not None:
+                    from services.identity.authorization import replay_allowed
+
+                    if not replay_allowed(
+                        connection, business_id, replay["id"], replay["customer_id"]
+                    ):
+                        connection.rollback()
+                        return _booking_error("verification_required")
                     connection.execute("ROLLBACK")
                     return _idempotent_replay_response(replay, business_id)
 
@@ -1366,13 +1380,25 @@ def create_appointment(
             # Solo corre si el OTP no resolvió una identidad. Una resolución
             # posterior nunca debe pisar el customer_id ya verificado por OTP.
             # ------------------------------------------------
-            resolved_customer_id, identity_resolution = _resolve_secondary_identity(
-                connection,
-                business_id,
-                resolved_customer_id,
-                normalized_phone,
-                authenticated_customer_id,
-            )
+            from services.identity.authorization import AuthorizationError
+            from services.identity.consent import ConsentRequiredError
+
+            try:
+                resolved_customer_id, identity_resolution = _resolve_secondary_identity(
+                    connection,
+                    business_id,
+                    resolved_customer_id,
+                    normalized_phone,
+                    authenticated_customer_id,
+                    customer_email,
+                )
+            except (AuthorizationError, ConsentRequiredError) as exc:
+                connection.rollback()
+                return _booking_error(
+                    "identity_consent_required"
+                    if isinstance(exc, ConsentRequiredError)
+                    else str(exc)
+                )
 
             # ------------------------------------------------
             # CREAR TURNO
@@ -1677,7 +1703,11 @@ def cancel_appointment(
     # VALIDAR FACTORES DE AUTORIZACIÓN
     # --------------------------------------------------------
 
-    if management_token is None or not isinstance(management_token, str) or not management_token:
+    from services.identity.authorization import cookie_present, management_hash
+
+    if not management_token and not cookie_present():
+        return False
+    if management_token is not None and not isinstance(management_token, str):
         return False
 
     # --------------------------------------------------------
@@ -1691,13 +1721,18 @@ def cancel_appointment(
     except (ValueError, TypeError):
         return False
 
-    token_hash = hashlib.sha256(management_token.encode()).hexdigest()
+    token_hash = hashlib.sha256(management_token.encode()).hexdigest() if management_token else None
 
     connection = get_connection()
 
     try:
         # Iniciar transacción atómica
         connection.execute(_BEGIN_IMMEDIATE)
+        if token_hash is None:
+            token_hash = management_hash(connection, appointment_id_int, business_id)
+            if token_hash is None:
+                connection.rollback()
+                return False
 
         try:
             # ------------------------------------------------
@@ -1800,6 +1835,18 @@ def cancel_appointment(
 
 
 def _validate_reschedule_factors(management_token, appointment_id):
+    from services.identity.authorization import cookie_present
+
+    if not management_token and cookie_present():
+        try:
+            identifier = int(appointment_id)
+            return (
+                (None, identifier, None)
+                if identifier > 0
+                else ({"success": False, "reason": "not_found"}, None, None)
+            )
+        except (ValueError, TypeError):
+            return {"success": False, "reason": "not_found"}, None, None
     if management_token is None or not isinstance(management_token, str) or not management_token:
         return {"success": False, "reason": "not_found"}, None, None
     try:
@@ -2023,6 +2070,13 @@ def reschedule_appointment(
     try:
         # Iniciar transacción atómica
         connection.execute(_BEGIN_IMMEDIATE)
+        if token_hash is None:
+            from services.identity.authorization import management_hash
+
+            token_hash = management_hash(connection, appointment_id_int, business_id)
+            if token_hash is None:
+                connection.rollback()
+                return {"success": False, "reason": "not_found"}
 
         try:
             # ------------------------------------------------

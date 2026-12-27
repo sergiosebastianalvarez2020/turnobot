@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from services.identity.delivery import DeliveryNotConfiguredError, deliver_otp
+from services.identity.delivery import DeliveryError, DeliveryNotConfiguredError, deliver_otp
 
 pytestmark = pytest.mark.no_pg
 
@@ -29,8 +29,15 @@ def test_deliver_otp_missing_template_raises(monkeypatch: pytest.MonkeyPatch):
         deliver_otp(101, "phone", "+5491122223333", "123456")
 
 
-def test_deliver_otp_unsupported_email_provider():
-    with pytest.raises(DeliveryNotConfiguredError):
+def test_deliver_otp_email_sensitive_transport(monkeypatch):
+    from unittest.mock import Mock
+
+    sender = Mock(return_value=(True, None))
+    monkeypatch.setattr("services.notifications._send_email", sender)
+    assert deliver_otp(101, "email", "ana@example.com", "123456")["ok"]
+    assert sender.call_args.kwargs["sensitive"] is True
+    sender.return_value = (False, "synthetic delivery failure")
+    with pytest.raises(DeliveryError):
         deliver_otp(101, "email", "ana@example.com", "123456")
 
 

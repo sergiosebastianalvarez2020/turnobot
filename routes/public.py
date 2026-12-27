@@ -296,6 +296,18 @@ def business_reservar_wizard_confirmar(slug):
 
 
 _WIZARD_REASON_ERRORS = {
+    **{
+        reason: (reason, "Verificá tu identidad y consentimiento para continuar.")
+        for reason in [
+            "verification_required",
+            "identity_consent_required",
+            "identity_mismatch",
+            "identity_blocked",
+            "csrf_required",
+            "step_up_required",
+            "invalid_verification",
+        ]
+    },
     "past_date": ("past_date", "No podés reservar una fecha que ya pasó."),
     "closed_day": ("closed_day", "Ese día estamos cerrados."),
     "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
@@ -474,6 +486,9 @@ def _send_wizard_confirmation_emails(resultado, business_id, application):
 
 
 def _wizard_booking_response(resultado, business_id, application):
+    from services.identity.authorization import record_booking_receipt
+
+    record_booking_receipt(business_id, resultado["appointment_id"])
     from routes.public_api import _complete_local_scheduling
 
     _complete_local_scheduling(business_id, "book")
@@ -613,14 +628,25 @@ def public_verify_request(application):
     from services.identity.delivery import DeliveryError, deliver_otp
     from services.identity.verification import VerificationError, create_verification_challenge
 
-    data = request.get_json(silent=True) or {}
-    if not valid_csrf_token(data.get("csrf_token")):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "Solicitud inválida"}), 400
+    if not isinstance(data.get("csrf_token"), str) or not valid_csrf_token(data.get("csrf_token")):
         return jsonify({"ok": False, "error": "Token CSRF inválido"}), 403
 
+    from application.rate_limit import is_api_request_allowed
+    from application.requests import get_client_ip
+
+    if not is_api_request_allowed(get_client_ip(), "identity_otp", None):
+        return jsonify({"ok": False, "error": "Esperá antes de volver a intentar."}), 429
     business_id = _current_business_id(application)
     if not business_id:
         return jsonify({"ok": False, "error": "Comercio no identificado"}), 404
 
+    if not isinstance(data, dict) or any(
+        not isinstance(data.get(k, ""), str) for k in ["channel", "destination", "purpose"]
+    ):
+        return jsonify({"ok": False, "error": "Solicitud inválida"}), 400
     channel = (data.get("channel") or "phone").strip()
     destination = (data.get("destination") or "").strip()
     purpose = (data.get("purpose") or "booking").strip()
@@ -635,10 +661,20 @@ def public_verify_request(application):
             vid, code = create_verification_challenge(
                 conn, business_id, channel, destination, purpose=purpose
             )
-            deliver_otp(business_id, channel, destination, code)
             conn.commit()
+            if deliver_otp(business_id, channel, destination, code).get("ok") is not True:
+                raise DeliveryError("No se pudo entregar el código")
+            pending = dict(session.get("customer_otp_challenges", {}))
+            pending[str(business_id)] = vid
+            session["customer_otp_challenges"] = pending
         except (IdentityNotEnabledError, VerificationError, DeliveryError) as exc:
             conn.rollback()
+            if "vid" in locals():
+                conn.execute(
+                    "UPDATE contact_verifications SET status='revoked' WHERE id=? AND status='pending'",
+                    (vid,),
+                )
+                conn.commit()
             return jsonify({"ok": False, "error": str(exc)}), 400
     finally:
         conn.close()
@@ -660,10 +696,17 @@ def public_verify_confirm(application):
         validate_challenge_code,
     )
 
-    data = request.get_json(silent=True) or {}
-    if not valid_csrf_token(data.get("csrf_token")):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"ok": False, "error": "Solicitud inválida"}), 400
+    if not isinstance(data.get("csrf_token"), str) or not valid_csrf_token(data.get("csrf_token")):
         return jsonify({"ok": False, "error": "Token CSRF inválido"}), 403
 
+    from application.rate_limit import is_api_request_allowed
+    from application.requests import get_client_ip
+
+    if not is_api_request_allowed(get_client_ip(), "identity_otp", None):
+        return jsonify({"ok": False, "error": "Esperá antes de volver a intentar."}), 429
     business_id = _current_business_id(application)
     if not business_id:
         return jsonify({"ok": False, "error": "Comercio no identificado"}), 404
@@ -673,11 +716,23 @@ def public_verify_confirm(application):
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "Desafío inválido"}), 400
 
-    code = (data.get("code") or "").strip()
+    if not isinstance(data.get("code"), str):
+        return jsonify({"ok": False, "error": "Código inválido"}), 400
+    code = data["code"].strip()
+    if session.get("customer_otp_challenges", {}).get(str(business_id)) != verification_id:
+        return jsonify({"ok": False, "error": "Desafío no solicitado en este navegador"}), 400
+    if not isinstance(data.get("purpose", "booking"), str):
+        return jsonify({"ok": False, "error": "Finalidad inválida"}), 400
     purpose = (data.get("purpose") or "booking").strip()
 
+    from services.identity import config as identity_config
+    from services.identity import sessions as customer_sessions
+
+    credentials = None
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        identity_config.lock(conn)
         try:
             row = validate_challenge_code(
                 conn, verification_id, code, business_id=business_id, purpose=purpose
@@ -695,6 +750,23 @@ def public_verify_confirm(application):
         try:
             channel = row["channel"]
             dest = row["destination_normalized"]
+            from database.pg_pool import PgConnectionProxy
+
+            if isinstance(conn, PgConnectionProxy):
+                conn.execute("SET LOCAL lock_timeout = '2s'")
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?,16))", (channel + ":" + dest,)
+                )
+            from services.identity.channels import get_shared_channels_for_value
+
+            if get_shared_channels_for_value(conn, channel, dest):
+                raise VerificationError("Este canal requiere verificar otra dirección personal.")
+            blocked = conn.execute(
+                "SELECT 1 FROM customer_channels ch JOIN customers c ON c.id=ch.customer_id WHERE ch.channel=? AND ch.normalized_value=? AND ch.status='active' AND (c.status IN ('blocked','merged') OR c.anonymized_at IS NOT NULL)",
+                (channel, dest),
+            ).fetchone()
+            if blocked:
+                raise VerificationError("No pudimos completar la verificación de esta identidad.")
             cid = row.get("customer_id")
             if cid is None:
                 cid = find_customer_by_verified_channel(conn, channel, dest)
@@ -704,15 +776,42 @@ def public_verify_confirm(application):
                 verify_channel(
                     conn, ch_id, verification_method="whatsapp" if channel == "phone" else "email"
                 )
-            if data.get("consent_granted") and not has_consent(
+            from services.legal_acceptance import PRIVACY_VERSION
+
+            if data.get("consent_granted") is True and not has_consent(
                 conn, cid, "identity_link", business_id
             ):
                 grant_consent(
-                    conn, cid, "identity_link", "v1", business_id=business_id, source="web_otp"
+                    conn,
+                    cid,
+                    "identity_link",
+                    PRIVACY_VERSION,
+                    business_id=business_id,
+                    source="web_otp",
                 )
             mark_challenge_confirmed(
                 conn, verification_id, business_id=business_id, customer_id=cid, purpose=purpose
             )
+            from services.identity.registry import set_customer_status
+
+            conn.execute(
+                "UPDATE customers SET display_name=? WHERE id=? AND display_name=''",
+                (str(data.get("display_name", ""))[:100], cid),
+            )
+            set_customer_status(conn, cid, "verified")
+            if identity_config.load(conn)["enabled"]:
+                remember = data.get("remember_device") is True
+                if remember:
+                    grant_consent(conn, cid, "remember_device", PRIVACY_VERSION, source="web_otp")
+                credentials = customer_sessions.issue(
+                    conn,
+                    cid,
+                    remember=remember,
+                    old_token=request.cookies.get(customer_sessions.SESSION_COOKIE, ""),
+                    old_device=request.cookies.get(customer_sessions.DEVICE_COOKIE, ""),
+                )
+                session.pop("anonymous_chat_tokens", None)
+                session.pop("customer_chat_operation", None)
             conn.commit()
         except (IdentityNotEnabledError, VerificationError) as exc:
             conn.rollback()
@@ -721,4 +820,9 @@ def public_verify_confirm(application):
         conn.close()
 
     session["verified_identity"] = {"business_id": business_id, "verification_id": verification_id}
-    return jsonify({"ok": True, "verified": True}), 200
+    response = jsonify({"ok": True, "verified": True})
+    if credentials:
+        from routes.customer_identity import set_cookies
+
+        set_cookies(response, credentials)
+    return response, 200

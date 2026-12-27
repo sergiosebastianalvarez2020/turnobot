@@ -305,20 +305,26 @@ def _confirm_step(
             "Debés aceptar los Términos y Condiciones vigentes para continuar.",
         )
 
-    result = create_appointment(
-        customer_name=customer_name,
-        phone=session.get("sender_phone"),
-        service=service_name,
-        appointment_date=date_str,
-        appointment_time=time_str,
-        business_id=business_id,
-        email=email,
-        resource_id=resource_id,
-        idempotency_key=session["idempotency_key"],
-        external_customer_id=session.get("sender_bsuid"),
-        authenticated_customer_id=session.get("authenticated_customer_id"),
-        terms_acceptance=terms_acceptance,
-    )
+    from services.identity.whatsapp import authenticated_flow_sender
+
+    with authenticated_flow_sender(
+        business_id, session.get("sender_phone"), session.get("sender_bsuid")
+    ):
+        result = create_appointment(
+            customer_name=customer_name,
+            phone=session.get("sender_phone"),
+            service=service_name,
+            appointment_date=date_str,
+            appointment_time=time_str,
+            business_id=business_id,
+            email=email,
+            resource_id=resource_id,
+            idempotency_key=session["idempotency_key"],
+            external_customer_id=session.get("sender_bsuid"),
+            authenticated_customer_id=session.get("authenticated_customer_id"),
+            terms_acceptance=terms_acceptance,
+        )
+
     if not result.get("success"):
         return _datetime_error_response(
             business_id, date_str, service_name, "El horario dejó de estar disponible. Elegí otro."

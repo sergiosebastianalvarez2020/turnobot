@@ -10,13 +10,20 @@ import pytest
 from services.appointments import create_appointment
 from services.identity.channels import add_channel, verify_channel
 from services.identity.consent import grant_consent
-from services.identity.registry import create_customer
+from services.identity.registry import create_customer, set_customer_status
+from services.identity.verification import (
+    create_verification_challenge,
+    mark_challenge_confirmed,
+    validate_challenge_code,
+)
+from services.identity.whatsapp import authenticated_flow_sender
 
 pytestmark = pytest.mark.no_pg
 
 
 @pytest.fixture
 def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("TURNOBOT_OTP_SECRET", "synthetic-test-secret")
     db_path = tmp_path / "a1168_multichannel.db"
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
@@ -115,7 +122,13 @@ def test_9_2_web_enabled_verified_vs_unverified(isolated_db):
         grant_consent(c, cid, "identity_link", "v1", business_id=101)
         c.commit()
 
-    # Con identidad autenticada -> asocia customer_id
+    with get_conn() as c:
+        set_customer_status(c, cid, "verified")
+        vid, code = create_verification_challenge(c, 101, "phone", "+5491133334444")
+        validate_challenge_code(c, vid, code, business_id=101)
+        mark_challenge_confirmed(c, vid, business_id=101, customer_id=cid)
+        c.commit()
+    # Server-verified OTP, not an arbitrary customer_id, authorizes the booking.
     res_auth = create_appointment(
         customer_name="Carlos",
         phone="+5491133334444",
@@ -123,7 +136,7 @@ def test_9_2_web_enabled_verified_vs_unverified(isolated_db):
         appointment_date="2026-12-28",
         appointment_time="10:00",
         business_id=101,
-        authenticated_customer_id=cid,
+        verification_id=vid,
     )
     assert res_auth["success"] is True
     assert res_auth["customer_id"] == cid
@@ -137,8 +150,8 @@ def test_9_2_web_enabled_verified_vs_unverified(isolated_db):
         appointment_time="11:00",
         business_id=101,
     )
-    assert res_anon["success"] is True
-    assert res_anon["customer_id"] is None
+    assert res_anon["success"] is False
+    assert res_anon["reason"] == "verification_required"
 
 
 def test_9_3_9_4_9_5_multichannel_web_whatsapp_and_bsuid(isolated_db):
@@ -151,7 +164,13 @@ def test_9_3_9_4_9_5_multichannel_web_whatsapp_and_bsuid(isolated_db):
         grant_consent(c, cid, "identity_link", "v1", business_id=101)
         c.commit()
 
-    # Web -> WhatsApp
+    with get_conn() as c:
+        set_customer_status(c, cid, "verified")
+        vid, code = create_verification_challenge(c, 101, "phone", "+5491155556666")
+        validate_challenge_code(c, vid, code, business_id=101)
+        mark_challenge_confirmed(c, vid, business_id=101, customer_id=cid)
+        c.commit()
+    # Web OTP -> verified server-side Meta Flow, with an existing consenting link.
     r_web = create_appointment(
         customer_name="Lucia",
         phone="+5491155556666",
@@ -159,18 +178,19 @@ def test_9_3_9_4_9_5_multichannel_web_whatsapp_and_bsuid(isolated_db):
         appointment_date="2026-12-29",
         appointment_time="10:00",
         business_id=101,
-        authenticated_customer_id=cid,
+        verification_id=vid,
     )
-    r_wa = create_appointment(
-        customer_name="Lucia",
-        phone="+5491155556666",
-        service="Corte",
-        appointment_date="2026-12-29",
-        appointment_time="11:00",
-        business_id=101,
-        external_customer_id="bsuid-lucia-99",
-        authenticated_customer_id=cid,
-    )
+    with authenticated_flow_sender(101, "+5491155556666", "bsuid-lucia-99"):
+        r_wa = create_appointment(
+            customer_name="Lucia",
+            phone="+5491155556666",
+            service="Corte",
+            appointment_date="2026-12-29",
+            appointment_time="11:00",
+            business_id=101,
+            external_customer_id="bsuid-lucia-99",
+            authenticated_customer_id=cid,
+        )
     assert r_web["customer_id"] == cid
     assert r_wa["customer_id"] == cid
 

@@ -20,6 +20,9 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes.customer_identity import register as register_identity
+
+    register_identity(app)
     app.add_url_rule("/privacidad", endpoint="privacy", view_func=privacy, methods=["GET"])
     app.add_url_rule("/terminos", endpoint="terms", view_func=terms, methods=["GET"])
     # Public routes - landing page y contexto de negocio

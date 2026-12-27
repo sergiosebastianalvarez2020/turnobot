@@ -171,15 +171,17 @@ def _require_linkable_customer(conn: Any, customer_id: int) -> None:
         raise IdentityError("Cliente fusionado, usar raíz")
 
 
-def _verified_phone_channel(conn: Any, customer_id: int) -> dict[str, Any]:
-    """Devuelve el primer canal telefónico verificado del cliente."""
+def _verified_booking_channel(conn: Any, customer_id: int) -> dict[str, Any]:
+    """Canal personal verificado; un email no autentica el teléfono declarado."""
     from services.identity.registry import get_verified_channels
 
     verified_channels = get_verified_channels(conn, customer_id)
-    phone_channels = [c for c in verified_channels if c["channel"] == "phone"]
-    if not phone_channels:
-        raise BusinessCustomerError("Cliente sin teléfono verificado")
-    return phone_channels[0]
+    personal = [
+        c for c in verified_channels if not c["is_shared"] and c["channel"] in {"phone", "email"}
+    ]
+    if not personal:
+        raise BusinessCustomerError("Cliente sin canal personal verificado")
+    return next((c for c in personal if c["channel"] == "phone"), personal[0])
 
 
 def _find_provisional_link_id(
@@ -313,11 +315,15 @@ def verify_link(
     _require_linkable_customer(conn, customer_id)
 
     # Obtener el teléfono del canal verificado del cliente
-    phone_channel = _verified_phone_channel(conn, customer_id)
-    phone_e164 = phone_channel["normalized_value"]
+    phone_channel = _verified_booking_channel(conn, customer_id)
+    phone_e164 = phone_channel["normalized_value"] if phone_channel["channel"] == "phone" else None
 
     # Buscar provisional existente para este teléfono en este comercio
-    provisional_id = _find_provisional_link_id(conn, business_id, phone_e164, placeholder)
+    provisional_id = (
+        _find_provisional_link_id(conn, business_id, phone_e164, placeholder)
+        if phone_e164
+        else None
+    )
 
     now = _now_ts()
     vt = verified_at or now

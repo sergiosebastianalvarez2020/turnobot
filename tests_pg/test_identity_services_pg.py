@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
@@ -748,7 +749,7 @@ class TestRegressionsPG:
             ).fetchone()
             assert row is not None
             assert row[0] == "consumed"
-            assert row[1].isoformat().startswith("2020-01-01T00:05:00")
+            assert row[1] == datetime.fromisoformat(consumed_at).astimezone(UTC)
 
     def test_r06_without_consent_nothing_changes_pg(self, pg_test_database):
         with _pg_conn(pg_test_database) as conn:
@@ -787,7 +788,7 @@ class TestRegressionsPG:
             assert ch["verified_at"] is None
             assert get_business_customer(conn, business_id, customer_id) is None
 
-    def test_r07_rollback_after_consuming_evidence_pg(self, pg_test_database):
+    def test_r07_rollback_after_consuming_evidence_pg(self, pg_test_database, monkeypatch):
         business_id = seed_business(pg_test_database)
         seed_business_settings(pg_test_database, business_id)
         email = f"r07-{uuid.uuid4().hex[:10]}@example.com"
@@ -803,6 +804,16 @@ class TestRegressionsPG:
                 business_id=business_id,
             )
 
+        def unavailable_link(conn, *args, **kwargs):
+            assert (
+                conn.execute(
+                    "SELECT status FROM contact_verifications WHERE id=%s", (ev,)
+                ).fetchone()[0]
+                == "consumed"
+            )
+            raise IdentityError("synthetic link persistence failure after evidence consumption")
+
+        monkeypatch.setattr("services.identity.resolution.verify_link", unavailable_link)
         tx = psycopg.connect(pg_test_database)
         try:
             with pytest.raises(IdentityError):

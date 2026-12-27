@@ -1,0 +1,18 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mis turnos · {{ business.name }}</title><link rel="stylesheet" href="{{ url_for('static',filename='customer_identity.css') }}"></head>
+{% set theme = public_frontend_config.get('theme', {}) %}
+<body style="--primary: {{ theme.get('primary','#174caf')|e }}; --bg: {{ theme.get('background','#fff')|e }}; --surface: {{ theme.get('surface','#fff')|e }}; --text: {{ theme.get('text','#172033')|e }}; --blue-border: {{ theme.get('blue_border','#d9e0ed')|e }};"><main class="customer-account"><a href="/b/{{ business.slug }}">Volver a {{ business.name }}</a><h1>Mis turnos</h1>
+{% include 'customer_identity_bar.html' %}
+{% if persistent_identity_enabled %}
+<form data-customer-login><h2>Verificá tu identidad</h2><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label>Tu nombre<input name="display_name" autocomplete="name" maxlength="100"></label>
+<label>Canal<select name="channel"><option value="email">Email</option><option value="phone">Teléfono (WhatsApp, si está disponible)</option></select></label>
+<label>Teléfono o email<input name="destination" autocomplete="username" required maxlength="254"></label>
+<button type="button" data-customer-request>Enviar código</button>
+<label>Código<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+<label><input name="consent" type="checkbox" required> Acepto el uso de mi identidad con este comercio al reservar, según la <a href="/privacidad">política de privacidad</a>.</label>
+<button type="submit">Confirmar identidad</button><p role="status" data-customer-status></p></form>
+<section data-customer-private hidden><h2>Próximos turnos e historial</h2><p>Los turnos corresponden únicamente a este comercio y tu identidad verificada.</p><ul data-customer-appointments></ul><a href="/b/{{ business.slug }}/reservar">Reservar un turno</a>
+<h2>Dispositivos</h2><ul data-customer-devices></ul><button type="button" data-customer-session-action="revoke_others">Revocar otros dispositivos</button><button type="button" data-customer-session-action="revoke_all">Cerrar todas mis sesiones</button></section>
+<section data-customer-confirmation hidden aria-live="polite"><h2>Confirmá la operación</h2><p data-customer-confirmation-text></p><button type="button" data-customer-confirm>Confirmar</button><button type="button" data-customer-dismiss>Volver sin cambios</button></section>
+{% else %}<p>La identidad persistente no está habilitada en este comercio. Podés seguir utilizando tus enlaces seguros de gestión.</p><a href="/b/{{ business.slug }}/reservar">Reservar</a>{% endif %}
+</main></body></html>

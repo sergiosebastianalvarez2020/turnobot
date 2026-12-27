@@ -35,6 +35,9 @@ def register(app):
         app: Instancia de Flask application.
     """
     from routes.ai_monitoring import monitoring
+    from routes.customer_identity_admin import register as register_customer_identity
+
+    register_customer_identity(app)
 
     app.add_url_rule(
         "/superadmin/ia/monitoreo",

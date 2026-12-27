@@ -42,7 +42,10 @@ def _hash_code(
 
 def _normalize_destination(channel: str, destination: str, region: str = "AR") -> str:
     if channel == "phone":
-        return normalize_phone_e164(destination, region)
+        try:
+            return normalize_phone_e164(destination, region)
+        except ChannelError as exc:
+            raise VerificationError("Teléfono inválido") from exc
     if channel == "email":
         clean = destination.strip().lower()
         if "@" not in clean or "." not in clean.split("@", 1)[-1]:
@@ -70,6 +73,28 @@ def create_verification_challenge(
     dest_norm = _normalize_destination(channel, destination, region)
     if purpose != "booking" and customer_id is None:
         raise VerificationError(f"purpose '{purpose}' requiere customer_id")
+
+    from database.pg_pool import PgConnectionProxy
+
+    if isinstance(conn, PgConnectionProxy):
+        conn.execute("SET LOCAL lock_timeout = '2s'")
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(?,17))", (channel + ":" + dest_norm,)
+        )
+    else:
+        conn.execute(
+            "UPDATE business_settings SET customer_identity_enabled=customer_identity_enabled WHERE business_id=?",
+            (business_id,),
+        )
+    now = datetime.now(UTC)
+    recent = conn.execute(
+        "SELECT created_at FROM contact_verifications WHERE business_id=? AND channel=? AND destination_normalized=? ORDER BY created_at DESC LIMIT 5",
+        (business_id, channel, dest_norm),
+    ).fetchall()
+    if recent and (now - _parse_expiry(recent[0][0])).total_seconds() < 60:
+        raise VerificationError("Esperá un minuto antes de reenviar el código")
+    if len(recent) == 5 and (now - _parse_expiry(recent[-1][0])).total_seconds() < 600:
+        raise VerificationError("Esperá antes de solicitar más códigos")
 
     # Revocar desafíos pendientes previos para el mismo destino/comercio/finalidad
     conn.execute(
@@ -125,9 +150,12 @@ def _load_and_validate_challenge(
     if not is_identity_enabled(conn, business_id):
         raise IdentityNotEnabledError(f"Identidad deshabilitada para comercio {business_id}")
 
+    conn.execute(
+        "UPDATE contact_verifications SET attempts=attempts WHERE id=?", (int(verification_id),)
+    )
     row = conn.execute(
         "SELECT id, customer_id, channel, destination_normalized, business_id, purpose, "
-        "code_hash, attempts, max_attempts, status, expires_at, consumed_at, evidence_ref "
+        "code_hash, attempts, max_attempts, status, expires_at, consumed_at, evidence_ref, session_issued_at "
         "FROM contact_verifications WHERE id = ?",
         (int(verification_id),),
     ).fetchone()
@@ -136,6 +164,9 @@ def _load_and_validate_challenge(
 
     if row["business_id"] != business_id or row["purpose"] != purpose:
         raise VerificationError("Contexto de verificación inválido")
+
+    if row["session_issued_at"] is not None:
+        raise VerificationError("Código ya utilizado")
 
     if row["status"] != "pending":
         raise VerificationError(f"Desafío en estado '{row['status']}'")
@@ -218,10 +249,17 @@ def mark_challenge_confirmed(
     """
     marker = f"{CONFIRMED_EVIDENCE_PREFIX}{datetime.now(UTC).isoformat()}"
     cur = conn.execute(
-        "UPDATE contact_verifications SET customer_id = ?, evidence_ref = ? "
+        "UPDATE contact_verifications SET customer_id = ?, evidence_ref = ?, session_issued_at = ? "
         "WHERE id = ? AND business_id = ? AND purpose = ? "
-        "AND status = 'pending' AND consumed_at IS NULL",
-        (int(customer_id), marker, int(verification_id), int(business_id), purpose),
+        "AND status = 'pending' AND consumed_at IS NULL AND session_issued_at IS NULL",
+        (
+            int(customer_id),
+            marker,
+            datetime.now(UTC).isoformat(),
+            int(verification_id),
+            int(business_id),
+            purpose,
+        ),
     )
     if cur.rowcount == 0:
         raise VerificationError("No se pudo conservar la evidencia verificada")

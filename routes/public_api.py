@@ -215,6 +215,30 @@ def chat():
         ):
             return _chat_rate_limited_response()
 
+        from services.identity.chat import redact_for_provider
+        from services.identity.chat import reply as identity_reply
+
+        private_reply = identity_reply(
+            business_id, (getattr(g, "current_business", None) or {}).get("slug", ""), message
+        )
+        if private_reply is not None:
+            return jsonify(
+                {
+                    "success": True,
+                    "response": private_reply,
+                    "booking_action": {
+                        "kind": "manage",
+                        "label": "Mis turnos",
+                        "url": "/b/" + g.current_business["slug"] + "/cliente",
+                    },
+                }
+            )
+        from services.identity.chat import authenticated
+
+        if authenticated(business_id):
+            message = redact_for_provider(business_id, message)
+            customer_phone = customer_name = customer_email = ""
+            conversation = []
         local = _local_scheduling_reply(business_id, message, visitor_token)
         if local is not None:
             if business_key and local.visitor_token:
@@ -639,6 +663,18 @@ def business_api_turnos(slug):
 
 
 _BOOKING_REASON_ERRORS = {
+    **{
+        reason: (reason, "Verificá tu identidad y consentimiento para continuar.")
+        for reason in [
+            "verification_required",
+            "identity_consent_required",
+            "identity_mismatch",
+            "identity_blocked",
+            "csrf_required",
+            "step_up_required",
+            "invalid_verification",
+        ]
+    },
     "past_date": ("past_date", "No podés reservar una fecha que ya pasó."),
     "closed_day": ("closed_day", "Ese día estamos cerrados."),
     "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
@@ -798,6 +834,9 @@ def _send_booking_confirmation_emails(resultado, business_id):
 
 
 def _booking_success_response(resultado, business_id):
+    from services.identity.authorization import record_booking_receipt
+
+    record_booking_receipt(business_id, resultado["appointment_id"])
     _complete_local_scheduling(business_id, "book")
     if resultado.get("idempotent_replay"):
         return (
@@ -861,6 +900,8 @@ def _create_public_appointment_response(business_id):
             "ip_address": get_client_ip(),
             "user_agent": request.headers.get("User-Agent"),
         }
+        from routes.public import _current_verification_id
+
         resultado = create_appointment(
             customer_name=nombre,
             phone=telefono,
@@ -872,6 +913,7 @@ def _create_public_appointment_response(business_id):
             resource_id=resource_id,
             idempotency_key=idempotency_key,
             terms_acceptance=terms_acceptance,
+            verification_id=_current_verification_id(business_id),
         )
 
         # ----------------------------------------------------
@@ -886,6 +928,7 @@ def _create_public_appointment_response(business_id):
             return contact_limit_response(resultado.get("contact_limit_kind"))
 
         if resultado.get("success"):
+            session.pop("verified_identity", None)
             return _booking_success_response(resultado, business_id)
 
         reason = resultado.get("reason")

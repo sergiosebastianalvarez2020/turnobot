@@ -57,6 +57,7 @@ VALID_PURPOSES = frozenset(
     {
         "booking",
         "identity_link",
+        "remember_device",
         "marketing",
         "analytics",
         "communications",
