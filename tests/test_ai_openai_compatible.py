@@ -5,16 +5,34 @@ from __future__ import annotations
 import time
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from google.genai import types
 
 pytestmark = pytest.mark.no_pg
 
 
+@pytest.fixture(autouse=True)
+def _isolated_router_state(sqlite_temp_db):
+    """Every case gets real, fresh circuit/quota state; adaptive mode stays enabled."""
+
+
+def _text_response(text="OK"):
+    return types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[types.Part.from_text(text=text)])
+            )
+        ]
+    )
+
+
 class _Response:
-    def __init__(self, status_code=200, payload=None, json_error=None):
+    def __init__(self, status_code=200, payload=None, json_error=None, headers=None):
         self.status_code = status_code
         self.payload = payload
         self.json_error = json_error
+        self.headers = httpx.Headers(headers or {})
 
     def json(self):
         if self.json_error is not None:
@@ -328,7 +346,7 @@ def test_router_passes_resolved_key_without_instantiation_key(monkeypatch):
 
     router = AIProviderRouter()
     provider = MagicMock()
-    provider.generate.return_value = (MagicMock(), 1, None)
+    provider.generate.return_value = (_text_response(), 1, None)
     with patch.object(router, "_instantiate_provider", return_value=provider) as instantiate:
         response, attempts, error = router.generate([], None, business_id=1)
 
@@ -380,9 +398,7 @@ def test_router_shares_deadline_and_counts_http_across_fallback(monkeypatch):
 
     def groq_generate(contents, config, **kwargs):
         seen["groq_deadline"] = kwargs["deadline_s"]
-        response = MagicMock()
-        response.text = "OK"
-        return response, 1, None
+        return _text_response(), 1, None
 
     with (
         patch("services.ai_providers.gemini.GeminiProvider.generate", side_effect=gemini_generate),
@@ -491,3 +507,44 @@ def test_openai_compatible_positive_timeout_without_deadline_normal_flow(monkeyp
     assert error is None
     assert attempts == 1
     assert response.text == "OK"
+
+
+@pytest.mark.parametrize("headers", [{}, {"Retry-After": "60"}, None])
+def test_optional_retry_after_metadata_preserves_http_classification(monkeypatch, headers):
+    from services.ai_providers.groq import GroqProvider
+    from services.ai_request_budget import single_attempt
+
+    response = _Response(
+        status_code=429, payload={"error": {"type": "rate_limit_error"}}, headers=headers
+    )
+    if headers is None:
+        # Older transport wrappers can omit optional header metadata entirely.
+        del response.headers
+    client = _client_sequence([response])[0]
+    monkeypatch.setattr(
+        "services.ai_providers.openai_compatible.httpx.Client", lambda **kwargs: client
+    )
+    token = single_attempt.set(True)
+    try:
+        answer, attempts, error = GroqProvider().generate(
+            [], None, api_key="synthetic-key", timeout_s=1.0
+        )
+    finally:
+        single_attempt.reset(token)
+    assert answer is None and attempts == 1 and error.category == "quota"
+    assert error.retry_after == (60 if headers else None)
+    client.post.assert_called_once()
+
+
+def test_opaque_response_is_rejected_without_relaxing_credential_checks(monkeypatch):
+    from services.ai_router import AIProviderRouter
+    from tests._ai_router_mocks import SimulatedAIProviders, provider_record
+
+    provider = MagicMock()
+    provider.generate.return_value = (MagicMock(), 1, None)
+    router = AIProviderRouter()
+    monkeypatch.setattr(router, "_instantiate_provider", lambda _: provider)
+    with SimulatedAIProviders(provider_record("groq", 1), api_key="synthetic-decrypted-key"):
+        answer, attempts, error = router.generate([], None, business_id=1)
+    assert answer is None and attempts == 1 and error.category == "invalid_response"
+    assert provider.generate.call_args.kwargs["api_key"] == "synthetic-decrypted-key"

@@ -507,7 +507,7 @@ class OpenAICompatibleProvider(AIProvider):
         return feedback(
             self._classify_http_provider_error(resp.status_code, error_payload),
             error_payload,
-            resp.headers.get("retry-after"),
+            (getattr(resp, "headers", None) or {}).get("retry-after"),
         )
 
     def _error_outcome(

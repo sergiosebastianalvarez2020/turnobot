@@ -50,7 +50,15 @@ def valid_response(response: Any, config: Any) -> bool:
                 if call.name not in declared or not isinstance(call.args, dict):
                     return False
                 required = schemas[call.name].get("required", [])
-                if any(key not in call.args for key in required):
+                # Missing authorization is resolved by the local executor, which
+                # refuses mutations without the token. It is a business rejection,
+                # not a malformed provider protocol or a reason to open a circuit.
+                local_authorization = (
+                    {"management_token"}
+                    if call.name in {"cancelar_turno", "reprogramar_turno"}
+                    else set()
+                )
+                if any(key not in call.args and key not in local_authorization for key in required):
                     return False
                 found = True
             elif isinstance(getattr(part, "text", None), str) and part.text.strip():

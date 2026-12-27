@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import unittest
+from contextlib import ExitStack
 from unittest import mock
 
 import pytest
@@ -26,7 +27,7 @@ import app as application
 import services.ai as ai
 from tests._ai_router_mocks import simulated_gemini_provider
 
-pytestmark = pytest.mark.no_pg
+pytestmark = [pytest.mark.no_pg, pytest.mark.usefixtures("sqlite_temp_db")]
 
 
 class _LogCapture:
@@ -568,6 +569,62 @@ class TestHistoryLimit(unittest.TestCase):
 
 
 class TestToolResultControl(unittest.TestCase):
+    def _assert_missing_token_rejected_locally(self, tool, arguments, mutation_name):
+        from services import ai_adaptive_store
+
+        client = _MockGenAIClient(
+            responses=[_MockResponse(function_calls=[_MockFunctionCall(tool, arguments)])]
+        )
+        with ExitStack() as stack:
+            for patch in self._common_patches(client):
+                stack.enter_context(patch)
+            mutate = stack.enter_context(mock.patch.object(ai, mutation_name))
+            result, _, _ = ai.ask_ai(
+                "Gestionar mi turno", business_id=1, idempotency_key="same-operation"
+            )
+        self.assertIn("token de gestión", result)
+        mutate.assert_not_called()
+        self.assertEqual(client.call_count, 1)
+        samples = ai_adaptive_store.samples()
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["success"], 1)
+        self.assertEqual(samples[0]["error"], "")
+        with ai_adaptive_store.transaction() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ai_router_alerts").fetchone()[0], 0)
+
+    def test_missing_cancellation_token_never_reaches_mutation(self):
+        self._assert_missing_token_rejected_locally(
+            "cancelar_turno", {"appointment_id": 1, "telefono": "123"}, "cancel_appointment"
+        )
+
+    def test_missing_rescheduling_token_never_reaches_mutation(self):
+        self._assert_missing_token_rejected_locally(
+            "reprogramar_turno",
+            {
+                "appointment_id": 1,
+                "telefono": "123",
+                "nueva_fecha": "2031-02-05",
+                "nueva_hora": "10:00",
+            },
+            "reschedule_appointment",
+        )
+
+    def test_missing_non_auth_argument_remains_invalid_protocol(self):
+        client = _MockGenAIClient(
+            responses=[
+                _MockResponse(
+                    function_calls=[_MockFunctionCall("cancelar_turno", {"telefono": "123"})]
+                )
+            ]
+        )
+        with ExitStack() as stack:
+            for patch in self._common_patches(client):
+                stack.enter_context(patch)
+            execute = stack.enter_context(mock.patch.object(ai, "execute_tool"))
+            result, _, _ = ai.ask_ai("Cancelar", business_id=1)
+        self.assertEqual(result, ai.ai_router.contingency_message())
+        execute.assert_not_called()
+
     def _common_patches(self, mock_client, tool_result=None):
         patches = [
             simulated_gemini_provider(),
@@ -651,7 +708,12 @@ class TestToolResultControl(unittest.TestCase):
                 _MockResponse(
                     function_calls=[
                         _MockFunctionCall(
-                            "cancelar_turno", {"appointment_id": 1, "telefono": "123"}
+                            "cancelar_turno",
+                            {
+                                "appointment_id": 1,
+                                "telefono": "123",
+                                "management_token": "synthetic-token",
+                            },
                         )
                     ]
                 )
@@ -681,6 +743,7 @@ class TestToolResultControl(unittest.TestCase):
                                 "telefono": "123",
                                 "nueva_fecha": "2025-01-02",
                                 "nueva_hora": "11:00",
+                                "management_token": "synthetic-token",
                             },
                         )
                     ]
@@ -862,7 +925,12 @@ class TestToolResultControl(unittest.TestCase):
                 _MockResponse(
                     function_calls=[
                         _MockFunctionCall(
-                            "cancelar_turno", {"appointment_id": 1, "telefono": "123"}
+                            "cancelar_turno",
+                            {
+                                "appointment_id": 1,
+                                "telefono": "123",
+                                "management_token": "synthetic-token",
+                            },
                         )
                     ]
                 )
@@ -890,6 +958,7 @@ class TestToolResultControl(unittest.TestCase):
                                 "telefono": "123",
                                 "nueva_fecha": "2026-09-20",
                                 "nueva_hora": "10:00",
+                                "management_token": "synthetic-token",
                             },
                         )
                     ]
@@ -1399,6 +1468,22 @@ class TestFormatConfirmationBusinessId(unittest.TestCase):
     def test_format_reschedule_confirmation_requires_business_id(self):
         with self.assertRaises(TypeError):
             ai.format_reschedule_confirmation(fecha="2026-10-20", hora="14:00")
+
+
+@pytest.mark.parametrize("case", ["first", "second"])
+def test_persistent_router_state_is_isolated_between_cases(case):
+    from services import ai_adaptive_store as store
+
+    assert store.load_config()["enabled"] is True
+    assert store.samples() == []
+    for now in [100, 101, 102]:
+        sample = store.reserve("same-scope", "gemini", "same-model", 1, False, {}, case, now=now)
+        assert sample
+        store.finish(sample, False, 0.2, "server", now=now + 1)
+    # New connections still see the circuit within this case; the next case starts fresh.
+    with store.transaction() as db:
+        assert store.state(db, "same-scope")["status"] == "OPEN"
+    assert len(store.samples()) == 3
 
 
 if __name__ == "__main__":

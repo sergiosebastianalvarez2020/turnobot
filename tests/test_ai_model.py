@@ -5,23 +5,38 @@ import unittest
 from importlib import reload
 from unittest import mock
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_sqlite_when_postgres_is_unconfigured(request):
+    # The existing PG harness already creates a separate database for each case.
+    if not os.environ.get("TURNOBOT_PG_URL"):
+        request.getfixturevalue("sqlite_temp_db")
+
 
 class TestAIModelConfiguration(unittest.TestCase):
     def setUp(self):
         self._original = os.environ.pop("AI_MODEL", None)
+        import services.ai as ai
+
+        reload(ai)
 
     def tearDown(self):
         if self._original is not None:
             os.environ["AI_MODEL"] = self._original
         elif "AI_MODEL" in os.environ:
             del os.environ["AI_MODEL"]
+        import services.ai as ai
+
+        reload(ai)
 
     def test_default_model_es_valido(self):
 
         import services.ai as ai
         from services.ai import MODEL
 
-        self.assertEqual(ai.MODEL, "gemini-2.5-flash")
+        self.assertEqual(ai.MODEL, "gemini-3.5-flash-lite")
         self.assertIn("gemini", MODEL)
 
     def test_model_overridable_via_env(self):
@@ -30,6 +45,13 @@ class TestAIModelConfiguration(unittest.TestCase):
 
             reload(ai)
             self.assertEqual(ai.MODEL, "gemini-2.0-flash")
+
+    def test_obsolete_default_transitions_to_flash_lite(self):
+        with mock.patch.dict("os.environ", {"AI_MODEL": "gemini-3.5-flash"}):
+            import services.ai as ai
+
+            reload(ai)
+            self.assertEqual(ai.MODEL, "gemini-3.5-flash-lite")
 
     def test_model_not_empty(self):
         from services.ai import MODEL
