@@ -13,8 +13,11 @@ from zoneinfo import ZoneInfo
 from database.database import get_connection
 from services import ai_adaptive_policy as policy
 from services import ai_adaptive_store as store
+from services.ai_request_budget import remaining, within_budget
+from services.ai_timeouts import TIMEOUT_LIMITS, attempt_timeout
 
 
+@within_budget
 def probe(identifier: int) -> bool:
     """Explicit synthetic probe; never bypass quota reservations or circuit leases."""
     from google.genai import types
@@ -42,6 +45,9 @@ def probe(identifier: int) -> bool:
     scope = store.scope_for(
         row[0], policy.effective_model(row[1]), key, options.get("quota_group", "")
     )
+    cfg = store.load_config()
+    if attempt_timeout(row[0], cfg, remaining()) is None:
+        return False
     sample = store.reserve(
         scope, row[0], row[1], None, False, options, "manual_probe", reserved_tokens=128
     )
@@ -55,7 +61,12 @@ def probe(identifier: int) -> bool:
     start = time.monotonic()
     try:
         with request_budget() as limit:
-            response, _, error = provider.generate(
+            timeout = attempt_timeout(row[0], cfg, limit - time.monotonic())
+            if timeout is None:
+                store.discard(sample)
+                return False
+            attempt_limit = min(limit, time.monotonic() + timeout)
+            response, attempts, error = provider.generate(
                 [
                     types.Content(
                         role="user", parts=[types.Part.from_text(text="Responde solamente OK.")]
@@ -64,10 +75,17 @@ def probe(identifier: int) -> bool:
                 config,
                 api_key=key,
                 model=row[1],
-                timeout_s=min(7.0, max(0.0, limit - time.monotonic())),
+                timeout_s=timeout,
                 deadline_s=limit,
             )
-            valid = response is not None and valid_response(response, config)
+            if error and error.category in {"configuration", "budget"} and attempts == 0:
+                store.discard(sample)
+                return False
+            if time.monotonic() > attempt_limit:
+                from services.ai_providers.base import ProviderError
+
+                error = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
+            valid = error is None and response is not None and valid_response(response, config)
             incoming, outgoing = usage(response)
             category = (
                 {"quota": "rate_limit", "policy_denied": "permission"}.get(
@@ -406,6 +424,7 @@ def snapshot(days: int = 1, start: float | None = None, end: float | None = None
         ]
         return {
             "config": cfg,
+            "timeout_limits": TIMEOUT_LIMITS,
             "providers": providers,
             "models": [{**m, "options": json.loads(m["document"])} for m in models],
             "selection": selection,

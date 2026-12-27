@@ -12,6 +12,7 @@ from typing import Any
 
 from database.database import get_backend, get_connection
 from services.ai_adaptive_policy import DEFAULTS, day_start, next_daily_reset
+from services.ai_timeouts import provider_timeouts
 
 
 @contextmanager
@@ -39,7 +40,8 @@ def transaction() -> Iterator[Any]:
 
 def configuration(db: Any) -> dict[str, Any]:
     row = db.execute("SELECT document FROM ai_router_config WHERE id=1").fetchone()
-    return {**DEFAULTS, **(json.loads(row[0]) if row else {})}
+    document = json.loads(row[0]) if row else {}
+    return {**DEFAULTS, **document, "provider_timeouts": provider_timeouts(document)}
 
 
 def load_config() -> dict[str, Any]:
@@ -208,6 +210,21 @@ def reserve(
             (sample, scope, provider, model, business_id, now, int(tools), reserved_tokens, reason),
         )
         return sample
+
+
+def discard(sample: str) -> None:
+    """Release an unsent reservation and its own recovery lease atomically."""
+    with transaction() as db:
+        row = db.execute(
+            "SELECT scope FROM ai_router_samples WHERE id=? AND finished IS NULL", (sample,)
+        ).fetchone()
+        if row is None:
+            return
+        value = state(db, row[0])
+        if value.get("lease") == sample:
+            value.update(lease="", lease_until=0.0)
+            save_state(db, row[0], value)
+        db.execute("DELETE FROM ai_router_samples WHERE id=? AND finished IS NULL", (sample,))
 
 
 def finish(

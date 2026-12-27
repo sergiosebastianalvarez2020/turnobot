@@ -76,6 +76,101 @@ def test_configuration_persists_and_audits(monitor, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "value,accepted",
+    [
+        ("9.999", False),
+        ("10", True),
+        ("30", True),
+        ("30.001", False),
+        ("nan", False),
+        ("inf", False),
+    ],
+)
+def test_timeout_form_enforces_backend_bounds_and_preserves_config(
+    monitor, monkeypatch, value, accepted
+):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    cfg = store.load_config()
+    cfg.update(hysteresis=8, mode="manual")
+    admin.save_config(cfg)
+    fields = {
+        "action": "config",
+        "enabled": "1",
+        "mode": "manual",
+        "alert_email": cfg["alert_email"],
+        "timeout_gemini": value,
+    }
+    fields.update({"weight_" + name: str(weight) for name, weight in cfg["weights"].items()})
+    fields.update({"alert_" + level: "1" for level in cfg["alerts"]})
+    result = client.post("/superadmin/ia/monitoreo", data=fields)
+    saved = store.load_config()
+    assert saved["hysteresis"] == 8 and saved["mode"] == "manual"
+    assert saved["provider_timeouts"]["groq"] == 7 and saved["alerts"] == cfg["alerts"]
+    if accepted:
+        assert result.status_code == 303
+        assert saved["provider_timeouts"]["gemini"] == float(value)
+    else:
+        assert result.status_code == 200 and 'role="alert"' in result.text
+        assert saved["provider_timeouts"]["gemini"] == 10
+
+
+@pytest.mark.parametrize("scenario", ["configured", "insufficient", "configuration", "late"])
+def test_admin_probe_respects_provider_cap_budget_and_neutral_errors(
+    sqlite_temp_db, monkeypatch, scenario
+):
+    from services import ai_config
+    from services.ai_providers.openai_compatible import _GeminiCompatibleResponse
+    from services.ai_request_budget import deadline
+    from services.ai_router import AIProviderRouter
+
+    cfg = store.load_config()
+    cfg["provider_timeouts"]["gemini"] = 12.5
+    admin.save_config(cfg)
+    with store.transaction() as db:
+        db.execute(
+            "INSERT INTO ai_router_models(id,provider,model,credential_id,document) VALUES (1,'gemini','lite',1,'{}')"
+        )
+    monkeypatch.setattr(
+        ai_config, "get_decrypted_api_key", lambda identifier: "synthetic-probe-key"
+    )
+    clock = [100.0]
+    monkeypatch.setattr(admin.time, "monotonic", lambda: clock[0])
+    calls = []
+
+    def generate(*args, **kwargs):
+        calls.append(kwargs)
+        if scenario == "configuration":
+            return (
+                None,
+                0,
+                ProviderError("configuration", "InvalidTimeout", fallback_next_provider=True),
+            )
+        if scenario == "late":
+            clock[0] += 12.501
+        return _GeminiCompatibleResponse("OK", [], {}), 1, None
+
+    provider = Mock()
+    provider.generate = generate
+    monkeypatch.setattr(AIProviderRouter, "_PROVIDER_CLASSES", {"gemini": lambda: provider})
+    token = deadline.set(109.999 if scenario == "insufficient" else 130.0)
+    try:
+        assert admin.probe(1) is (scenario == "configured")
+        if scenario == "insufficient":
+            assert calls == [] and store.samples() == []
+        else:
+            assert calls[0]["timeout_s"] == 12.5 and calls[0]["deadline_s"] == 130.0
+            if scenario == "configuration":
+                assert store.samples() == []
+            elif scenario == "late":
+                sample = store.samples()[0]
+                assert not sample["success"] and sample["error"] == "timeout"
+    finally:
+        deadline.reset(token)
+
+
+@pytest.mark.parametrize(
     "provider,model",
     [("unknown", "model"), ("gemini", "https://evil.invalid"), ("gemini", ""), ("groq", "x" * 129)],
 )

@@ -8,10 +8,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from services.ai_timeouts import DEFAULT_TIMEOUTS, provider_timeouts
+
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "mode": "auto",
     "individual_timeout": 7.0,
+    "provider_timeouts": DEFAULT_TIMEOUTS.copy(),
     "minimum_samples": 5,
     "window_seconds": 3600,
     "half_life_seconds": 600,
@@ -157,6 +160,7 @@ def validate_config(document: dict[str, Any]) -> dict[str, Any]:
         s not in DEFAULTS["alerts"] for s in result["alerts"]
     ):
         raise ValueError("Categoría de alerta inválida")
+    result["provider_timeouts"] = provider_timeouts(document)
     return result
 
 
