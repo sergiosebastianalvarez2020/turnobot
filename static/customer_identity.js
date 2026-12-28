@@ -14,7 +14,7 @@
   window.customerIdentityHeaders = () => ({'X-Customer-CSRF': csrf()});
   window.customerIdentityAuthenticated = () => Boolean(identity && identity.authenticated);
   function status(text) {
-    const node = document.querySelector('[data-customer-status]') || root.querySelector('[data-customer-greeting]');
+    const node = document.querySelector('[data-customer-status]:not([hidden])') || root.querySelector('[data-customer-greeting]');
     if (node) node.textContent = text;
   }
   async function request(path, data) {
@@ -24,32 +24,64 @@
     return result;
   }
   function button(text, action) {
-    const node = document.createElement('button');node.type='button';node.textContent=text;
+    const node = document.createElement('button');node.type='button';node.textContent=text;node.className='customer-button customer-button-secondary';
     node.addEventListener('click',()=>Promise.resolve(action()).catch(error=>status(error.message)));
     return node;
   }
   async function prepare(data) {
+    confirmation = null;
     const result = await request('/operacion',data);
     confirmation = result.confirmation;
     document.querySelector('[data-customer-confirmation]').hidden=false;
     document.querySelector('[data-customer-confirmation-text]').textContent = data.operation === 'cancel' ? '¿Querés cancelar este turno?' : '¿Querés reprogramar este turno al horario seleccionado?';
+    document.querySelector('[data-customer-confirm]').focus();
   }
   async function showAppointments() {
     const list = document.querySelector('[data-customer-appointments]');
     if (!list) return;
-    const result = await request('/turnos');list.replaceChildren();
+    const history = document.querySelector('[data-customer-history]');
+    const result = await request('/turnos');list.replaceChildren();history.replaceChildren();
+    const labels = {confirmed:'Confirmado', cancelled:'Cancelado', completed:'Completado', no_show:'No asistió'};
     result.appointments.forEach(item=>{
-      const li=document.createElement('li');
-      li.textContent=`${item.service} · ${item.date} ${item.time} · ${item.status}`;
-      if (item.status==='confirmed') {
-        li.append(button('Cancelar',()=>prepare({operation:'cancel',appointment_id:item.id})));
-        const date=document.createElement('input');date.type='date';date.setAttribute('aria-label','Nueva fecha');
-        const time=document.createElement('input');time.type='time';time.setAttribute('aria-label','Nuevo horario');
-        li.append(date,time,button('Reprogramar',()=>prepare({operation:'reschedule',appointment_id:item.id,date:date.value,time:time.value})));
-      }
-      list.append(li);
+      const li=document.createElement('li');li.className='customer-card';
+      const head=document.createElement('div');head.className='customer-card-head';
+      const title=document.createElement('h3');title.textContent=item.service;
+      const badge=document.createElement('span');badge.className='customer-badge';badge.dataset.status=item.status;badge.textContent=labels[item.status] || 'Estado actualizado';
+      head.append(title,badge);
+      const when=document.createElement('time');when.dateTime=`${item.date}T${item.time}`;
+      when.textContent=new Intl.DateTimeFormat('es-AR',{dateStyle:'full'}).format(new Date(`${item.date}T12:00:00`))+` · ${item.time} a ${item.end}`;
+      li.append(head,when);
+      const upcoming=item.status==='confirmed' && new Date(`${item.date}T${item.time}:00`)>=new Date();
+      if (upcoming) {
+        const actions=document.createElement('div');actions.className='customer-actions';
+        const cancel=button('Cancelar turno',()=>prepare({operation:'cancel',appointment_id:item.id}));cancel.className='customer-button customer-button-danger';actions.append(cancel);li.append(actions);
+        const controls=document.createElement('div');controls.className='customer-reschedule';
+        const dateLabel=document.createElement('label');dateLabel.textContent='Nueva fecha';
+        const date=document.createElement('input');date.type='date';date.min=new Date().toLocaleDateString('en-CA');dateLabel.append(date);
+        const timeLabel=document.createElement('label');timeLabel.textContent='Horarios disponibles';
+        const times=document.createElement('select');times.setAttribute('aria-label','Horarios disponibles');times.disabled=true;
+        const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Elegí una fecha';times.append(placeholder);timeLabel.append(times);
+        date.addEventListener('change',async()=>{
+          times.replaceChildren();times.disabled=true;
+          if (!date.value) return;
+          const loading=document.createElement('option');loading.value='';loading.textContent='Consultando horarios…';times.append(loading);
+          try {
+            const available=await request(`/turnos/${item.id}/horarios?date=${encodeURIComponent(date.value)}`);
+            times.replaceChildren();
+            const first=document.createElement('option');first.value='';first.textContent=available.times.length?'Elegí un horario':'No hay horarios disponibles';times.append(first);
+            available.times.forEach(value=>{const option=document.createElement('option');option.value=value;option.textContent=value;times.append(option);});
+            times.disabled=!available.times.length;
+          } catch(error) {times.replaceChildren();status(error.message);}
+        });
+        const move=button('Reprogramar',()=>{
+          if (!date.value || !times.value) {status('Elegí una fecha y un horario disponible.');return;}
+          return prepare({operation:'reschedule',appointment_id:item.id,date:date.value,time:times.value});
+        });move.className='customer-button customer-button-secondary';
+        controls.append(dateLabel,timeLabel,move);li.append(controls);list.append(li);
+      } else {history.append(li);}
     });
-    if (!result.appointments.length) list.textContent='Todavía no tenés turnos vinculados a esta identidad en este comercio.';
+    if (!list.children.length) {const empty=document.createElement('li');empty.className='customer-empty';empty.textContent='Todavía no tenés próximos turnos en este comercio.';list.append(empty);}
+    if (!history.children.length) {const empty=document.createElement('li');empty.className='customer-empty';empty.textContent='Tu historial aparecerá acá.';history.append(empty);}
   }
   async function refresh() {
     identity=await request('/identidad');
@@ -99,7 +131,9 @@
   document.querySelector('[data-customer-confirm]')?.addEventListener('click',async()=>{
     if (!confirmation) return;
     const nonce=confirmation;confirmation=null;
-    try {await request('/operacion',{confirm:true,confirmation:nonce});document.querySelector('[data-customer-confirmation]').hidden=true;await showAppointments();status('Operación confirmada.');}catch(error){status(error.message);}
+    const panel=document.querySelector('[data-customer-confirmation]');
+    try {await request('/operacion',{confirm:true,confirmation:nonce});panel.hidden=true;await showAppointments();status('Operación confirmada.');}
+    catch(error){panel.hidden=true;status(error.message);}
   });
   document.querySelector('[data-customer-dismiss]')?.addEventListener('click',()=>{confirmation=null;document.querySelector('[data-customer-confirmation]').hidden=true;});
   refresh().catch(error=>status(error.message));

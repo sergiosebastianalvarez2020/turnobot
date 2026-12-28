@@ -6,7 +6,7 @@ import json
 import secrets
 import shlex
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Thread
@@ -1058,6 +1058,120 @@ def test_email_identity_and_foreign_authenticated_customer_are_isolated(identity
         booking(env, email="first@example.test", idempotency_key="owned-appointment").status_code
         == 400
     )
+
+
+def test_email_identity_reschedules_twenty_minute_service(identity_env):
+    env = identity_env
+    first_day = (date.today() + timedelta(days=7)).isoformat()
+    second_day = (date.today() + timedelta(days=8)).isoformat()
+    with closing(env.connect()) as db:
+        db.execute(
+            "UPDATE business_settings SET slot_duration=15, break_between_slots=5 "
+            "WHERE business_id=?",
+            (env.bid,),
+        )
+        db.execute(
+            "INSERT INTO services(business_id,name,duration) VALUES (?,'Barba',20)", (env.bid,)
+        )
+        db.commit()
+    login(env, phone="pilot@example.test", channel="email")
+    created = booking(
+        env, servicio="Barba", email="pilot@example.test", fecha=first_day, hora="17:00"
+    )
+    assert created.status_code == 201, created.text
+    available = env.client.get(
+        f"/b/identity/cliente/turnos/{created.json['appointment_id']}/horarios?date={second_day}",
+        base_url=ORIGIN,
+    )
+    assert available.status_code == 200 and "09:40" in available.json["times"]
+    preview = post(
+        env,
+        "/b/identity/cliente/operacion",
+        {
+            "operation": "reschedule",
+            "appointment_id": created.json["appointment_id"],
+            "date": second_day,
+            "time": "09:40",
+        },
+        customer_csrf=True,
+    )
+    assert preview.status_code == 200, preview.text
+    confirmed = post(
+        env,
+        "/b/identity/cliente/operacion",
+        {"confirm": True, "confirmation": preview.json["confirmation"]},
+        customer_csrf=True,
+    )
+    assert confirmed.status_code == 200, confirmed.text
+
+
+def test_reschedule_rejection_has_safe_reason_and_unchanged_booking(identity_env, caplog):
+    env = identity_env
+    caplog.set_level("INFO", logger="routes.customer_identity")
+    login(env)
+    created = booking(env)
+    assert created.status_code == 201
+    preview = post(
+        env,
+        "/b/identity/cliente/operacion",
+        {
+            "operation": "reschedule",
+            "appointment_id": created.json["appointment_id"],
+            "date": "2031-02-05",
+            "time": "09:41",
+        },
+        customer_csrf=True,
+    )
+    rejected = post(
+        env,
+        "/b/identity/cliente/operacion",
+        {"confirm": True, "confirmation": preview.json["confirmation"]},
+        customer_csrf=True,
+    )
+    assert rejected.status_code == 409
+    assert rejected.json["code"] == "invalid_time"
+    assert "horario" in rejected.json["error"].lower()
+    assert "customer_operation_rejected kind=reschedule code=invalid_time" in caplog.text
+    assert PHONE not in caplog.text
+    with closing(env.connect()) as db:
+        row = db.execute(
+            "SELECT appointment_time,status FROM appointments WHERE id=?",
+            (created.json["appointment_id"],),
+        ).fetchone()
+    assert str(row[0]).startswith("09:00") and row[1] == "confirmed"
+
+
+def test_reschedule_availability_is_scoped_and_checks_historical_duration(identity_env):
+    env = identity_env
+    login(env)
+    created = booking(env)
+    assert created.status_code == 201
+    identifier = created.json["appointment_id"]
+    path = f"/b/identity/cliente/turnos/{identifier}/horarios?date=2031-02-05"
+    available = env.client.get(path, base_url=ORIGIN)
+    assert available.status_code == 200 and "11:00" in available.json["times"]
+    assert application.app.test_client().get(path, base_url=ORIGIN).status_code == 401
+    assert (
+        env.client.get(
+            f"/b/other-identity/cliente/turnos/{identifier}/horarios?date=2031-02-05",
+            base_url=ORIGIN,
+        ).status_code
+        == 404
+    )
+    assert (
+        env.client.get(
+            f"/b/identity/cliente/turnos/{identifier}/horarios?date=invalid", base_url=ORIGIN
+        ).status_code
+        == 400
+    )
+    with closing(env.connect()) as db:
+        db.execute(
+            "UPDATE services SET duration=45 WHERE business_id=? AND name='Consulta'", (env.bid,)
+        )
+        db.commit()
+    changed = env.client.get(path, base_url=ORIGIN)
+    assert changed.status_code == 409 and changed.json["code"] == "service_changed"
+    assert "pilot@example.test" not in changed.text
 
 
 def test_blocked_identity_cannot_reuse_otp_or_reactivate_with_new_code(identity_env):

@@ -10,6 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 import app as application
+from services import appointments as appointment_service
 from services.identity import sessions
 from tests.test_persistent_identity import (  # noqa: F401
     ORIGIN,
@@ -151,7 +152,7 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
 
 @pytest.mark.parametrize("db_connect", ["sqlite", "postgresql"], indirect=True)
 @pytest.mark.parametrize("width", [375, 1440], ids=["mobile", "desktop"])
-def test_private_appointments_enable_management_for_real_status(identity_env, width):  # noqa:F811
+def test_private_appointments_enable_management_for_real_status(identity_env, width, monkeypatch):  # noqa:F811
     env = identity_env
     login(env)
     booked = booking(env)
@@ -187,26 +188,58 @@ def test_private_appointments_enable_management_for_real_status(identity_env, wi
                 ]
             )
         page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(base + "/b/identity/cliente")
         appointments = page.locator("[data-customer-appointments]")
-        expect(appointments).to_contain_text("Consulta · 2031-02-05 09:00 · confirmed")
-        expect(appointments.get_by_role("button", name="Cancelar")).to_have_count(1)
+        expect(appointments).to_contain_text("Consulta")
+        expect(appointments).to_contain_text("Confirmado")
+        expect(appointments.get_by_role("button", name="Cancelar turno")).to_have_count(1)
         expect(appointments.get_by_role("button", name="Reprogramar")).to_have_count(1)
-
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        assert "gradient" in page.locator(".customer-hero").evaluate(
+            "node => getComputedStyle(node).backgroundImage"
+        )
+        capture = Path(__file__).parent / "results" / f"customer_account_{width}.png"
+        capture.parent.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(capture), full_page=True)
         appointments.get_by_label("Nueva fecha").fill("2031-02-05")
-        appointments.get_by_label("Nuevo horario").fill("11:00")
+        appointments.get_by_label("Horarios disponibles").select_option("11:00")
         appointments.get_by_role("button", name="Reprogramar").click()
         confirmation = page.locator("[data-customer-confirmation]")
         expect(confirmation).to_be_visible()
-        expect(appointments).to_contain_text("09:00 · confirmed")
+        expect(appointments).to_contain_text("09:00")
         confirmation.get_by_role("button", name="Confirmar").click()
-        expect(appointments).to_contain_text("11:00 · confirmed")
+        expect(appointments).to_contain_text("11:00")
+        expect(page.locator("[data-customer-status]")).to_have_text("Operación confirmada.")
 
-        appointments.get_by_role("button", name="Cancelar").click()
+        with monkeypatch.context() as patcher:
+            patcher.setattr(
+                appointment_service,
+                "reschedule_appointment",
+                lambda *args, **kwargs: {"success": False, "reason": "occupied"},
+            )
+            appointments.get_by_label("Nueva fecha").fill("2031-02-05")
+            appointments.get_by_label("Horarios disponibles").select_option("12:00")
+            appointments.get_by_role("button", name="Reprogramar").click()
+            expect(confirmation).to_be_visible()
+            confirmation.get_by_role("button", name="Confirmar").click()
+            expect(page.locator("[data-customer-status]")).to_contain_text("acaba de ocuparse")
+            expect(page.locator("[data-customer-status]")).to_be_visible()
+            expect(appointments).to_contain_text("11:00")
+
+        appointments.get_by_role("button", name="Cancelar turno").click()
         expect(confirmation).to_be_visible()
-        confirmation.get_by_role("button", name="Confirmar").click()
-        expect(appointments).to_contain_text("11:00 · cancelled")
-        expect(appointments.get_by_role("button", name="Cancelar")).to_have_count(0)
+        expect(confirmation).to_contain_text("cancelar este turno")
+        with page.expect_response(
+            lambda response: (
+                response.url.endswith("/cliente/operacion") and response.request.method == "POST"
+            )
+        ) as cancelled:
+            confirmation.get_by_role("button", name="Confirmar").click()
+        assert cancelled.value.status == 200, (cancelled.value.status, errors)
+        expect(page.locator("[data-customer-history]")).to_contain_text("Cancelado")
+        expect(appointments.get_by_role("button", name="Cancelar turno")).to_have_count(0)
         expect(appointments.get_by_role("button", name="Reprogramar")).to_have_count(0)
         with closing(env.connect()) as db:
             assert (
@@ -313,10 +346,10 @@ def test_identity_survives_browser_and_server_restart(identity_env, width, tmp_p
         page = context.new_page()
         page.goto(base + "/b/identity/cliente")
         expect(page.locator("[data-customer-greeting]")).to_contain_text("Cliente de prueba")
-        page.get_by_role("button", name="Cancelar", exact=True).first.click()
+        page.get_by_role("button", name="Cancelar turno", exact=True).first.click()
         expect(page.locator("[data-customer-confirmation]")).to_be_visible()
         page.get_by_role("button", name="Confirmar", exact=True).click()
-        expect(page.locator("[data-customer-appointments]")).to_contain_text("cancelled")
+        expect(page.locator("[data-customer-history]")).to_contain_text("Cancelado")
         page.get_by_role("button", name="Usar otra identidad").click()
         expect(page.locator("[data-customer-login]")).to_be_visible()
         assert not context.request.get(base + "/b/identity/cliente/identidad").json()[
