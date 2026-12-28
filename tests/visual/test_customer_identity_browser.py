@@ -132,11 +132,15 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
         page.locator('.quick-action[data-message="Quiero reservar un turno"]').click()
         form = page.locator(".reservation-form")
         form.get_by_role("combobox").first.select_option("Consulta")
+        # El formulario carga horarios al abrirse. Dejar terminar esa consulta
+        # antes de cambiar la fecha evita que sobrescriba la selección posterior.
+        expect(form.get_by_role("combobox").nth(1)).to_be_enabled()
         form.get_by_placeholder("Tu nombre y apellido").fill("Cliente Sintético")
         form.get_by_placeholder("Tu teléfono").fill("3838439222")
         form.get_by_placeholder("tu@email.com").fill("browser-booking@example.test")
         form.locator('input[type="date"]').fill("2031-02-05")
         form.get_by_role("combobox").nth(1).select_option("12:00")
+        expect(form.get_by_role("combobox").nth(1)).to_have_value("12:00")
         form.get_by_role("checkbox").check()
         with page.expect_response(
             base + "/b/identity/api/reservar", timeout=10000
