@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from datetime import date, time
 from typing import Any
 
 from flask import g, jsonify, render_template, request, session
@@ -218,8 +219,26 @@ def appointments(slug: str):
             "SELECT id,service,appointment_date,appointment_time,appointment_end,status FROM appointments WHERE business_id=? AND customer_id=? ORDER BY appointment_date DESC,appointment_time DESC LIMIT 100",
             (bid, principal.customer_id),
         ).fetchall()
-        keys = ["id", "service", "date", "time", "end", "status"]
-        return jsonify({"success": True, "appointments": [dict(zip(keys, row)) for row in rows]})
+        return jsonify(
+            {
+                "success": True,
+                "appointments": [
+                    {
+                        "id": row[0],
+                        "service": row[1],
+                        "date": row[2].isoformat() if isinstance(row[2], date) else row[2],
+                        "time": row[3].isoformat().removesuffix(":00")
+                        if isinstance(row[3], time)
+                        else row[3],
+                        "end": row[4].isoformat().removesuffix(":00")
+                        if isinstance(row[4], time)
+                        else row[4],
+                        "status": row[5],
+                    }
+                    for row in rows
+                ],
+            }
+        )
     except AuthorizationError as exc:
         return _error(str(exc), 403)
     finally:

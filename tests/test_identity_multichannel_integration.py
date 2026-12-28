@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,6 +21,13 @@ from services.identity.verification import (
 from services.identity.whatsapp import authenticated_flow_sender
 
 pytestmark = pytest.mark.no_pg
+
+_two_weeks_out = datetime.now(ZoneInfo("America/Argentina/Buenos_Aires")).date() + timedelta(
+    days=14
+)
+_test_monday = _two_weeks_out + timedelta(days=(7 - _two_weeks_out.weekday()) % 7)
+WEB_DATE = _test_monday.isoformat()
+NEXT_DATE = (_test_monday + timedelta(days=1)).isoformat()
 
 
 @pytest.fixture
@@ -82,7 +91,7 @@ def test_9_1_disabled_web_and_whatsapp_no_identity_writes(isolated_db):
         customer_name="Ana Web",
         phone="+5491123456789",
         service="Corte",
-        appointment_date="2026-12-28",
+        appointment_date=WEB_DATE,
         appointment_time="10:00",
         business_id=101,
     )
@@ -93,7 +102,7 @@ def test_9_1_disabled_web_and_whatsapp_no_identity_writes(isolated_db):
         customer_name="Ana WA",
         phone="+5491123456789",
         service="Corte",
-        appointment_date="2026-12-28",
+        appointment_date=WEB_DATE,
         appointment_time="11:00",
         business_id=101,
         external_customer_id="bsuid-123",
@@ -133,7 +142,7 @@ def test_9_2_web_enabled_verified_vs_unverified(isolated_db):
         customer_name="Carlos",
         phone="+5491133334444",
         service="Corte",
-        appointment_date="2026-12-28",
+        appointment_date=WEB_DATE,
         appointment_time="10:00",
         business_id=101,
         verification_id=vid,
@@ -146,7 +155,7 @@ def test_9_2_web_enabled_verified_vs_unverified(isolated_db):
         customer_name="Otro",
         phone="+5491133334444",
         service="Corte",
-        appointment_date="2026-12-28",
+        appointment_date=WEB_DATE,
         appointment_time="11:00",
         business_id=101,
     )
@@ -175,7 +184,7 @@ def test_9_3_9_4_9_5_multichannel_web_whatsapp_and_bsuid(isolated_db):
         customer_name="Lucia",
         phone="+5491155556666",
         service="Corte",
-        appointment_date="2026-12-29",
+        appointment_date=NEXT_DATE,
         appointment_time="10:00",
         business_id=101,
         verification_id=vid,
@@ -185,7 +194,7 @@ def test_9_3_9_4_9_5_multichannel_web_whatsapp_and_bsuid(isolated_db):
             customer_name="Lucia",
             phone="+5491155556666",
             service="Corte",
-            appointment_date="2026-12-29",
+            appointment_date=NEXT_DATE,
             appointment_time="11:00",
             business_id=101,
             external_customer_id="bsuid-lucia-99",
@@ -219,7 +228,7 @@ def test_9_6_multitenant_isolation(isolated_db):
         customer_name="Tenant B",
         phone="+5491177778888",
         service="Corte",
-        appointment_date="2026-12-29",
+        appointment_date=NEXT_DATE,
         appointment_time="12:00",
         business_id=102,
     )

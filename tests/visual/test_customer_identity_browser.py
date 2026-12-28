@@ -149,6 +149,75 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
         browser.close()
 
 
+@pytest.mark.parametrize("db_connect", ["sqlite", "postgresql"], indirect=True)
+@pytest.mark.parametrize("width", [375, 1440], ids=["mobile", "desktop"])
+def test_private_appointments_enable_management_for_real_status(identity_env, width):  # noqa:F811
+    env = identity_env
+    login(env)
+    booked = booking(env)
+    assert booked.status_code == 201
+    appointment_id = booked.json["appointment_id"]
+
+    with sync_playwright() as p, https_server(application.app) as (base, _):
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            ignore_https_errors=True,
+            viewport={"width": width, "height": 900},
+            is_mobile=width == 375,
+            has_touch=width == 375,
+        )
+        context.route(
+            "**/*",
+            lambda route: (
+                route.continue_() if route.request.url.startswith(base + "/") else route.abort()
+            ),
+        )
+        for name in (sessions.SESSION_COOKIE, sessions.DEVICE_COOKIE, sessions.CSRF_COOKIE):
+            cookie = env.client.get_cookie(name, domain="turnobot.test")
+            assert cookie is not None
+            context.add_cookies(
+                [
+                    {
+                        "name": name,
+                        "value": cookie.value,
+                        "url": base,
+                        "secure": True,
+                        "httpOnly": cookie.http_only,
+                    }
+                ]
+            )
+        page = context.new_page()
+        page.goto(base + "/b/identity/cliente")
+        appointments = page.locator("[data-customer-appointments]")
+        expect(appointments).to_contain_text("Consulta · 2031-02-05 09:00 · confirmed")
+        expect(appointments.get_by_role("button", name="Cancelar")).to_have_count(1)
+        expect(appointments.get_by_role("button", name="Reprogramar")).to_have_count(1)
+
+        appointments.get_by_label("Nueva fecha").fill("2031-02-05")
+        appointments.get_by_label("Nuevo horario").fill("11:00")
+        appointments.get_by_role("button", name="Reprogramar").click()
+        confirmation = page.locator("[data-customer-confirmation]")
+        expect(confirmation).to_be_visible()
+        expect(appointments).to_contain_text("09:00 · confirmed")
+        confirmation.get_by_role("button", name="Confirmar").click()
+        expect(appointments).to_contain_text("11:00 · confirmed")
+
+        appointments.get_by_role("button", name="Cancelar").click()
+        expect(confirmation).to_be_visible()
+        confirmation.get_by_role("button", name="Confirmar").click()
+        expect(appointments).to_contain_text("11:00 · cancelled")
+        expect(appointments.get_by_role("button", name="Cancelar")).to_have_count(0)
+        expect(appointments.get_by_role("button", name="Reprogramar")).to_have_count(0)
+        with closing(env.connect()) as db:
+            assert (
+                db.execute(
+                    "SELECT status FROM appointments WHERE id=?", (appointment_id,)
+                ).fetchone()[0]
+                == "cancelled"
+            )
+        browser.close()
+
+
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
 @pytest.mark.parametrize("width", [375, 768, 1440])
 def test_identity_survives_browser_and_server_restart(identity_env, width, tmp_path):  # noqa:F811
