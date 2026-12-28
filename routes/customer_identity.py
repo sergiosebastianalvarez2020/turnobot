@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import secrets
 from datetime import date, time
 from typing import Any
@@ -16,6 +17,34 @@ from services.identity.authorization import AuthorizationError, customer
 from services.identity.business_customers import get_business_customer
 from services.identity.consent import grant_consent, has_consent
 from services.legal_acceptance import PRIVACY_VERSION
+
+logger = logging.getLogger(__name__)
+
+_OPERATION_MESSAGES = {
+    "invalid_date": "La fecha elegida no es válida.",
+    "past_date": "Elegí una fecha futura.",
+    "closed_day": "El comercio no atiende ese día.",
+    "invalid_time": "Ese horario no está disponible. Elegí otro de la lista.",
+    "past_time": "Ese horario ya pasó.",
+    "occupied": "Ese horario acaba de ocuparse. Elegí otro.",
+    "contact_limit": "Alcanzaste el límite de turnos activos para este contacto.",
+    "busy": "La agenda está ocupada. Intentá nuevamente en unos momentos.",
+}
+
+
+def _operation_rejected(kind: str, reason: str | None):
+    code = reason if reason in _OPERATION_MESSAGES else "operation_conflict"
+    logger.info("customer_operation_rejected kind=%s code=%s", kind, code)
+    return jsonify(
+        {
+            "success": False,
+            "code": code,
+            "error": _OPERATION_MESSAGES.get(
+                code,
+                "No se pudo completar la operación. Actualizá tus turnos e intentá nuevamente.",
+            ),
+        }
+    ), 409
 
 
 def business_id() -> int | None:
@@ -245,6 +274,49 @@ def appointments(slug: str):
         db.close()
 
 
+def available_reschedule_times(slug: str, appointment_id: int):
+    raw_date = request.args.get("date", "")
+    try:
+        if len(raw_date) != 10 or date.fromisoformat(raw_date).isoformat() != raw_date:
+            raise ValueError
+    except ValueError:
+        return _error("invalid_date", 400)
+    db = get_connection()
+    try:
+        bid = business_id()
+        principal = customer(db, bid)
+        if principal is None:
+            return _error("verification_required")
+        row = db.execute(
+            "SELECT service,duration,resource_id FROM appointments "
+            "WHERE id=? AND business_id=? AND customer_id=? AND status='confirmed'",
+            (appointment_id, bid, principal.customer_id),
+        ).fetchone()
+        if row is None:
+            return _error("not_found", 404)
+        service, duration, resource_id = row[0], row[1], row[2]
+        current = db.execute(
+            "SELECT duration FROM services WHERE business_id=? AND name=? AND active=true",
+            (bid, service),
+        ).fetchone()
+        if current is None or current[0] != duration:
+            return jsonify(
+                {
+                    "success": False,
+                    "code": "service_changed",
+                    "error": "La duración del servicio cambió. Contactá al comercio para reprogramar.",
+                }
+            ), 409
+    except AuthorizationError as exc:
+        return _error(str(exc), 403)
+    finally:
+        db.close()
+    from services.appointments import get_available_times
+
+    slots = get_available_times(raw_date, bid, service=service, resource_id=resource_id)
+    return jsonify({"success": True, "date": raw_date, "times": slots})
+
+
 def operation(slug: str):
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
@@ -300,18 +372,29 @@ def operation(slug: str):
     try:
         if pending["operation"] == "cancel":
             success = cancel_appointment(pending["id"], None, bid)
+            reason = None
         else:
-            success = reschedule_appointment(
+            result = reschedule_appointment(
                 pending["id"], pending["date"], pending["time"], None, bid
-            )["success"]
+            )
+            success = result["success"]
+            reason = result.get("reason")
     except AuthorizationError as exc:
         return _error(str(exc), 403)
-    return jsonify({"success": success}), 200 if success else 409
+    if not success:
+        return _operation_rejected(pending["operation"], reason)
+    return jsonify({"success": True}), 200
 
 
 def register(app: Any) -> None:
     app.add_url_rule(
         "/b/<slug>/cliente", endpoint="customer_account", view_func=account, methods=["GET"]
+    )
+    app.add_url_rule(
+        "/b/<slug>/cliente/turnos/<int:appointment_id>/horarios",
+        endpoint="customer_reschedule_times",
+        view_func=available_reschedule_times,
+        methods=["GET"],
     )
     for path, view, methods in [
         ("identidad", profile, ["GET"]),
