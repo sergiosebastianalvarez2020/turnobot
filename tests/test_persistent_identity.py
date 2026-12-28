@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import secrets
+import shlex
 from contextlib import closing
 from datetime import timedelta
+from http.client import HTTPConnection
+from pathlib import Path
+from threading import Thread
 from types import SimpleNamespace
 
 import pytest
+from waitress import create_server  # type: ignore[import-untyped]
+from waitress.adjustments import Adjustments  # type: ignore[import-untyped]
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import app as application
 from database import database
@@ -139,6 +147,82 @@ def test_direct_api_cannot_bypass_otp_or_supply_customer_id(identity_env):
             ).fetchone()[0]
             == 0
         )
+
+
+@pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
+def test_aws_waitress_keeps_https_origin_and_csrf_for_customer_booking(identity_env):
+    env = identity_env
+    login(env)
+    config_path = (
+        Path(__file__).resolve().parents[1]
+        / "deploy/systemd-aws-proposal/turnobot.service.d/nginx-https.conf"
+    )
+    exec_start = [
+        line.removeprefix("ExecStart=")
+        for line in config_path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("ExecStart=") and line != "ExecStart="
+    ]
+    (command,) = exec_start
+    options, apps = Adjustments.parse_args(shlex.split(command)[1:])
+    assert apps == ["wsgi:app"] and options["host"] == "127.0.0.1"
+    options.pop("help")
+    options.pop("call")
+    server = create_server(
+        ProxyFix(application.app.wsgi_app, x_proto=1),
+        **{**options, "port": 0, "asyncore_loop_timeout": 0.1},
+    )
+    worker = Thread(target=server.run, daemon=True)
+    worker.start()
+    cookie_names = [
+        sessions.SESSION_COOKIE,
+        sessions.DEVICE_COOKIE,
+        sessions.CSRF_COOKIE,
+        "session",
+    ]
+    cookies = {
+        name: env.client.get_cookie(name, domain="turnobot.test").value for name in cookie_names
+    }
+    body = json.dumps(
+        {
+            "nombre": "Cliente Sintético",
+            "telefono": PHONE,
+            "servicio": "Consulta",
+            "fecha": "2031-02-05",
+            "hora": "09:00",
+            "terms_accepted": True,
+            "terms_version": "2026-12-26",
+            "idempotency_key": "aws-https-replay",
+        }
+    )
+
+    def submit(origin, *, csrf):
+        headers = {
+            "Host": "turnobot.test",
+            "X-Forwarded-Proto": "https",
+            "Origin": origin,
+            "Content-Type": "application/json",
+            "Cookie": "; ".join(f"{name}={value}" for name, value in cookies.items()),
+        }
+        if csrf:
+            headers["X-Customer-CSRF"] = cookies[sessions.CSRF_COOKIE]
+        with closing(HTTPConnection("127.0.0.1", server.effective_port, timeout=5)) as http:
+            http.request("POST", "/b/identity/api/reservar", body, headers)
+            response = http.getresponse()
+            return response.status, json.loads(response.read())
+
+    try:
+        invalid_origin = submit("https://other.invalid", csrf=True)
+        assert invalid_origin[0] == 400 and invalid_origin[1]["reason"] == "csrf_required"
+        missing_csrf = submit(ORIGIN, csrf=False)
+        assert missing_csrf[0] == 400 and missing_csrf[1]["reason"] == "csrf_required"
+        first = submit(ORIGIN, csrf=True)
+        replay = submit(ORIGIN, csrf=True)
+        assert (first[0], replay[0]) == (201, 200)
+        assert first[1]["appointment_id"] == replay[1]["appointment_id"]
+    finally:
+        server.task_dispatcher.shutdown()
+        server.close()
+        worker.join(timeout=3)
 
 
 def test_first_otp_then_second_booking_without_otp(identity_env):

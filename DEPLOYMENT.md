@@ -306,6 +306,32 @@ operador. No activarlo si la aplicación recibe tráfico directo de Internet:
 un cliente podría falsificar su IP mediante cabeceras reenviadas. ProxyFix solo
 se activa cuando `TRUSTED_PROXY_COUNT` es mayor que cero.
 
+### HTTPS para la identidad persistente en AWS
+
+En EC2, Nginx termina TLS y envía a Waitress el `Host` efectivo y
+`X-Forwarded-Proto` con el esquema que observó. Waitress 3 elimina las
+cabeceras reenviadas que no estén autorizadas. Si se ejecuta con el `ExecStart`
+anterior, Flask puede ver `http` mientras el navegador envía un `Origin` HTTPS.
+El control CSRF de identidad rechaza entonces escrituras legítimas.
+
+El [drop-in propuesto](deploy/systemd-aws-proposal/turnobot.service.d/nginx-https.conf)
+mantiene la escucha en `127.0.0.1:5000` y autoriza exclusivamente
+`X-Forwarded-Proto` del Nginx que conecta desde `127.0.0.1`. Antes de instalarlo,
+verificá que el virtual host Nginx conserva estas directivas:
+
+```nginx
+proxy_pass http://127.0.0.1:5000;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+Validá el `ExecStart` efectivo y el healthcheck HTTPS después del reinicio de
+web. Antes de reactivar el piloto, verificá el POST de una sesión de prueba con
+su CSRF, el rechazo con Origin ajeno y con CSRF ausente, y la reserva posterior
+sin otro OTP. Si el arranque falla, retirá únicamente el drop-in nuevo y
+restaurá el estado anterior del piloto. La configuración de PostgreSQL y el
+registro de migraciones siguen su propio procedimiento de recuperación.
+
 Los límites actuales son 10 intentos de login por IP, 20 mensajes de chat por
 IP/negocio y 60 solicitudes por IP/endpoint/negocio para la API pública.
 El tenant se obtiene del slug resuelto por la aplicación, nunca de datos del cliente.
