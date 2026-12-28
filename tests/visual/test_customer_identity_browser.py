@@ -1,15 +1,23 @@
 """Real HTTPS browser authentication, persistence and private management (synthetic DB)."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Thread
+from unittest.mock import Mock
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from werkzeug.serving import make_server
 
 import app as application
-from tests.test_persistent_identity import db_connect, identity_env  # noqa: F401
+from services.identity import sessions
+from tests.test_persistent_identity import (  # noqa: F401
+    ORIGIN,
+    booking,
+    db_connect,
+    identity_env,
+    login,
+)
 
 pytestmark = pytest.mark.no_pg
 
@@ -25,6 +33,120 @@ def https_server(app, port=0):
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+@pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("width", [375, 1440], ids=["mobile", "desktop"])
+def test_public_chat_and_inline_booking_send_bound_customer_csrf(
+    identity_env,  # noqa: F811
+    width,
+    monkeypatch,
+):
+    env = identity_env
+    login(env)
+    booked = booking(env)
+    assert booked.status_code == 201
+    owned_id = booked.json["appointment_id"]
+    with closing(env.connect()) as db:
+        (customer_id,) = db.execute(
+            "SELECT customer_id FROM appointments WHERE id=?", (owned_id,)
+        ).fetchone()
+        other_customer = db.execute(
+            "INSERT INTO customers(public_id,display_name) VALUES ('other-chat-customer','Otro cliente')"
+        ).lastrowid
+        db.executemany(
+            """INSERT INTO appointments(business_id,customer_id,customer_name,service,
+                   appointment_date,appointment_time,appointment_end,duration)
+               VALUES (?,?,?,?,'2031-02-05',?,?,30)""",
+            [
+                (env.bid, other_customer, "Otro cliente", "Turno ajeno", "10:00", "10:30"),
+                (env.other, customer_id, "Cliente Sintético", "Otro comercio", "11:00", "11:30"),
+            ],
+        )
+        db.commit()
+    model = Mock(side_effect=AssertionError("Private appointments must stay local"))
+    monkeypatch.setattr(application, "ask_ai", model)
+
+    with sync_playwright() as p, https_server(application.app) as (base, _):
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            ignore_https_errors=True,
+            viewport={"width": width, "height": 900},
+            is_mobile=width == 375,
+            has_touch=width == 375,
+        )
+        context.route(
+            "**/*",
+            lambda route: (
+                route.continue_() if route.request.url.startswith(base + "/") else route.abort()
+            ),
+        )
+        domain = ORIGIN.removeprefix("https://")
+        for name in (sessions.SESSION_COOKIE, sessions.DEVICE_COOKIE, sessions.CSRF_COOKIE):
+            cookie = env.client.get_cookie(name, domain=domain)
+            assert cookie is not None
+            context.add_cookies(
+                [
+                    {
+                        "name": name,
+                        "value": cookie.value,
+                        "url": base,
+                        "secure": True,
+                        "httpOnly": cookie.http_only,
+                    }
+                ]
+            )
+        csrf = env.client.get_cookie(sessions.CSRF_COOKIE, domain=domain)
+        assert csrf is not None
+        chat_url = base + "/b/identity/chat"
+        message = "Mostrame mis turnos"
+
+        page = context.new_page()
+        page.goto(base + "/b/identity")
+        expect(page.locator("[data-customer-greeting]")).to_contain_text("Cliente Sintético")
+        page.locator("#message").fill(message)
+        with page.expect_response(lambda response: response.url == chat_url) as pending:
+            page.locator("#send").click()
+        response = pending.value
+        assert response.request.method == "POST"
+        assert response.request.header_value("origin") == base
+        matches_csrf = response.request.header_value("x-customer-csrf") == csrf.value
+        assert matches_csrf, "The chat POST must send the session's bound CSRF nonce"
+        assert response.ok and response.json()["success"]
+        reply = response.json()["response"]
+        assert f"Turno {owned_id}: Consulta" in reply
+        assert "Turno ajeno" not in reply and "Otro comercio" not in reply
+        expect(page.locator("#chat")).to_contain_text(reply)
+
+        for headers in (
+            {"Origin": base},
+            {"Origin": base, "X-Customer-CSRF": "invalid"},
+            {"Origin": "https://other.example.test", "X-Customer-CSRF": csrf.value},
+        ):
+            denied = context.request.post(chat_url, data={"message": message}, headers=headers)
+            assert "Verificá nuevamente tu identidad" in denied.json()["response"]
+            assert "Consulta" not in denied.json()["response"]
+
+        # The landing's quick action uses its inline form, separate from the booking wizard.
+        page.locator('.quick-action[data-message="Quiero reservar un turno"]').click()
+        form = page.locator(".reservation-form")
+        form.get_by_role("combobox").first.select_option("Consulta")
+        form.get_by_placeholder("Tu nombre y apellido").fill("Cliente Sintético")
+        form.get_by_placeholder("Tu teléfono").fill("3838439222")
+        form.get_by_placeholder("tu@email.com").fill("browser-booking@example.test")
+        form.locator('input[type="date"]').fill("2031-02-05")
+        form.get_by_role("combobox").nth(1).select_option("12:00")
+        form.get_by_role("checkbox").check()
+        with page.expect_response(
+            base + "/b/identity/api/reservar", timeout=10000
+        ) as pending_booking:
+            form.get_by_role("button", name="Confirmar reserva").click()
+        reserved = pending_booking.value
+        booking_csrf_matches = reserved.request.header_value("x-customer-csrf") == csrf.value
+        assert booking_csrf_matches, "The inline reservation must send the bound CSRF nonce"
+        assert reserved.status == 201 and reserved.json()["success"]
+        model.assert_not_called()
+        browser.close()
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)

@@ -2831,7 +2831,8 @@ async function loadTimes(
 
                                 headers: {
                                     "Content-Type":
-                                        "application/json"
+                                        "application/json",
+                                    ...window.customerIdentityHeaders?.()
                                 },
 
                                 body:
@@ -4486,7 +4487,8 @@ async function sendMessage(
 
                         headers: {
                             "Content-Type":
-                                "application/json"
+                                "application/json",
+                            ...window.customerIdentityHeaders?.()
                         },
 
                         body:
