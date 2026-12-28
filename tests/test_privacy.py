@@ -1,8 +1,10 @@
 """Public privacy and terms access and rendered links without external services."""
 
 import sqlite3
+from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import pytest
 from flask import render_template
@@ -10,6 +12,11 @@ from flask import render_template
 import app as application
 
 pytestmark = pytest.mark.no_pg
+
+_two_weeks_out = datetime.now(ZoneInfo("America/Argentina/Buenos_Aires")).date() + timedelta(
+    days=14
+)
+BOOKING_DATE = (_two_weeks_out + timedelta(days=(7 - _two_weeks_out.weekday()) % 7)).isoformat()
 
 
 class Links(HTMLParser):
@@ -74,7 +81,7 @@ def test_terms_is_public_and_delimits_responsibilities():
         "/",
         "/b/el-corte",
         "/b/el-corte/reservar",
-        "/b/el-corte/reservar/datos?servicio=Corte&fecha=2027-01-10&hora=10:00",
+        f"/b/el-corte/reservar/datos?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00",
     ],
 )
 def test_public_pages_link_privacy_and_terms(path, monkeypatch):
@@ -136,7 +143,7 @@ def test_registro_and_wizard_checkboxes_are_never_prechecked():
         )
 
         wiz = client.get(
-            "/b/el-corte/reservar/confirmar?servicio=Corte&fecha=2027-01-10&hora=10:00"
+            f"/b/el-corte/reservar/confirmar?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
         )
         assert wiz.status_code == 200
         assert 'id="termsAccepted"' in wiz.text
@@ -213,7 +220,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
                 "telefono": "3834000001",
                 "email": "ana@example.com",
                 "servicio": "Corte",
-                "fecha": "2027-01-10",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
             },
         )
@@ -228,7 +235,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
                 "telefono": "3834000001",
                 "email": "ana@example.com",
                 "servicio": "Corte",
-                "fecha": "2027-01-10",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
                 "terms_accepted": True,
                 "terms_version": "1999-01-01",
@@ -260,7 +267,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
                 "telefono": "3834000001",
                 "email": "ana@example.com",
                 "servicio": "Corte",
-                "fecha": "2027-01-10",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
                 "terms_accepted": True,
                 "terms_version": TERMS_VERSION,
@@ -270,7 +277,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
 
         # 3. Cliente wizard /b/<slug>/reservar/confirmar: sin aceptación -> 400 terms_required
         wiz_get = client.get(
-            "/b/el-corte/reservar/confirmar?servicio=Corte&fecha=2027-01-10&hora=10:00"
+            f"/b/el-corte/reservar/confirmar?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
         )
         csrf_wiz = _extract_csrf(wiz_get.text)
         wiz_rejected = client.post(
@@ -281,7 +288,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
                 "telefono": "3834000002",
                 "email": "luis@example.com",
                 "servicio": "Corte",
-                "fecha": "2027-01-10",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
             },
         )
@@ -299,7 +306,7 @@ def test_express_terms_acceptance_validation_and_audit_trail(tmp_path, monkeypat
                 "telefono": "3834000002",
                 "email": "luis@example.com",
                 "servicio": "Corte",
-                "fecha": "2027-01-10",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
                 "terms_accepted": True,
                 "terms_version": TERMS_VERSION,

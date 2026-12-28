@@ -159,7 +159,7 @@ class SecurityOperationsTests(unittest.TestCase):
 
         result = appointments.reschedule_appointment(
             appointment_id=appointment_id,
-            new_date="2025-01-15",
+            new_date=self.future_date,
             new_time="11:00",
             phone="+5491112345678",
             business_id=1,
@@ -179,7 +179,7 @@ class SecurityOperationsTests(unittest.TestCase):
 
         result = appointments.reschedule_appointment(
             appointment_id=appointment_id,
-            new_date="2025-01-15",
+            new_date=self.future_date,
             new_time="11:00",
             phone="+5491112345678",
             business_id=1,

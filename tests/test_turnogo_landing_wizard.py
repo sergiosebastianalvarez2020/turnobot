@@ -10,12 +10,19 @@ Valida que:
 
 import re
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
 import app as application
 from services.legal_acceptance import TERMS_VERSION
+
+_two_weeks_out = datetime.now(ZoneInfo("America/Argentina/Buenos_Aires")).date() + timedelta(
+    days=14
+)
+BOOKING_DATE = (_two_weeks_out + timedelta(days=(7 - _two_weeks_out.weekday()) % 7)).isoformat()
 
 
 class TestLandingPage(unittest.TestCase):
@@ -169,7 +176,7 @@ class TestWizardDatosSelection(unittest.TestCase):
             response = client.get(
                 "/b/"
                 + self.BUSINESS_SLUG
-                + "/reservar/datos?servicio=Corte&fecha=2025-01-15&hora=10:00"
+                + f"/reservar/datos?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
             )
             self.assertEqual(response.status_code, 200)
 
@@ -178,7 +185,7 @@ class TestWizardDatosSelection(unittest.TestCase):
             response = client.get(
                 "/b/"
                 + self.BUSINESS_SLUG
-                + "/reservar/datos?servicio=Corte&fecha=2025-01-15&hora=10:00"
+                + f"/reservar/datos?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
             )
             self.assertIn("Nombre y apellido", response.text)
             self.assertIn("Teléfono", response.text)
@@ -201,7 +208,7 @@ class TestWizardConfirmation(unittest.TestCase):
             response = client.get(
                 "/b/"
                 + self.BUSINESS_SLUG
-                + "/reservar/confirmar?servicio=Corte&fecha=2025-12-31&hora=10:00"
+                + f"/reservar/confirmar?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
             )
             self.assertEqual(response.status_code, 200)
 
@@ -210,7 +217,7 @@ class TestWizardConfirmation(unittest.TestCase):
             response = client.get(
                 "/b/"
                 + self.BUSINESS_SLUG
-                + "/reservar/confirmar?servicio=Corte&fecha=2025-12-31&hora=10:00"
+                + f"/reservar/confirmar?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00"
             )
             self.assertIn("Confirmá tu reserva", response.text)
 
@@ -232,7 +239,7 @@ class TestWizardConfirmation(unittest.TestCase):
                         "telefono": "12345678",
                         "email": "juan@test.com",
                         "servicio": "Corte",
-                        "fecha": "2025-12-31",
+                        "fecha": BOOKING_DATE,
                         "hora": "10:00",
                         "terms_accepted": True,
                         "terms_version": TERMS_VERSION,
@@ -250,7 +257,7 @@ class TestWizardConfirmation(unittest.TestCase):
                     "nombre": "Juan Perez",
                     "telefono": "12345678",
                     "servicio": "Corte",
-                    "fecha": "2025-12-31",
+                    "fecha": BOOKING_DATE,
                     "hora": "10:00",
                 },
             )
@@ -269,7 +276,7 @@ class TestWizardConfirmation(unittest.TestCase):
                     "nombre": "J",
                     "telefono": "12345678",
                     "servicio": "Corte",
-                    "fecha": "2025-12-31",
+                    "fecha": BOOKING_DATE,
                     "hora": "10:00",
                 },
             )
@@ -291,7 +298,7 @@ class TestWizardConfirmation(unittest.TestCase):
             "telefono": "12345678",
             "email": "juan@test.com",
             "servicio": "Corte",
-            "fecha": "2025-12-31",
+            "fecha": BOOKING_DATE,
             "hora": "10:00",
             "terms_accepted": True,
             "terms_version": TERMS_VERSION,
@@ -460,8 +467,8 @@ class TestWizardEndpointsConsistency(unittest.TestCase):
                 "/b/el-corte",
                 "/b/el-corte/reservar",
                 "/b/el-corte/reservar/fecha?servicio=Corte",
-                "/b/el-corte/reservar/datos?servicio=Corte&fecha=2025-12-31&hora=10:00",
-                "/b/el-corte/reservar/confirmar?servicio=Corte&fecha=2025-12-31&hora=10:00",
+                f"/b/el-corte/reservar/datos?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00",
+                f"/b/el-corte/reservar/confirmar?servicio=Corte&fecha={BOOKING_DATE}&hora=10:00",
             ]
             for endpoint in endpoints:
                 response = client.get(endpoint)
@@ -510,7 +517,7 @@ class TestWizardRateLimiting(unittest.TestCase):
                 "telefono": "12345678",
                 "email": "juan@test.com",
                 "servicio": "Corte",
-                "fecha": "2025-12-31",
+                "fecha": BOOKING_DATE,
                 "hora": "10:00",
                 "terms_accepted": True,
                 "terms_version": TERMS_VERSION,
