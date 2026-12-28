@@ -333,12 +333,129 @@ def test_global_recognition_does_not_link_on_visit(identity_env):
         )
 
 
+def test_private_appointments_have_real_values_and_preserve_scope(identity_env):
+    env = identity_env
+    anonymous = env.client.get("/b/identity/cliente/turnos", base_url=ORIGIN)
+    assert anonymous.status_code == 401
+    login(env)
+    booked = booking(env)
+    assert booked.status_code == 201, booked.text
+    owned_id = booked.json["appointment_id"]
+    with closing(env.connect()) as db:
+        customer_id = db.execute(
+            "SELECT customer_id FROM appointments WHERE id=?", (owned_id,)
+        ).fetchone()[0]
+        other_customer = db.execute(
+            "INSERT INTO customers(public_id,display_name) VALUES (?,?)",
+            ("other-private-customer", "Otro"),
+        ).lastrowid
+        cancelled_id = db.execute(
+            """INSERT INTO appointments(business_id,customer_id,customer_name,service,
+                   appointment_date,appointment_time,appointment_end,duration,status)
+               VALUES (?,?,?,'Consulta','2031-02-05','12:00','12:30',30,'cancelled')""",
+            (env.bid, customer_id, "Cliente Sintético"),
+        ).lastrowid
+        other_id = db.execute(
+            """INSERT INTO appointments(business_id,customer_id,customer_name,service,
+                   appointment_date,appointment_time,appointment_end,duration)
+               VALUES (?,?,?,'Turno ajeno','2031-02-05','10:00','10:30',30)""",
+            (env.bid, other_customer, "Otro"),
+        ).lastrowid
+        db.execute(
+            """INSERT INTO appointments(business_id,customer_id,customer_name,service,
+                   appointment_date,appointment_time,appointment_end,duration)
+               VALUES (?,?,?,'Otro comercio','2031-02-05','11:00','11:30',30)""",
+            (env.other, customer_id, "Cliente Sintético"),
+        )
+        db.commit()
+    response = env.client.get("/b/identity/cliente/turnos", base_url=ORIGIN)
+    assert response.status_code == 200
+    assert response.json == {
+        "success": True,
+        "appointments": [
+            {
+                "id": cancelled_id,
+                "service": "Consulta",
+                "date": "2031-02-05",
+                "time": "12:00",
+                "end": "12:30",
+                "status": "cancelled",
+            },
+            {
+                "id": owned_id,
+                "service": "Consulta",
+                "date": "2031-02-05",
+                "time": "09:00",
+                "end": "09:30",
+                "status": "confirmed",
+            },
+        ],
+    }
+    for action in ("cancel", "reschedule"):
+        denied = post(
+            env,
+            "/b/identity/cliente/operacion",
+            {"operation": action, "appointment_id": other_id},
+            customer_csrf=True,
+        )
+        assert denied.status_code == 404
+    other_business = env.client.get("/b/other-identity/cliente/turnos", base_url=ORIGIN)
+    assert other_business.status_code == 200
+    assert [item["service"] for item in other_business.json["appointments"]] == ["Otro comercio"]
+
+
 def test_management_ownership_confirmation_and_tenant(identity_env):
     env = identity_env
     login(env)
+    with closing(env.connect()) as db:
+        db.execute(
+            """INSERT INTO google_calendar_connections
+               (business_id,google_calendar_id,generation,access_token_encrypted)
+               VALUES (?,'synthetic-calendar','synthetic-generation','synthetic-token')""",
+            (env.bid,),
+        )
+        db.commit()
     first = booking(env)
     assert first.status_code == 201, first.text
     identifier = first.json["appointment_id"]
+    with closing(env.connect()) as db:
+        initial_revision = db.execute(
+            "SELECT revision FROM google_calendar_outbox WHERE business_id=? AND appointment_id=?",
+            (env.bid, identifier),
+        ).fetchone()[0]
+    assert initial_revision >= 1
+    operation_url = "/b/identity/cliente/operacion"
+    request_data = {"operation": "cancel", "appointment_id": identifier}
+    assert post(env, operation_url, request_data).status_code == 403
+    assert (
+        env.client.post(
+            operation_url,
+            json=request_data,
+            headers={"X-Customer-CSRF": "invalid"},
+            base_url=ORIGIN,
+        ).status_code
+        == 403
+    )
+    assert (
+        env.client.post(
+            operation_url,
+            json=request_data,
+            headers={
+                "Origin": "https://attacker.invalid",
+                "X-Customer-CSRF": env.client.get_cookie(
+                    sessions.CSRF_COOKIE, domain="turnobot.test"
+                ).value,
+            },
+            base_url=ORIGIN,
+        ).status_code
+        == 403
+    )
+    assert (
+        application.app.test_client()
+        .post(operation_url, json=request_data, base_url=ORIGIN)
+        .status_code
+        == 401
+    )
     assert (
         post(
             env,
@@ -374,6 +491,16 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
         customer_csrf=True,
     )
     assert done.status_code == 200 and done.json["success"], done.text
+    with closing(env.connect()) as db:
+        row = db.execute(
+            "SELECT appointment_time,status FROM appointments WHERE id=?", (identifier,)
+        ).fetchone()
+        revision = db.execute(
+            "SELECT revision,status FROM google_calendar_outbox WHERE business_id=? AND appointment_id=?",
+            (env.bid, identifier),
+        ).fetchone()
+    assert str(row[0]).startswith("11:00") and row[1] == "confirmed"
+    assert revision[0] > initial_revision and revision[1] == "queued"
     preview = post(
         env,
         "/b/identity/cliente/operacion",
@@ -387,6 +514,25 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
         customer_csrf=True,
     )
     assert done.status_code == 200 and done.json["success"], done.text
+    with closing(env.connect()) as db:
+        assert (
+            db.execute("SELECT status FROM appointments WHERE id=?", (identifier,)).fetchone()[0]
+            == "cancelled"
+        )
+        final_revision = db.execute(
+            "SELECT revision,status FROM google_calendar_outbox WHERE business_id=? AND appointment_id=?",
+            (env.bid, identifier),
+        ).fetchone()
+    assert final_revision[0] > revision[0] and final_revision[1] == "queued"
+    assert (
+        post(
+            env,
+            operation_url,
+            {"confirm": True, "confirmation": preview.json["confirmation"]},
+            customer_csrf=True,
+        ).status_code
+        == 409
+    )
 
 
 def test_shared_device_session_cookies_and_forget(identity_env):
