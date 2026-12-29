@@ -7,6 +7,9 @@
   let identity = null;
   let confirmation = null;
   let challenge = null;
+  let identityRequest = 0;
+  let appointmentsRequest = 0;
+  let statusRevision = 0;
   const csrf = () => {
     const row = document.cookie.split('; ').find(value => value.startsWith('tb_customer_csrf='));
     return row ? decodeURIComponent(row.substring(row.indexOf('=') + 1)) : '';
@@ -15,7 +18,20 @@
   window.customerIdentityAuthenticated = () => Boolean(identity && identity.authenticated);
   function status(text) {
     const node = document.querySelector('[data-customer-status]:not([hidden])') || root.querySelector('[data-customer-greeting]');
-    if (node) node.textContent = text;
+    if (node) {
+      statusRevision += 1;
+      node.textContent = text;
+    }
+  }
+  function clearStatus() {
+    const node = document.querySelector('[data-customer-status]');
+    if (node) {
+      statusRevision += 1;
+      node.textContent = '';
+    }
+  }
+  function statusIfUnchanged(revision, text) {
+    if (revision === statusRevision) status(text);
   }
   async function request(path, data) {
     const response = await fetch(base + path, {method: data ? 'POST' : 'GET', credentials:'same-origin', cache:'no-store', headers:{'Content-Type':'application/json',...window.customerIdentityHeaders()}, ...(data ? {body:JSON.stringify(data)} : {})});
@@ -36,11 +52,23 @@
     document.querySelector('[data-customer-confirmation-text]').textContent = data.operation === 'cancel' ? '¿Querés cancelar este turno?' : '¿Querés reprogramar este turno al horario seleccionado?';
     document.querySelector('[data-customer-confirm]').focus();
   }
-  async function showAppointments() {
+  async function showAppointments(identityRequestId) {
     const list = document.querySelector('[data-customer-appointments]');
     if (!list) return;
     const history = document.querySelector('[data-customer-history]');
-    const result = await request('/turnos');list.replaceChildren();history.replaceChildren();
+    const requestId = ++appointmentsRequest;
+    const isCurrent = () =>
+      requestId === appointmentsRequest &&
+      (identityRequestId === undefined || identityRequestId === identityRequest);
+    let result;
+    try {
+      result = await request('/turnos');
+    } catch (error) {
+      if (!isCurrent()) return;
+      throw error;
+    }
+    if (!isCurrent()) return;
+    list.replaceChildren();history.replaceChildren();
     const labels = {confirmed:'Confirmado', cancelled:'Cancelado', completed:'Completado', no_show:'No asistió'};
     result.appointments.forEach(item=>{
       const li=document.createElement('li');li.className='customer-card';
@@ -84,7 +112,17 @@
     if (!history.children.length) {const empty=document.createElement('li');empty.className='customer-empty';empty.textContent='Tu historial aparecerá acá.';history.append(empty);}
   }
   async function refresh() {
-    identity=await request('/identidad');
+    const requestId = ++identityRequest;
+    let refreshedIdentity;
+    try {
+      refreshedIdentity = await request('/identidad');
+    } catch (error) {
+      if (requestId !== identityRequest) return;
+      throw error;
+    }
+    if (requestId !== identityRequest) return;
+    identity = refreshedIdentity;
+    if (identity.authenticated) clearStatus();
     root.querySelector('[data-customer-anonymous]').hidden=identity.authenticated;
     root.querySelector('[data-customer-authenticated]').hidden=!identity.authenticated;
     document.querySelectorAll('[data-customer-private]').forEach(node=>node.hidden=!identity.authenticated);
@@ -101,8 +139,22 @@
     if(devices) {
       devices.replaceChildren();identity.devices.forEach(device=>{const li=document.createElement('li');li.textContent=`${device.label} · ${device.shared?'Compartido':'Personal'}${device.current?' · Este dispositivo':''}`;li.append(button('Olvidar dispositivo',async()=>{await request('/sesion',{action:'revoke_device',device_id:device.id});await refresh();}));devices.append(li);});
     }
-    await showAppointments();
-    if (identity.rotation_due) {await request('/sesion',{action:'rotate'});identity.rotation_due=false;}
+    try {
+      await showAppointments(requestId);
+    } catch (error) {
+      if (requestId !== identityRequest) return;
+      throw error;
+    }
+    if (requestId !== identityRequest) return;
+    if (identity.rotation_due) {
+      try {
+        await request('/sesion',{action:'rotate'});
+        if (requestId === identityRequest) identity.rotation_due=false;
+      } catch (error) {
+        if (requestId !== identityRequest) return;
+        throw error;
+      }
+    }
   }
   window.refreshCustomerIdentity=refresh;
   root.querySelector('[data-customer-consent-check]').addEventListener('change',async event=>{
@@ -122,10 +174,15 @@
     });
     form.addEventListener('submit',async event=>{
       event.preventDefault();if(!form.reportValidity())return;
+      const revision = statusRevision;
+      let refreshRevision = null;
       try {
         const response=await fetch(base.replace('/cliente','')+'/api/verify/confirm',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({csrf_token:form.elements.csrf_token.value,verification_id:challenge,code:form.elements.code.value,purpose:'booking',consent_granted:form.elements.consent.checked,remember_device:document.getElementById('rememberCustomerDevice').checked,display_name:form.elements.display_name.value})});
-        const data=await response.json();if(!response.ok)throw new Error(data.error);await refresh();
-      } catch(error){status(error.message);}
+        const data=await response.json();if(!response.ok)throw new Error(data.error);clearStatus();refreshRevision=statusRevision;await refresh();
+      } catch(error){
+        if (refreshRevision === null) statusIfUnchanged(revision,error.message);
+        else status(error.message);
+      }
     });
   }
   document.querySelector('[data-customer-confirm]')?.addEventListener('click',async()=>{

@@ -1,5 +1,6 @@
 """Real HTTPS browser authentication, persistence and private management (synthetic DB)."""
 
+import os
 from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Thread
@@ -360,6 +361,95 @@ def test_identity_survives_browser_and_server_restart(identity_env, width, tmp_p
             "authenticated"
         ]
         browser.close()
+
+
+@pytest.mark.parametrize("db_connect", ["sqlite", "postgresql"], indirect=True)
+@pytest.mark.parametrize("width", [375, 1440], ids=["mobile", "desktop"])
+@pytest.mark.parametrize("late_error", [False, True], ids=["late-anonymous", "late-error"])
+def test_identity_message_clears_after_auth_and_ignores_late_anonymous_refresh(
+    identity_env,  # noqa: F811
+    width,
+    request,
+    late_error,
+):
+    """A stale pre-auth error clears; a delayed anonymous refresh cannot undo login."""
+    artifacts = Path(os.environ.get("TURNOBOT_A16_ARTIFACT_DIR", "out/acceptance-a16"))
+    artifacts.mkdir(parents=True, exist_ok=True)
+    backend = request.node.callspec.params["db_connect"]
+
+    with sync_playwright() as p, https_server(application.app) as (base, _):
+        browser = p.chromium.launch()
+        context = browser.new_context(
+            ignore_https_errors=True,
+            viewport={"width": width, "height": 900},
+            is_mobile=width == 375,
+            has_touch=width == 375,
+        )
+        context.route(
+            "**/*",
+            lambda route: (
+                route.continue_() if route.request.url.startswith(base + "/") else route.abort()
+            ),
+        )
+        context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        page = context.new_page()
+        page.add_init_script(
+            """(() => {
+              const original = window.fetch.bind(window);
+              let delayInitialIdentity = true;
+              window.fetch = async (...args) => {
+                const response = await original(...args);
+                const path = new URL(args[0], location.href).pathname;
+                if (delayInitialIdentity && path.endsWith('/identidad')) {
+                  delayInitialIdentity = false;
+                  document.documentElement.dataset.a16IdentityCaptured = 'true';
+                  await new Promise(resolve => { window.__releaseInitialIdentity = resolve; });
+                  document.documentElement.dataset.a16IdentityDelivered = 'true';
+                  if (window.__a16RejectInitialIdentity) {
+                    throw new Error('Identidad deshabilitada para comercio 1');
+                  }
+                }
+                return response;
+              };
+            })();"""
+        )
+        late_result = "late-error" if late_error else "late-anonymous"
+        stem = f"identity-message-{backend}-{width}-{late_result}"
+        try:
+            page.goto(base + "/b/identity/cliente")
+            page.locator("html[data-a16-identity-captured='true']").wait_for()
+            page.locator('select[name="channel"]').select_option("email")
+            page.locator('input[name="destination"]').fill("synthetic@example.test")
+            page.locator('input[name="display_name"]').fill("Cliente de prueba")
+            page.locator("[data-customer-request]").click()
+            status = page.locator("[data-customer-status]")
+            expect(status).to_contain_text("enviado")
+            page.locator('input[name="code"]').fill(identity_env.captured["code"])
+            page.locator('input[name="consent"]').check()
+            page.evaluate(
+                "document.querySelector('[data-customer-status]').textContent = "
+                "'Identidad deshabilitada para comercio 1'"
+            )
+            page.get_by_role("button", name="Confirmar identidad").click()
+            expect(page.locator("[data-customer-greeting]")).to_contain_text("Cliente de prueba")
+            expect(status).to_be_empty()
+            expect(page.locator("[data-customer-private]")).to_be_visible()
+
+            # A late anonymous result or failure cannot override successful authentication.
+            page.evaluate("window.__a16RejectInitialIdentity = " + str(late_error).lower())
+            page.evaluate("window.__releaseInitialIdentity()")
+            page.locator("html[data-a16-identity-delivered='true']").wait_for()
+            expect(page.locator("[data-customer-greeting]")).to_contain_text("Cliente de prueba")
+            expect(status).to_be_empty()
+            expect(page.locator("[data-customer-private]")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        finally:
+            try:
+                page.screenshot(path=str(artifacts / f"{stem}.png"), full_page=True)
+            except Exception:
+                pass
+            context.tracing.stop(path=str(artifacts / f"{stem}.zip"))
+            browser.close()
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)

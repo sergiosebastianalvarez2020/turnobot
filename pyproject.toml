@@ -187,6 +187,7 @@ files = [
     "tests_pg/test_helpers_security.py",
     "tests_pg/test_identity_services_pg.py",
     "tests/visual/test_customer_identity_browser.py",
+    "scripts/run_a16_acceptance.py",
     "services/identity/verification.py",
     "services/identity/delivery.py",
     "tests/test_identity_delivery_and_public.py",
