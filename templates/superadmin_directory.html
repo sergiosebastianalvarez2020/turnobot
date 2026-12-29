@@ -1,7 +1,7 @@
 {% set labels = dict(active='Activos', inactive='Inactivos', pending='Pendientes de aprobación', incomplete='Configuración incompleta', invited='Invitaciones pendientes') %}
 <header class="management-header">
     <div><h1>Centro de gestión</h1><p class="muted">Comercios, configuración y actividad de TurnoBot</p></div>
-    <a class="btn btn-light" href="#business-create">Registrar comercio</a>
+    <a class="btn btn-primary" href="{{ url_for('superadmin_onboarding_new') }}">Crear comercio con asistente</a>
 </header>
 <div class="management-indicators" aria-label="Indicadores de la plataforma">
     {% for key, label in labels.items() %}
@@ -31,6 +31,7 @@
             <div><a href="{{ url_for('superadmin_negocios_detalle', business_id=b.id) }}">{{ b.name }}</a><p class="muted">/b/{{ b.slug }}</p></div>
             <span class="pill pill-{{ b.status }}">{{ statuses[b.status] }}</span>
             <span>{{ b.completed }}/{{ total_steps }} requisitos de configuración</span>
+            <a class="btn btn-light" href="{{ url_for('superadmin_onboarding_detail', business_id=b.id, step=b.current_step or 1) }}">{{ 'Continuar paso ' ~ b.current_step if b.current_step else 'Configurar' }}</a>
             {% if b.invitations %}<span>{{ b.invitations }} invitaciones pendientes</span>{% endif %}
         </li>
         {% else %}<li>No hay comercios para estos filtros.</li>{% endfor %}

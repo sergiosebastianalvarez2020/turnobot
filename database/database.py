@@ -571,7 +571,9 @@ def _record_legal_acceptance(
     )
 
 
-def create_business_with_owner(name, email, password=None, slug=None, terms_acceptance=None):
+def create_business_with_owner(
+    name, email, password=None, slug=None, terms_acceptance=None, onboarding=None, actor=None
+):
     """Provisiona un negocio completo en una única transacción.
 
     Dos modos:
@@ -615,6 +617,46 @@ def create_business_with_owner(name, email, password=None, slug=None, terms_acce
         )
         business_id = business_cursor.lastrowid
         user_id = _provision_business_owner(connection, name, email, password, pending, business_id)
+        if onboarding is not None:
+            # Wizard drafts must not inherit the legacy six open days. A self-managed
+            # owner opens their schedule explicitly after accepting the invitation.
+            connection.execute(
+                """UPDATE weekly_schedules SET is_open=FALSE, morning_start=NULL,
+                   morning_end=NULL, afternoon_start=NULL, afternoon_end=NULL
+                   WHERE business_id=?""",
+                (business_id,),
+            )
+            connection.execute(
+                """UPDATE business_settings SET business_type=?, business_description=?
+                   WHERE business_id=?""",
+                (onboarding["business_type"], onboarding["description"], business_id),
+            )
+            connection.execute(
+                """INSERT INTO business_onboarding
+                   (business_id, creation_key, mode, responsible_name, locality,
+                    address, contact_email, contact_phone, commercial_reviewed)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, TRUE) RETURNING business_id""",
+                (
+                    business_id,
+                    onboarding["creation_key"],
+                    onboarding["mode"],
+                    onboarding["responsible_name"],
+                    onboarding["locality"],
+                    onboarding["address"],
+                    onboarding["contact_email"],
+                    onboarding["contact_phone"],
+                ),
+            )
+            if actor is not None:
+                _insert_platform_action(
+                    connection,
+                    actor["id"],
+                    actor["email"],
+                    business_id,
+                    "onboarding_draft_created",
+                    "Borrador de comercio creado",
+                    actor.get("ip", ""),
+                )
         _record_legal_acceptance(connection, terms_acceptance, business_id=business_id)
         connection.commit()
         return {

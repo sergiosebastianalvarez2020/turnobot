@@ -2,6 +2,7 @@
     <div class="card">
         <h2 class="card-title">Progreso de configuración</h2>
         <p>{{ setup.completed }} de {{ total_steps }} requisitos completados</p>
+        <div class="management-actions"><a class="btn btn-primary" href="{{ url_for('superadmin_onboarding_detail', business_id=business.id, step=setup.current_step or 1) }}">Abrir asistente de configuraci&#243;n</a></div>
         <progress value="{{ setup.completed }}" max="{{ total_steps }}" aria-label="Progreso de configuración"></progress>
         <ul class="management-checks">{% for label, done in checks %}<li>{{ label }} · {{ 'Completo' if done else 'Pendiente' }}</li>{% endfor %}</ul>
     </div>

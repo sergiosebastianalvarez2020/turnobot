@@ -147,7 +147,7 @@ def establish_platform_session(platform_user_id, token, expires_at_iso):
 # ============================================================
 
 
-def provision_business(name, slug, owner_email, terms_acceptance=None):
+def provision_business(name, slug, owner_email, terms_acceptance=None, onboarding=None, actor=None):
     """Crea un negocio PENDIENTE DE APROBACIÓN con owner pendiente (active=0).
 
     El negocio nace active=0, pending=1 y NO se genera invitación en este paso:
@@ -158,7 +158,13 @@ def provision_business(name, slug, owner_email, terms_acceptance=None):
     """
     try:
         result = create_business_with_owner(
-            name, owner_email, password=None, slug=slug, terms_acceptance=terms_acceptance
+            name,
+            owner_email,
+            password=None,
+            slug=slug,
+            terms_acceptance=terms_acceptance,
+            onboarding=onboarding,
+            actor=actor,
         )
     except BusinessProvisioningRejected as error:
         return {"success": False, "reason": str(error)}

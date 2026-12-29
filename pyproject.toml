@@ -76,6 +76,12 @@ warn_unused_ignores = true
 explicit_package_bases = true
 files = [
     "services/platform_management.py",
+    "services/platform.py",
+    "services/business_onboarding.py",
+    "routes/superadmin_onboarding.py",
+    "tests/test_business_onboarding.py",
+    "tests/visual/test_superadmin_onboarding_browser.py",
+    "tests/visual/test_public_landing.py",
     "services/appointment_changes.py",
     "services/identity/config.py",
     "services/identity/sessions.py",

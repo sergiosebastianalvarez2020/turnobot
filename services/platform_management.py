@@ -27,14 +27,16 @@ ORDERS = {
 
 _DIRECTORY = """
 WITH facts AS (
-    SELECT b.id, b.name, b.slug, b.created_at,
+    SELECT b.id, b.name, b.slug, b.created_at, o.current_step, o.mode,
            CASE WHEN b.pending THEN 'pending' WHEN b.active THEN 'active' ELSE 'inactive' END AS status,
-           CASE WHEN TRIM(COALESCE(s.business_name, '')) <> ''
+           CASE WHEN o.creation_key IS NOT NULL AND NOT o.commercial_reviewed THEN 0
+                WHEN TRIM(COALESCE(s.business_name, '')) <> ''
                  AND TRIM(COALESCE(s.business_type, '')) <> ''
                  AND TRIM(COALESCE(s.timezone, '')) <> '' THEN 1 ELSE 0 END AS commercial,
            CASE WHEN EXISTS (SELECT 1 FROM services v WHERE v.business_id=b.id AND v.active)
                 THEN 1 ELSE 0 END AS services,
-           CASE WHEN EXISTS (
+           CASE WHEN o.creation_key IS NOT NULL AND NOT o.hours_reviewed THEN 0
+                WHEN EXISTS (
                 SELECT 1 FROM weekly_schedules w WHERE w.business_id=b.id AND w.is_open
                   AND (w.morning_start < w.morning_end OR w.afternoon_start < w.afternoon_end)
                 ) THEN 1 ELSE 0 END AS hours,
@@ -42,6 +44,7 @@ WITH facts AS (
             AND i.used_at IS NULL AND i.revoked_at IS NULL
             AND i.expires_at > CURRENT_TIMESTAMP) AS invitations
     FROM businesses b LEFT JOIN business_settings s ON s.business_id=b.id
+    LEFT JOIN business_onboarding o ON o.business_id=b.id
 ), directory AS (
     SELECT facts.*, commercial + services + hours AS completed FROM facts
 )
