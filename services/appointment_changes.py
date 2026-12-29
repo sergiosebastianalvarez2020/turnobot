@@ -1,0 +1,87 @@
+"""Transaction-bound email outbox for appointment changes, shared by all callers."""
+
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import UTC, datetime
+from typing import Any
+
+from services.whatsapp.crypto import decrypt_secret, encrypt_secret
+
+
+def enqueue_change(
+    conn: Any,
+    business_id: int,
+    appointment_id: int,
+    kind: str,
+    previous: tuple[str, str] | None = None,
+) -> None:
+    """Never commit here: rollback must also discard the notification."""
+    settings = conn.execute(
+        "SELECT notifications_enabled FROM business_settings WHERE business_id=?", (business_id,)
+    ).fetchone()
+    if not settings or not settings[0]:
+        return
+    row = conn.execute(
+        "SELECT customer_email,service,appointment_date,appointment_time,status "
+        "FROM appointments WHERE id=? AND business_id=?",
+        (appointment_id, business_id),
+    ).fetchone()
+    if not row or not row[0]:
+        return
+    if kind == "appointment_rescheduled" and previous == (str(row[2]), str(row[3])[:5]):
+        return
+    payload = json.dumps(
+        {
+            "appointment_id": appointment_id,
+            "service": row[1],
+            "date": str(row[2]),
+            "time": str(row[3])[:5],
+            "status": row[4],
+            "previous": previous,
+        },
+        ensure_ascii=False,
+    )
+    key = "appointment-change:" + secrets.token_hex(16)
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "INSERT INTO notification_queue (business_id,channel,notification_type,destination,"
+        "payload_encrypted,idempotency_key,status,scheduled_at,created_at,updated_at) "
+        "VALUES (?,'email',?,?,?,?,'queued',?,?,?)",
+        (business_id, kind, row[0], encrypt_secret(payload), key, now, now, now),
+    )
+
+
+def dispatch_change(task: dict[str, Any]) -> tuple[bool, str | None]:
+    from services.notifications import _esc, _send_and_log_notification, notifications_enabled
+
+    if not notifications_enabled(task["business_id"]):
+        return True, "disabled"
+    data = json.loads(decrypt_secret(task["payload_encrypted"]))
+
+    def slot(day: str, hour: str) -> str:
+        return f"{day[8:10]}/{day[5:7]}/{day[:4]} a las {hour[:5]}"
+
+    when = slot(data["date"], data["time"])
+    if task["notification_type"] == "appointment_cancelled":
+        subject = "Turno cancelado"
+        text = f"Tu turno de {data['service']} del {when} fue cancelado."
+    else:
+        previous = data["previous"]
+        subject = "Turno reprogramado"
+        text = (
+            f"Tu turno de {data['service']} fue reprogramado. "
+            f"Horario anterior: {slot(*previous)}. Nuevo horario: {when}."
+        )
+    ok, reason = _send_and_log_notification(
+        data["appointment_id"],
+        task["business_id"],
+        "change:" + str(task["id"]),
+        "email",
+        task["destination"],
+        subject,
+        "<p>" + _esc(text) + "</p>",
+        text,
+    )
+    return (True, None) if ok or reason == "already_sent" else (False, reason)

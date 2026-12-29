@@ -86,10 +86,11 @@
         {% if message %}<div class="alert ok" role="status">{{ message }}</div>{% endif %}
 
         {% if appointment %}
+            {% if management_code %}<p>Código de gestión de esta reserva: <code>{{ management_code }}</code>. Guardalo en privado.</p>{% endif %}
             <table class="list">
                 <tr><td>Cliente</td><td>{{ appointment.customer_name }}</td></tr>
                 <tr><td>Servicio</td><td>{{ appointment.service }}</td></tr>
-                <tr><td>Fecha</td><td>{{ appointment.appointment_date }}</td></tr>
+                <tr><td>Fecha</td><td>{{ (appointment.appointment_date|string)[8:10] }}/{{ (appointment.appointment_date|string)[5:7] }}/{{ (appointment.appointment_date|string)[:4] }}</td></tr>
                 <tr><td>Hora</td>
                     <td>{{ appointment.appointment_time }}{% if appointment.appointment_end and appointment.appointment_end != appointment.appointment_time %} a {{ appointment.appointment_end }}{% endif %}</td></tr>
                 <tr><td>Estado</td>

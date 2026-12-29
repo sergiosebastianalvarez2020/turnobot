@@ -13,7 +13,7 @@ fresh database per case and remove it afterward. Never point this variable at a
 production database. The command refuses to run without the variable and fails
 unless PostgreSQL-backed cases actually pass.
 
-The current acceptance matrix contains 37 required test cases, including 16
+The current acceptance matrix contains 39 required test cases, including 17
 required PostgreSQL cases. A failed or skipped case, a missing test/parameter,
 an incomplete PostgreSQL subset, or any category without passing evidence makes
 the overall report fail and returns a nonzero exit code.

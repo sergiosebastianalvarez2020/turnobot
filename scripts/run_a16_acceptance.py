@@ -16,6 +16,7 @@ import psycopg
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = [
+    "tests/test_persistent_identity.py::test_change_notifications_transactional_and_retryable",
     "tests/test_persistent_identity.py::test_first_otp_then_second_booking_without_otp",
     "tests/test_persistent_identity.py::test_management_ownership_confirmation_and_tenant",
     "tests/test_persistent_identity.py::test_shared_device_session_cookies_and_forget",
@@ -32,6 +33,7 @@ TESTS = [
     "tests/visual/test_customer_identity_browser.py::test_identity_message_clears_after_auth_and_ignores_late_anonymous_refresh",
 ]
 REQUIRED_CASE_COUNTS = {
+    "test_change_notifications_transactional_and_retryable": 2,
     "test_first_otp_then_second_booking_without_otp": 2,
     "test_management_ownership_confirmation_and_tenant": 2,
     "test_shared_device_session_cookies_and_forget": 2,
@@ -47,8 +49,9 @@ REQUIRED_CASE_COUNTS = {
     "test_identity_survives_browser_and_server_restart": 3,
     "test_identity_message_clears_after_auth_and_ignores_late_anonymous_refresh": 8,
 }
-REQUIRED_POSTGRES_CASES = 16
+REQUIRED_POSTGRES_CASES = 17
 REQUIRED_POSTGRES_BY_TEST = {
+    "test_change_notifications_transactional_and_retryable": 1,
     "test_first_otp_then_second_booking_without_otp": 1,
     "test_management_ownership_confirmation_and_tenant": 1,
     "test_shared_device_session_cookies_and_forget": 1,
@@ -64,6 +67,7 @@ REQUIRED_POSTGRES_BY_TEST = {
 }
 
 CATEGORIES: dict[str, tuple[str, ...]] = {
+    "Notificaciones de cambios": ("change_notifications",),
     "OTP e identidad": ("otp", "identity", "verification", "verify", "message_clears"),
     "Reservas e idempotencia": ("booking", "reservation", "idempotency", "legal"),
     "Reprogramación y cancelación": (
@@ -129,7 +133,7 @@ def _write_preflight_failure(artifact_dir: Path, reason: str, started: float) ->
         "A-16 acceptance — FAIL",
         f"FAIL — {reason}",
         *[f"FAIL — {label}" for label in CATEGORIES],
-        "Pruebas aprobadas: 0; fallidas: 0; omitidas: 0; PostgreSQL: 0/16.",
+        "Pruebas aprobadas: 0; fallidas: 0; omitidas: 0; PostgreSQL: 0/17.",
         f"Duración: {time.perf_counter() - started:.1f}s",
         f"Artefactos: {artifact_dir}",
     ]

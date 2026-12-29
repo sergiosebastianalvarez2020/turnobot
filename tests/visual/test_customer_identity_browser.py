@@ -151,6 +151,10 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
         booking_csrf_matches = reserved.request.header_value("x-customer-csrf") == csrf.value
         assert booking_csrf_matches, "The inline reservation must send the bound CSRF nonce"
         assert reserved.status == 201 and reserved.json()["success"]
+        page.locator('.quick-action[data-message="Quiero consultar mis turnos"]').click()
+        expect(page).to_have_url(base + "/b/identity/cliente")
+        expect(page.locator("[data-customer-private]")).to_be_visible()
+
         model.assert_not_called()
         browser.close()
 

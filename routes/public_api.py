@@ -527,7 +527,7 @@ def business_api_disponibilidad(slug, fecha):
 # token de otra persona o de otro negocio): idéntico en todos los casos para
 # no revelar si el cliente o el turno existen (anti-enumeración).
 _TURNOS_VERIFICATION_ERROR = (
-    "No pudimos verificar tu consulta. Ingresá el management_token "
+    "No pudimos verificar tu consulta. Ingresá el código de gestión del enlace de confirmación "
     "que recibiste al reservar (en el enlace de gestión del turno)."
 )
 
@@ -1116,6 +1116,7 @@ def public_manage_turno(slug, token):
         error=error,
         message=message,
         loyalty=_loyalty_public_context(business_id, appointment),
+        management_code=token,
         public_frontend_config=frontend_config,
     )
 

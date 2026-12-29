@@ -2193,6 +2193,10 @@ def update_appointment_status_scoped(appointment_id, status, business_id):
                 connection.execute("ROLLBACK")
                 return False
 
+            if status == "cancelled":
+                from services.appointment_changes import enqueue_change
+
+                enqueue_change(connection, business_id, appointment_id, "appointment_cancelled")
             connection.commit()
             return True
         except Exception:
