@@ -93,7 +93,12 @@ def _has_horizontal_overflow(page) -> bool:
 
 def _capture_browser_issues(page) -> dict:
     """Capture browser issues from the first navigation onward."""
-    issues = {"console": [], "page_errors": [], "request_failures": [], "http_errors": []}
+    issues: dict[str, list[object]] = {
+        "console": [],
+        "page_errors": [],
+        "request_failures": [],
+        "http_errors": [],
+    }
 
     def handle_console(msg):
         if msg.type == "error":
@@ -152,6 +157,7 @@ def _start_flask_app():
             "FLASK_ENV": "testing",
             "SESSION_LIFETIME_SECONDS": "3600",
             "DB_BACKEND": "sqlite",
+            "PYTHON_DOTENV_DISABLED": "1",
             "DATABASE_URL": "",
             "SECRET_KEY": "test-secret-key-for-visual-tests",
             "PUBLIC_BASE_URL": "http://127.0.0.1",

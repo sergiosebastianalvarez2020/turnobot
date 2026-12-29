@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Configuración de comercios · TurnoBot</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { margin: 0; min-width: 0; background: #0b1b3a; color: #eaf4ff; font: 16px/1.5 system-ui, sans-serif; }
+        main, header { width: min(1100px, 100%); margin-inline: auto; padding-inline: 16px; }
+        .wizard-card, .wizard-step { min-width: 0; }
+    </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_onboarding.css') }}">
+    <script defer src="{{ url_for('static', filename='superadmin_onboarding.js') }}"></script>
+</head>
+<body>
+<header class="wizard-header">
+    <a class="wizard-brand" href="{{ url_for('superadmin_panel') }}">TB <span>TurnoBot · Centro de gestión</span></a>
+    <a class="wizard-back" href="{{ url_for('superadmin_panel') }}">Volver a comercios</a>
+</header>
+<main>
+    <div class="wizard-intro">
+        <p class="eyebrow">Alta y configuración asistida</p>
+        <h1>{{ 'Nuevo comercio' if new else state.name }}</h1>
+        <p>Completá cada etapa y guardá el progreso. La página pública se habilita únicamente al confirmar la publicación.</p>
+    </div>
+    {% if error %}<p class="wizard-alert" role="alert">{{ error }}</p>{% endif %}
+    {% if message %}<p class="wizard-success" role="status">{{ message }}</p>{% endif %}
+    <nav class="wizard-steps" aria-label="Pasos de configuración">
+        {% set names = ['Datos comerciales', 'Modalidad', 'Identidad visual', 'Servicios y recursos', 'Horarios y reservas', 'Administrador', 'Revisión'] %}
+        {% for name in names %}
+            {% if new %}
+                <span class="wizard-step {{ 'current' if loop.index == step }}" {% if loop.index == step %}aria-current="step"{% endif %}><b>{{ loop.index }}</b> {{ name }}</span>
+            {% else %}
+                <a class="wizard-step {{ 'current' if loop.index == step }}" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=loop.index) }}" {% if loop.index == step %}aria-current="step"{% endif %}><b>{{ loop.index }}</b> {{ name }}</a>
+            {% endif %}
+        {% endfor %}
+    </nav>
+    <section class="wizard-card" aria-labelledby="step-title">
+        {% if step == 1 %}
+        <h2 id="step-title">1. Datos comerciales</h2>
+        <p class="wizard-hint">El enlace se sugiere a partir del nombre y podés editarlo antes de guardar.</p>
+        <form method="post" action="{{ url_for('superadmin_onboarding_new') if new else url_for('superadmin_onboarding_save', business_id=state.id) }}" class="wizard-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if new %}<input type="hidden" name="creation_key" value="{{ creation_key }}">{% else %}<input type="hidden" name="step" value="1">{% endif %}
+            <label>Nombre del comercio <input id="business-name" name="name" maxlength="120" required value="{{ state.name or '' }}" autocomplete="organization"></label>
+            <label>Rubro <input name="business_type" maxlength="80" required value="{{ state.business_type or '' }}"></label>
+            <label class="span-all">Descripción <textarea name="description" maxlength="1000" rows="3">{{ state.description or '' }}</textarea></label>
+            <label>Localidad <input name="locality" maxlength="120" value="{{ state.locality or '' }}"></label>
+            <label>Dirección <input name="address" maxlength="240" value="{{ state.address or '' }}"></label>
+            <label>Email de contacto <input name="contact_email" type="email" maxlength="254" value="{{ state.contact_email or '' }}"></label>
+            <label>Teléfono de contacto <input name="contact_phone" type="tel" maxlength="40" value="{{ state.contact_phone or '' }}"></label>
+            <label>Enlace público <span class="field-prefix">/b/</span><input id="business-slug" name="slug" maxlength="120" pattern="[a-z0-9]+(-[a-z0-9]+)*" required value="{{ state.slug or '' }}" {% if not new and not state.pending %}readonly{% endif %}></label>
+            <label>Nombre del responsable <input name="responsible_name" maxlength="120" required value="{{ state.responsible_name or '' }}"></label>
+            <label>Email del responsable <input name="owner_email" type="email" maxlength="254" required value="{{ state.owner_email or '' }}" {% if not new %}readonly{% endif %}></label>
+            <div class="wizard-actions span-all">
+                {% if not new %}<a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=2) }}">Siguiente</a>{% endif %}
+                <button class="button primary" type="submit">{{ 'Crear borrador y seguir' if new else 'Guardar y seguir' }}</button>
+                {% if not new %}<button class="button secondary" name="action" value="later">Guardar y continuar después</button>{% endif %}
+            </div>
+        </form>
+        {% elif step == 2 %}
+        <h2 id="step-title">2. Modalidad de configuración</h2>
+        <p class="wizard-hint">Podés cambiar la modalidad más adelante. Ninguna opción publica el comercio automáticamente.</p>
+        <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="2">
+            <div class="choice-grid">
+                <label class="choice"><input type="radio" name="mode" value="self" {% if state.mode == 'self' %}checked{% endif %} required><strong>Autogestión</strong><span>El responsable termina de configurar su comercio cuando acepte personalmente la invitación.</span></label>
+                <label class="choice"><input type="radio" name="mode" value="assisted" {% if state.mode == 'assisted' %}checked{% endif %}><strong>Asistida</strong><span>El superadministrador prepara servicios, identidad visual y agenda inicial.</span></label>
+            </div>
+            <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=1) }}">Atrás</a><button class="button primary">Guardar y seguir</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div>
+        </form>
+        {% elif step == 3 %}
+        <h2 id="step-title">3. Identidad visual</h2>
+        <p class="wizard-hint">El editor existente permite cargar logo, portada y favicon, ajustar colores y textos y ver la presentación móvil y de escritorio. Los cambios de campos bloqueados quedan auditados.</p>
+        <p class="wizard-status">{{ 'Identidad visual personalizada' if state.visual_saved else 'Diseño predeterminado listo para personalizar' }}</p>
+        <a class="button primary" href="{{ url_for('superadmin_visual_identity_detail', business_id=state.id) }}">Abrir editor visual</a>
+        <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="3">
+            <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=2) }}">Atrás</a><button class="button primary">Siguiente</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div>
+        </form>
+        {% elif step == 4 %}
+        <h2 id="step-title">4. Servicios y recursos</h2>
+        <p class="wizard-hint">Los recursos pueden representar profesionales, empleados, canchas u otros elementos reservables. Desactivar un elemento conserva la historia de turnos.</p>
+        <div class="wizard-columns">
+            <div><h3>Servicios</h3>
+                {% for item in state.services %}
+                <form class="item-form" method="post" action="{{ url_for('superadmin_onboarding_service', business_id=state.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="service_id" value="{{ item.id }}">
+                    <label>Nombre <input name="name" value="{{ item.name }}" maxlength="120" required></label>
+                    <label>Precio <input name="price" type="number" min="0" max="99999999.99" step="0.01" value="{{ item.price }}" required></label>
+                    <label>Duración (min) <input name="duration" type="number" min="5" max="1440" value="{{ item.duration }}" required></label>
+                    <label>Descripción <input name="description" maxlength="500" value="{{ item.description or '' }}"></label>
+                    <label class="check"><input name="active" type="checkbox" {% if item.active %}checked{% endif %}> Activo</label>
+                    <div class="item-actions"><button class="button primary">Guardar</button><button class="button danger" name="action" value="remove" formnovalidate>Eliminar o desactivar</button></div>
+                </form>
+                {% endfor %}
+                <form class="item-form" method="post" action="{{ url_for('superadmin_onboarding_service', business_id=state.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <h4>Agregar servicio</h4>
+                    <label>Nombre <input name="name" maxlength="120" required></label><label>Precio <input name="price" type="number" min="0" max="99999999.99" step="0.01" required></label><label>Duración (min) <input name="duration" type="number" min="5" max="1440" required></label><label>Descripción <input name="description" maxlength="500"></label>
+                    <input name="active" type="hidden" value="on"><button class="button primary">Agregar servicio</button>
+                </form>
+            </div>
+            <div><h3>Recursos</h3>
+                {% for item in state.resources %}
+                <form class="item-form" method="post" action="{{ url_for('superadmin_onboarding_resource', business_id=state.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="resource_id" value="{{ item.id }}">
+                    <label>Nombre <input name="name" value="{{ item.name }}" maxlength="120" required></label><label class="check"><input name="active" type="checkbox" {% if item.active %}checked{% endif %}> Activo</label>
+                    <div class="item-actions"><button class="button primary">Guardar</button><button class="button danger" name="action" value="remove" formnovalidate>Desactivar</button></div>
+                </form>
+                {% endfor %}
+                <form class="item-form" method="post" action="{{ url_for('superadmin_onboarding_resource', business_id=state.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><h4>Agregar recurso</h4>
+                    <label>Nombre <input name="name" maxlength="120" required></label><input name="active" type="hidden" value="on"><button class="button primary">Agregar recurso</button>
+                </form>
+            </div>
+        </div>
+        <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="4"><div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=3) }}">Atrás</a><button class="button primary">Siguiente</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div></form>
+        {% elif step == 5 %}
+        <h2 id="step-title">5. Horarios y reservas</h2>
+        <p class="wizard-hint">Revisá los horarios iniciales. Los descansos se definen entre el primer y el segundo tramo. La duración y separación entre turnos pueden ajustarse desde la configuración operativa.</p>
+        <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="5">
+            <div class="wizard-form booking-rules"><label>Duración base del turno (min) <input type="number" name="slot_duration" min="1" max="1440" value="{{ state.slot_duration }}" required></label><label>Intervalo entre turnos (min) <input type="number" name="break_between_slots" min="0" max="1440" value="{{ state.break_between_slots }}" required></label></div>
+            {% set days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'] %}
+            <div class="schedule-list">
+                {% for item in state.schedules %}
+                <fieldset class="schedule-row"><legend>{{ days[item.day_of_week] }}</legend>
+                    <label class="check"><input type="checkbox" name="open_{{ item.day_of_week }}" {% if item.is_open %}checked{% endif %}> Abierto</label>
+                    <label>Desde <input type="time" name="morning_start_{{ item.day_of_week }}" value="{{ (item.morning_start|string)[:5] if item.morning_start else '' }}"></label>
+                    <label>Hasta <input type="time" name="morning_end_{{ item.day_of_week }}" value="{{ (item.morning_end|string)[:5] if item.morning_end else '' }}"></label>
+                    <label>Desde <input type="time" name="afternoon_start_{{ item.day_of_week }}" value="{{ (item.afternoon_start|string)[:5] if item.afternoon_start else '' }}"></label>
+                    <label>Hasta <input type="time" name="afternoon_end_{{ item.day_of_week }}" value="{{ (item.afternoon_end|string)[:5] if item.afternoon_end else '' }}"></label>
+                </fieldset>
+                {% endfor %}
+            </div>
+            <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=4) }}">Atrás</a><button class="button primary">Guardar y seguir</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div>
+        </form>
+        {% elif step == 6 %}
+        <h2 id="step-title">6. Administrador del comercio</h2>
+        <p>Responsable: <strong>{{ state.responsible_name or 'Pendiente de completar' }}</strong> · {{ state.owner_email }}</p>
+        <p class="wizard-hint">La invitación usa un enlace de un solo uso. El responsable define su contraseña y acepta personalmente los términos vigentes. Para un comercio nuevo se envía al publicar; para uno ya publicado, al guardar este paso.</p>
+        <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="6">
+            <div class="wizard-form owner-fields"><label>Nombre del responsable <input name="responsible_name" maxlength="120" value="{{ state.responsible_name or '' }}" required></label><label>Email del responsable <input name="owner_email" type="email" maxlength="254" value="{{ state.owner_email or '' }}" {% if state.owner_email %}readonly{% endif %} required></label></div>
+            <div class="choice-grid">
+                <label class="choice"><input type="radio" name="invitation" value="send" {% if state.invite_on_publish is none or state.invite_on_publish %}checked{% endif %}><strong>Enviar al publicar</strong><span>El responsable recibe un enlace seguro cuando confirmes la publicación.</span></label>
+                <label class="choice"><input type="radio" name="invitation" value="later" {% if state.invite_on_publish is not none and not state.invite_on_publish %}checked{% endif %}><strong>Posponer</strong><span>Podrás generar la invitación desde la ficha del comercio.</span></label>
+            </div>
+            <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=5) }}">Atrás</a><button class="button primary">Guardar y seguir</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div>
+        </form>
+        {% elif step == 7 %}
+        <h2 id="step-title">7. Revisión y publicación</h2>
+        <div class="summary-grid">
+            <div><h3>Comercio</h3><p>{{ state.name }} · {{ state.business_type }}</p><p>{{ state.locality or 'Localidad pendiente' }} · {{ state.address or 'Dirección pendiente' }}</p><p>{{ state.description or 'Sin descripción' }}</p></div>
+            <div><h3>Responsable</h3><p>{{ state.responsible_name or 'Pendiente' }} · {{ state.owner_email }}</p><p>Modalidad: {{ 'Autogestión' if state.mode == 'self' else 'Asistida' }}</p><p>Invitación: {{ 'Enviar al publicar' if state.invite_on_publish is none or state.invite_on_publish else 'Pospuesta' }}</p></div>
+            <div><h3>Configuración</h3><p>{{ state.services | length }} servicios · {{ state.resources | length }} recursos</p><p>{{ state.schedules | selectattr('is_open') | list | length }} días abiertos</p><p>{{ 'Identidad personalizada' if checks.visual else 'Identidad predeterminada' }}</p></div>
+        </div>
+        <div class="checklist" aria-label="Requisitos de publicación">
+            <h3>Estado real</h3>
+            <p>{{ '✓' if checks.basic else 'Pendiente:' }} Datos comerciales y responsable</p>
+            <p>{{ '✓' if checks.services else 'Pendiente:' }} Servicio activo</p>
+            <p>{{ '✓' if checks.hours else 'Pendiente:' }} Horarios revisados y día abierto</p>
+            <p>{{ '✓' if checks.visual else 'Opcional:' }} Identidad visual personalizada</p>
+            <p><strong>Preparación para publicar:</strong> {{ 'Lista' if checks.ready else 'Incompleta' }}{% if state.mode == 'self' %}. En autogestión, el responsable debe abrir horarios y cargar servicios antes de recibir reservas.{% endif %}</p>
+            <p><strong>Validación operativa:</strong> {{ 'Responsable activo' if checks.operational else 'Requiere aceptación del responsable' }}</p>
+        </div>
+        {% if state.active and not state.pending %}
+            <p class="wizard-success">Comercio publicado.</p><p><a href="{{ public_business_url }}" target="_blank" rel="noopener">Abrir página pública</a></p>
+            {% if qr_code %}<img class="wizard-qr" src="{{ qr_code }}" width="132" height="132" alt="Código QR del enlace público de {{ state.name }}">{% endif %}
+        {% else %}
+            <p class="wizard-hint">Vista previa: <a href="{{ url_for('superadmin_visual_identity_detail', business_id=state.id) }}">abrir editor visual</a>. El enlace {{ public_business_url }} y su QR estarán disponibles para compartir al publicar.</p>
+            <form method="post" action="{{ url_for('superadmin_onboarding_publish', business_id=state.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label class="check"><input type="checkbox" name="confirm" value="publish" required> Confirmo que revisé la configuración y quiero publicar el comercio{% if state.mode == 'assisted' %} con reservas disponibles{% else %}; las reservas quedarán cerradas hasta completar servicios y horarios{% endif %}.</label>
+                <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=6) }}">Atrás</a><button class="button primary" {% if not checks.ready %}disabled{% endif %}>Publicar comercio</button><a class="button secondary" href="{{ url_for('superadmin_negocios_detalle', business_id=state.id) }}">Continuar después</a></div>
+            </form>
+        {% endif %}
+        {% endif %}
+    </section>
+</main>
+</body>
+</html>

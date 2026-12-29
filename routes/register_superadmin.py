@@ -34,6 +34,7 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes import superadmin_onboarding
     from routes.ai_monitoring import monitoring
     from routes.customer_identity_admin import register as register_customer_identity
 
@@ -79,6 +80,30 @@ def register(app):
         view_func=superadmin_negocios_crear,
         methods=["POST"],
     )
+    app.add_url_rule(
+        "/superadmin/negocios/nuevo",
+        endpoint="superadmin_onboarding_new",
+        view_func=superadmin_onboarding.new_business,
+        methods=["GET", "POST"],
+    )
+    app.add_url_rule(
+        "/superadmin/negocios/<int:business_id>/configurar",
+        endpoint="superadmin_onboarding_detail",
+        view_func=superadmin_onboarding.detail,
+        methods=["GET"],
+    )
+    for suffix, endpoint, view in (
+        ("guardar", "superadmin_onboarding_save", superadmin_onboarding.save),
+        ("servicio", "superadmin_onboarding_service", superadmin_onboarding.service),
+        ("recurso", "superadmin_onboarding_resource", superadmin_onboarding.resource),
+        ("publicar", "superadmin_onboarding_publish", superadmin_onboarding.publish),
+    ):
+        app.add_url_rule(
+            f"/superadmin/negocios/<int:business_id>/configurar/{suffix}",
+            endpoint=endpoint,
+            view_func=view,
+            methods=["POST"],
+        )
     app.add_url_rule(
         "/superadmin/negocios/<int:business_id>",
         endpoint="superadmin_negocios_detalle",
