@@ -218,6 +218,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_management.css') }}">
 </head>
 <body>
     <div class="topbar">
@@ -236,21 +237,26 @@
         </div>
     </div>
 
-    <nav class="menu">
-        <a class="menu-link" href="/superadmin/clientes">Identidad de clientes</a>
-        <a class="menu-link" href="/superadmin/ia/monitoreo">Monitoreo y rendimiento IA</a>
+    <nav class="menu" aria-label="Navegaci&#243;n de plataforma">
+        <div class="management-nav-group" role="group" aria-label="Comercios">
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'businesses' else '' }}" href="/superadmin">Negocios</a>
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'visual_identity' else '' }}" href="/superadmin/identidad">Identidad visual</a>
+        <a class="menu-link" href="/superadmin/clientes">Identidad de clientes</a>
+        </div>
+        <div class="management-nav-group" role="group" aria-label="Operaciones de plataforma">
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'audit' else '' }}" href="/superadmin/auditoria">Auditoría</a>
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'ia' else '' }}" href="/superadmin/ia">Inteligencia Artificial</a>
+        <a class="menu-link" href="/superadmin/ia/monitoreo">Monitoreo y rendimiento IA</a>
+        </div>
     </nav>
 
-    <div class="container">
+    <main class="container management-panel">
         {% if message %}<div class="message">{{ message }}</div>{% endif %}
         {% if error %}<div class="error">{{ error }}</div>{% endif %}
 
         {% if (section or 'businesses') == 'businesses' %}
-        <div class="card">
+        {% include "superadmin_directory.html" %}
+        <div class="card" id="business-create">
             <h2 class="card-title">Crear negocio (solicitud de alta)</h2>
             <form method="POST" action="/superadmin/negocios/crear" class="form-inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -272,69 +278,14 @@
                 El negocio se registra PENDIENTE DE APROBACIÓN y el solicitante recibe
                 una confirmación por email. Al aprobarlo, el owner recibe el enlace
                 único (vigencia {{ platform_lifetime or '' }} h) para definir su
-                contraseña, y recién ahí el negocio queda activo.
+                contraseña. La aprobación activa la página pública del negocio.
             </p>
         </div>
 
-        <div class="card">
-            <h2 class="card-title">Negocios</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Nombre</th>
-                        <th>Slug</th>
-                        <th>Owner</th>
-                        <th>Estado</th>
-                        <th>Creado</th>
-                        <th>Acciones</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for b in businesses %}
-                    <tr>
-                        <td>{{ b["id"] }}</td>
-                        <td><a href="/superadmin/negocios/{{ b['id'] }}" style="color:#86EFAC;text-decoration:none;">{{ b["name"] }}</a></td>
-                        <td>{{ b["slug"] }}</td>
-                        <td>{{ b.get("owner_email") or "—" }}</td>
-                        <td>
-                            {% if b["pending"] %}
-                            <span class="pill pill-pending">Pendiente</span>
-                            {% elif b["active"] %}
-                            <span class="pill pill-active">Activo</span>
-                            {% else %}
-                            <span class="pill pill-inactive">Suspendido</span>
-                            {% endif %}
-                        </td>
-                        <td class="muted">{{ b.get("created_at", "") }}</td>
-                        <td>
-                            {% if b["pending"] %}
-                            <form method="POST" action="/superadmin/negocios/{{ b['id'] }}/aprobar">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <button type="submit" class="btn btn-success">Aprobar</button>
-                            </form>
-                            {% elif b["active"] %}
-                            <form method="POST" action="/superadmin/negocios/{{ b['id'] }}/desactivar">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <button type="submit" class="btn btn-danger">Suspender</button>
-                            </form>
-                            {% else %}
-                            <form method="POST" action="/superadmin/negocios/{{ b['id'] }}/activar">
-                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <button type="submit" class="btn btn-success">Activar</button>
-                            </form>
-                            {% endif %}
-                        </td>
-                    </tr>
-                    {% else %}
-                    <tr><td colspan="7" class="muted">No hay negocios.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
         {% elif section == 'business_detail' %}
+        <p><a class="management-back" href="{{ url_for('superadmin_panel') }}">Volver a comercios</a></p>
         <div class="card">
-            <h2 class="card-title">{{ business["name"] }} <span class="muted">/b/{{ business["slug"] }}</span></h2>
+            <h1 class="card-title">{{ business["name"] }} <span class="muted">/b/{{ business["slug"] }}</span></h1>
             <p class="muted">ID {{ business["id"] }} · Creado {{ business.get("created_at", "") }}</p>
             {% if business["pending"] %}
             <span class="pill pill-pending">Pendiente de aprobación</span>
@@ -344,7 +295,6 @@
             <span class="pill pill-inactive">Suspendido</span>
             {% endif %}
             <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap;">
-                <a class="btn btn-light" href="/b/{{ business['slug'] }}">Ver sitio público</a>
                 {% if business["pending"] %}
                 <form method="POST" action="/superadmin/negocios/{{ business['id'] }}/aprobar">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -364,26 +314,27 @@
             </div>
         </div>
 
+        {% include "superadmin_business_overview.html" %}
         {% if public_business_url %}
         <div class="card">
             <h2 class="card-title">Enlace público del comercio</h2>
             <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin-top:12px;">
-                <div style="flex:1; min-width:280px;">
-                    <label style="font-size:11px; font-weight:700; color:#9DB4D6; text-transform:uppercase; letter-spacing:.8px;">URL pública</label>
+                <div class="management-public">
+                    <label for="public-url-input" style="font-size:11px; font-weight:700; color:#9DB4D6; text-transform:uppercase; letter-spacing:.8px;">URL pública</label>
                     <input type="text" id="public-url-input" value="{{ public_business_url }}" readonly
                            style="width:100%; padding:11px 14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); border-radius:10px; color:#fff; font-family:'DM Sans',sans-serif; font-size:14px;">
                 </div>
-                <button type="button" class="btn btn-primary" onclick="copyPublicUrl()">Copiar enlace</button>
-                <a class="btn btn-light" href="{{ public_business_url }}" target="_blank" rel="noopener">Abrir en nueva pestaña</a>
+                {% if qr_code %}<img class="management-qr" src="{{ qr_code }}" alt="C&#243;digo QR del enlace p&#250;blico">{% endif %}
+                <button type="button" class="btn btn-primary" onclick="copyPublicUrl(this)">Copiar enlace</button>
+                {% if business.active and not business.pending %}<a class="btn btn-light" href="{{ public_business_url }}" target="_blank" rel="noopener">Ver p&#225;gina p&#250;blica</a>{% else %}<p class="muted">La p&#225;gina p&#250;blica est&#225; disponible para comercios activos y aprobados.</p>{% endif %}
             </div>
             <p class="muted" style="margin-top:8px;">Este es el enlace permanente que los clientes usan para reservar turnos. Compártelo en redes sociales, WhatsApp o tu sitio web.</p>
         </div>
         <script>
-        function copyPublicUrl() {
+        function copyPublicUrl(btn) {
             const input = document.getElementById('public-url-input');
             input.select();
             document.execCommand('copy');
-            const btn = event.target;
             const original = btn.textContent;
             btn.textContent = '¡Copiado!';
             btn.style.background = '#16a34a';
@@ -404,20 +355,20 @@
         {% endif %}
 
         <div class="card">
-            <h2 class="card-title">Miembros</h2>
-            <table>
+            <h2 class="card-title">Responsable y administradores</h2>
+            {% set owner = members | selectattr('role_name', 'equalto', 'owner') | first %}
+            <p>Responsable: {{ owner.email if owner else 'Sin asignar' }}</p>
+            <div class="management-table" tabindex="0" role="region" aria-label="Datos del comercio"><table>
                 <thead>
                     <tr>
-                        <th>ID</th>
                         <th>Email</th>
                         <th>Rol</th>
                         <th>Activo</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for m in members %}
+                    {% for m in members if m.role_name in ("owner", "admin") %}
                     <tr>
-                        <td>{{ m["user_id"] }}</td>
                         <td>{{ m["email"] }}</td>
                         <td>{{ m.get("role_name") or "" }}</td>
                         <td>
@@ -429,47 +380,43 @@
                         </td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="4" class="muted">Sin miembros.</td></tr>
+                    <tr><td colspan="3" class="muted">Sin miembros.</td></tr>
                     {% endfor %}
                 </tbody>
-            </table>
+            </table></div>
         </div>
 
         <div class="card">
             <h2 class="card-title">Invitaciones</h2>
             {% set owner = members | selectattr('role_name', 'equalto', 'owner') | list | first %}
-            {% if owner and not owner["active"] %}
+            {% if owner and not owner["active"] and not business.pending %}
             <form method="POST" action="/superadmin/negocios/{{ business['id'] }}/reinviar">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="btn btn-primary">Generar nueva invitación para {{ owner["email"] }}</button>
             </form>
             {% endif %}
-            <table style="margin-top:14px;">
+            <div class="management-table" tabindex="0" role="region" aria-label="Datos del comercio"><table style="margin-top:14px;">
                 <thead>
                     <tr>
-                        <th>ID</th>
                         <th>Email</th>
                         <th>Rol</th>
-                        <th>Creada</th>
                         <th>Vence</th>
-                        <th>Usada</th>
+                        <th>Estado</th>
                     </tr>
                 </thead>
                 <tbody>
                     {% for inv in invitations %}
                     <tr>
-                        <td>{{ inv["id"] }}</td>
                         <td>{{ inv["email"] }}</td>
                         <td>{{ inv["role_name"] }}</td>
-                        <td class="muted">{{ inv.get("created_at", "") }}</td>
                         <td class="muted">{{ inv["expires_at"] }}</td>
-                        <td>{% if inv["used_at"] %}<span class="pill pill-active">Usada</span>{% else %}<span class="pill pill-inactive">Pendiente</span>{% endif %}</td>
+                        <td>{{ inv.state }}</td>
                     </tr>
                     {% else %}
-                    <tr><td colspan="6" class="muted">Sin invitaciones.</td></tr>
+                    <tr><td colspan="4" class="muted">Sin invitaciones.</td></tr>
                     {% endfor %}
                 </tbody>
-            </table>
+            </table></div>
         </div>
         {% elif section == 'visual_identity' %}
         <div class="card">
@@ -910,6 +857,6 @@
             {% endif %}
         </div>
         {% endif %}
-    </div>
+    </main>
 </body>
 </html>

@@ -1,0 +1,44 @@
+{% set labels = dict(active='Activos', inactive='Inactivos', pending='Pendientes de aprobación', incomplete='Configuración incompleta', invited='Invitaciones pendientes') %}
+<header class="management-header">
+    <div><h1>Centro de gestión</h1><p class="muted">Comercios, configuración y actividad de TurnoBot</p></div>
+    <a class="btn btn-light" href="#business-create">Registrar comercio</a>
+</header>
+<div class="management-indicators" aria-label="Indicadores de la plataforma">
+    {% for key, label in labels.items() %}
+    <a href="{{ url_for('superadmin_panel', status=key) }}"><strong>{{ indicators[key] }}</strong><span>{{ label }}</span></a>
+    {% endfor %}
+</div>
+<section class="card" aria-labelledby="directory-title">
+    <h2 id="directory-title" class="card-title">Comercios</h2>
+    <form method="get" action="{{ url_for('superadmin_panel') }}" class="form-inline management-filters">
+        <div class="field"><label for="directory-query">Nombre o slug</label><input id="directory-query" name="q" maxlength="120" type="search" value="{{ query }}"></div>
+        <div class="field"><label for="directory-status">Estado</label><select id="directory-status" name="status">
+            <option value="">Todos</option>
+            {% for key, label in filters.items() %}<option value="{{ key }}" {% if state == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></div>
+        <div class="field"><label for="directory-sort">Orden</label><select id="directory-sort" name="sort">
+            {% for key, label in [('name', 'Nombre'), ('recent', 'Más recientes'), ('progress', 'Menor progreso')] %}
+            <option value="{{ key }}" {% if sort == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select></div>
+        <button class="btn btn-primary" type="submit">Aplicar filtros</button>
+        {% if query or state %}<a class="btn btn-light" href="{{ url_for('superadmin_panel') }}">Limpiar</a>{% endif %}
+    </form>
+    <p class="muted directory-count">{{ count }} comercios · Página {{ page }} de {{ pages }}</p>
+    <ul class="management-list">
+        {% for b in businesses %}
+        <li>
+            <div><a href="{{ url_for('superadmin_negocios_detalle', business_id=b.id) }}">{{ b.name }}</a><p class="muted">/b/{{ b.slug }}</p></div>
+            <span class="pill pill-{{ b.status }}">{{ statuses[b.status] }}</span>
+            <span>{{ b.completed }}/{{ total_steps }} requisitos de configuración</span>
+            {% if b.invitations %}<span>{{ b.invitations }} invitaciones pendientes</span>{% endif %}
+        </li>
+        {% else %}<li>No hay comercios para estos filtros.</li>{% endfor %}
+    </ul>
+    {% if pages > 1 %}
+    <nav class="management-actions" aria-label="Paginación de comercios">
+        {% if page > 1 %}<a class="btn btn-light" href="{{ url_for('superadmin_panel', q=query, status=state, sort=sort, page=page-1) }}">Anterior</a>{% endif %}
+        {% if page < pages %}<a class="btn btn-light" href="{{ url_for('superadmin_panel', q=query, status=state, sort=sort, page=page+1) }}">Siguiente</a>{% endif %}
+    </nav>
+    {% endif %}
+</section>

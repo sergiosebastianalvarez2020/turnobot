@@ -1,0 +1,45 @@
+<section class="management-grid" aria-label="Resumen del comercio">
+    <div class="card">
+        <h2 class="card-title">Progreso de configuración</h2>
+        <p>{{ setup.completed }} de {{ total_steps }} requisitos completados</p>
+        <progress value="{{ setup.completed }}" max="{{ total_steps }}" aria-label="Progreso de configuración"></progress>
+        <ul class="management-checks">{% for label, done in checks %}<li>{{ label }} · {{ 'Completo' if done else 'Pendiente' }}</li>{% endfor %}</ul>
+    </div>
+    <div class="card">
+        <h2 class="card-title">Identidad visual</h2>
+        <p>Tema {{ visual_preset }} · {{ lock_count }} opciones bloqueadas</p>
+        <div class="management-actions"><a class="btn btn-light" href="{{ url_for('superadmin_visual_identity_detail', business_id=business.id) }}">Editar identidad y bloqueos</a></div>
+    </div>
+    <div class="card">
+        <h2 class="card-title">Actividad general</h2>
+        <p>{{ activity.appointments }} turnos registrados</p>
+        {% if activity.latest %}<p class="muted">Última reserva registrada el {{ activity.latest }}</p>{% endif %}
+    </div>
+    <div class="card">
+        <h2 class="card-title">Auditoría del comercio</h2>
+        <ul class="management-checks">
+            {% for entry in business_audit %}<li>{{ entry.action | replace('_', ' ') }} · {{ entry.created_at }}{% if entry.visual_detail %}<br>{{ entry.visual_detail }}{% endif %}</li>
+            {% else %}<li>Sin acciones registradas.</li>{% endfor %}
+        </ul>
+    </div>
+</section>
+<section class="management-grid" aria-label="Configuración operativa">
+    <div class="card">
+        <h2 class="card-title">Servicios</h2>
+        <ul class="management-checks">{% for service in services %}<li>{{ service.name }} · {{ service.duration }} min · {{ 'Activo' if service.active else 'Inactivo' }}</li>{% else %}<li>Sin servicios.</li>{% endfor %}</ul>
+    </div>
+    <div class="card">
+        <h2 class="card-title">Horarios</h2>
+        {% set days = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'] %}
+        <ul class="management-checks">
+            {% for slot in schedules %}<li>{{ days[slot.day_of_week] }} · {% if slot.is_open %}
+                {% if slot.morning_start and slot.morning_end %}{{ (slot.morning_start|string)[:5] }}–{{ (slot.morning_end|string)[:5] }}{% endif %}
+                {% if slot.afternoon_start and slot.afternoon_end %} {{ (slot.afternoon_start|string)[:5] }}–{{ (slot.afternoon_end|string)[:5] }}{% endif %}
+            {% else %}Cerrado{% endif %}</li>{% else %}<li>Sin horarios configurados.</li>{% endfor %}
+        </ul>
+    </div>
+    <div class="card">
+        <h2 class="card-title">Recursos</h2>
+        <ul class="management-checks">{% for resource in resources %}<li>{{ resource.name }} · {{ 'Activo' if resource.active else 'Inactivo' }}</li>{% else %}<li>Sin recursos configurados.</li>{% endfor %}</ul>
+    </div>
+</section>
