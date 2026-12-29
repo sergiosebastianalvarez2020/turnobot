@@ -337,7 +337,9 @@ def test_identity_survives_browser_and_server_restart(identity_env, width, tmp_p
         violations = page.evaluate(
             "async()=> (await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}})).violations"
         )
-        assert not violations, [(v["id"], v["impact"]) for v in violations]
+        assert not violations, [
+            (v["id"], n["target"], n["failureSummary"]) for v in violations for n in v["nodes"]
+        ]
         assert not errors
         page.goto(base + "/b/identity/reservar")
         expect(page.locator("#email")).to_have_value("synthetic@example.test")

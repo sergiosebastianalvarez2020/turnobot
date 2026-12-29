@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from services.whatsapp.crypto import decrypt_secret, encrypt_secret
+from services.whatsapp.crypto import decrypt_secret, encrypt_secret, is_configured
+
+logger = logging.getLogger(__name__)
 
 
 def enqueue_change(
@@ -31,6 +34,9 @@ def enqueue_change(
     if not row or not row[0]:
         return
     if kind == "appointment_rescheduled" and previous == (str(row[2]), str(row[3])[:5]):
+        return
+    if not is_configured():
+        logger.warning("Appointment change email skipped: queue encryption is not configured")
         return
     payload = json.dumps(
         {
