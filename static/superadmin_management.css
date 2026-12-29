@@ -7,7 +7,8 @@
 .management-indicators strong{font-size:1.6rem}
 .management-indicators span{font-size:.875rem}
 .management-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))}
-.management-grid .card{margin:0;min-width:0;overflow-wrap:anywhere}
+.management-panel .card{min-width:0;overflow-wrap:anywhere}
+.management-grid .card{margin:0}
 .management-list{list-style:none}
 .management-list li{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #436187}
 .management-list li>div{flex:1 1 170px;min-width:0;overflow-wrap:anywhere}
@@ -15,10 +16,9 @@
 .management-checks{padding-left:1.25rem;margin-top:10px}
 .management-checks li+li{margin-top:5px}
 .management-actions,.directory-count{margin-top:12px}
-.management-table{overflow-x:auto}
-.management-table table{min-width:420px}
-.management-qr{width:132px;height:132px;border-radius:8px}
+.management-qr{inline-size:132px;max-inline-size:100%;block-size:auto;border-radius:8px}
 .management-public{min-width:0;flex:1 1 220px}
+.management-locks{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:8px;margin:12px 0 18px}
 .management-panel .btn-primary,.menu-link.active{background:#174caf}
 .management-panel :focus-visible,.menu :focus-visible{outline:3px solid #a8d8ff;outline-offset:3px}
 .management-panel progress{width:100%;accent-color:#86efac}
