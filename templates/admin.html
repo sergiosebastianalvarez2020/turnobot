@@ -18,6 +18,10 @@
 
     <link rel="stylesheet"
           href="{{ url_for('static', filename='visual_identity.css') }}">
+    {% if delegated_mode %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='delegated_management.css') }}">
+    <style>.delegated-banner{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;min-width:0;overflow-wrap:anywhere}</style>
+    {% endif %}
 
     <script defer src="{{ url_for('static', filename='visual_identity.js') }}"></script>
 
@@ -52,6 +56,18 @@
 
 
             <nav>
+                {% if delegated_mode %}
+                <a href="#compartir" class="nav-item">Enlace y QR</a>
+                <a href="#configuracion" class="nav-item">Configuración</a>
+                <a href="#identidad" class="nav-item">Identidad visual</a>
+                <a href="#horarios" class="nav-item">Horarios</a>
+                <a href="#servicios" class="nav-item">Servicios</a>
+                <a href="#recursos" class="nav-item">Recursos</a>
+                <form method="POST" action="{{ url_for('superadmin_delegate_stop') }}" class="nav-item-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-item">Volver al superadministrador</button>
+                </form>
+                {% else %}
 <a href="{{ admin_prefix }}/clientes">Identidad de clientes</a>
 
 
@@ -108,6 +124,7 @@
                     </button>
                 </form>
 
+                {% endif %}
             </nav>
 
 
@@ -130,6 +147,15 @@
              ===================================================== -->
 
         <main class="main-content" id="main-content" aria-live="polite">
+            {% if delegated_mode %}
+            <div class="delegated-banner" role="status">
+                <strong>Modo gestión asistida · {{ delegated_business.name }}</strong>
+                <form method="POST" action="{{ url_for('superadmin_delegate_stop') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit">Volver al superadministrador</button>
+                </form>
+            </div>
+            {% endif %}
 
 
             <!-- HEADER -->
@@ -263,7 +289,7 @@
                             <span>WhatsApp</span>
                         </a>
 
-                        <button type="button" class="share-btn share-btn-qr" onclick="downloadQRCode()" aria-label="Descargar código QR">
+                        <button type="button" class="share-btn share-btn-qr" onclick="downloadQRCode()">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                             <span>Descargar QR</span>
                         </button>
@@ -292,7 +318,8 @@
 
              {% if not smtp_configured %}
 
-             <section class="settings-card" aria-labelledby="smtp-title">
+             {% if not delegated_mode %}
+<section class="settings-card" aria-labelledby="smtp-title">
 
                  <div class="section-header">
                      <div>
@@ -358,6 +385,7 @@
                  </div>
 
              </section>
+{% endif %}
 
              {% endif %}
 
@@ -365,7 +393,8 @@
                   ESTADÍSTICAS
                   ================================================= -->
 
-            <section class="stats">
+            {% if not delegated_mode %}
+<section class="stats">
 
 
                 <div class="stat-card">
@@ -497,6 +526,7 @@
 
 
             </section>
+{% endif %}
 
 
             <section class="settings-card" aria-labelledby="value-title">
@@ -618,7 +648,8 @@
 
             </section>
 
-            <section class="settings-card" id="whatsapp" aria-labelledby="whatsapp-title"
+            {% if not delegated_mode %}
+<section class="settings-card" id="whatsapp" aria-labelledby="whatsapp-title"
                      data-whatsapp-configured="{{ 'true' if whatsapp_meta_configured else 'false' }}"
                      data-csrf="{{ csrf_token() }}"
                      data-admin-prefix="{{ admin_prefix or '' }}">
@@ -642,6 +673,7 @@
                 </div>
                 <p id="whatsapp-feedback" class="settings-hint" aria-live="polite"></p>
             </section>
+{% endif %}
 
             <script>
             (() => {
@@ -1234,6 +1266,7 @@
                         Duración (minutos)
                         <input type="number" name="duration" min="1" step="1" required>
                     </label>
+                    <label>Descripción <input type="text" name="description" maxlength="500"></label>
                     <label class="service-active-field">
                         <span>Estado</span>
                         <span><input type="checkbox" name="active" value="1" checked> Activo</span>
@@ -1260,6 +1293,7 @@
                             <span class="sr-only">Duración</span>
                             <input type="number" name="duration" value="{{ service.duration }}" min="1" step="1" required>
                         </label>
+                        <label><span class="sr-only">Descripción</span><input type="text" name="description" maxlength="500" value="{{ service.description or '' }}"></label>
                         <label class="service-status">
                             <span class="sr-only">Estado</span>
                             <input type="checkbox" name="active" value="1" {% if service.active %}checked{% endif %}>
@@ -1334,7 +1368,8 @@
                  ================================================= -->
 
 
-            <section class="appointments-card" id="turnos">
+            {% if not delegated_mode %}
+<section class="appointments-card" id="turnos">
 
 
                 <div class="section-header">
@@ -1662,6 +1697,7 @@
 
 
             </section>
+{% endif %}
 
 
         </main>
@@ -1988,7 +2024,7 @@
       btn.addEventListener('click', function(){ sb.classList.toggle('collapsed'); btn.textContent = sb.classList.contains('collapsed')?'›':'‹'; });
     })();
     </script>
-    {% include "partials/_admin_bottom_nav.html" %}
+    {% if not delegated_mode %}{% include "partials/_admin_bottom_nav.html" %}{% endif %}
 
 </body>
 

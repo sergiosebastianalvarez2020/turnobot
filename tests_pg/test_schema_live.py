@@ -44,6 +44,7 @@ EXPECTED_TABLES = {
     "customer_consents",
     "customer_identity_config",
     "business_onboarding",
+    "platform_delegations",
     "customer_sessions",
     "customers",
     "identity_backfill_issues",

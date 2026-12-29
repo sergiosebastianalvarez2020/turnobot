@@ -3,6 +3,10 @@
         <h2 class="card-title">Progreso de configuración</h2>
         <p>{{ setup.completed }} de {{ total_steps }} requisitos completados</p>
         <div class="management-actions"><a class="btn btn-primary" href="{{ url_for('superadmin_onboarding_detail', business_id=business.id, step=setup.current_step or 1) }}">Abrir asistente de configuraci&#243;n</a></div>
+        <form method="post" action="{{ url_for('superadmin_delegate_start', business_id=business.id) }}" class="management-actions">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-primary" type="submit">Gestionar comercio</button>
+        </form>
         <progress value="{{ setup.completed }}" max="{{ total_steps }}" aria-label="Progreso de configuración"></progress>
         <ul class="management-checks">{% for label, done in checks %}<li>{{ label }} · {{ 'Completo' if done else 'Pendiente' }}</li>{% endfor %}</ul>
     </div>
