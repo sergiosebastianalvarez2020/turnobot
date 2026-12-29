@@ -131,6 +131,8 @@
             border-collapse: collapse;
             font-size: 14px;
         }
+        .management-table { max-inline-size: 100%; overflow-x: auto; }
+        .management-table table { min-width: 420px; }
 
         th {
             text-align: left;
@@ -324,7 +326,7 @@
                     <input type="text" id="public-url-input" value="{{ public_business_url }}" readonly
                            style="width:100%; padding:11px 14px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); border-radius:10px; color:#fff; font-family:'DM Sans',sans-serif; font-size:14px;">
                 </div>
-                {% if qr_code %}<img class="management-qr" src="{{ qr_code }}" alt="C&#243;digo QR del enlace p&#250;blico">{% endif %}
+                {% if qr_code %}<img class="management-qr" src="{{ qr_code }}" width="132" height="132" alt="C&#243;digo QR del enlace p&#250;blico">{% endif %}
                 <button type="button" class="btn btn-primary" onclick="copyPublicUrl(this)">Copiar enlace</button>
                 {% if business.active and not business.pending %}<a class="btn btn-light" href="{{ public_business_url }}" target="_blank" rel="noopener">Ver p&#225;gina p&#250;blica</a>{% else %}<p class="muted">La p&#225;gina p&#250;blica est&#225; disponible para comercios activos y aprobados.</p>{% endif %}
             </div>
@@ -683,7 +685,7 @@
             <p class="muted">Los campos bloqueados no podrán ser editados por el tenant.</p>
             <form method="POST" action="/superadmin/identidad/{{ business['id'] }}/bloqueos">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:8px; margin:12px 0 18px;">
+                <div class="management-locks">
                     {% for option in lockable_options %}
                     <label style="display:flex; align-items:center; gap:8px; font-size:13px; color:#EAF4FF;">
                         <input type="checkbox" name="locked_options" value="{{ option }}"
@@ -698,7 +700,7 @@
         {% elif section == 'audit' %}
         <div class="card">
             <h2 class="card-title">Auditoría de plataforma</h2>
-            <table>
+            <div class="management-table" tabindex="0" role="region" aria-label="Historial de plataforma"><table>
                 <thead>
                     <tr>
                         <th>ID</th>
@@ -723,7 +725,7 @@
                     <tr><td colspan="6" class="muted">Sin acciones registradas.</td></tr>
                     {% endfor %}
                 </tbody>
-            </table>
+            </table></div>
         </div>
         {% elif section == 'ia' %}
         <div class="card">
