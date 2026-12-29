@@ -44,11 +44,12 @@ def test_business_onboarding_layout_and_flow(management, width):  # noqa: F811
         expect(page.get_by_role("heading", name="2. Modalidad de configuración")).to_be_visible()
         assert_no_page_overflow(page)
         assert_styled_and_accessible(page)
-        page.get_by_role("link", name="Servicios y recursos").click()
+        page.get_by_role("button", name="Guardar y seguir").click()
+        page.get_by_role("button", name="Siguiente").click()
         expect(page.get_by_role("heading", name="4. Servicios y recursos")).to_be_visible()
         assert_no_page_overflow(page)
         assert_styled_and_accessible(page)
-        page.get_by_role("link", name="Horarios y reservas").click()
+        page.get_by_role("button", name="Siguiente").click()
         expect(page.get_by_role("heading", name="5. Horarios y reservas")).to_be_visible()
         assert_no_page_overflow(page)
         assert_styled_and_accessible(page)
@@ -59,6 +60,7 @@ def test_business_onboarding_layout_and_flow(management, width):  # noqa: F811
         assert page.get_by_role("button", name="Publicar comercio").is_disabled()
         # The template's critical layout CSS protects the first paint even
         # while the external stylesheet is still loading.
-        page.goto(base + "/superadmin/negocios/nuevo", wait_until="commit")
+        page.goto(base + "/superadmin/negocios/nuevo", wait_until="domcontentloaded")
+        expect(page.get_by_role("heading", name="Nuevo comercio")).to_be_visible()
         assert_no_page_overflow(page)
         browser.close()

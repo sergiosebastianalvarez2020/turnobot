@@ -44,3 +44,9 @@ git diff --check
 La suite general completa queda delegada a GitHub Actions en Linux. Las pruebas locales no demuestran entrega SMTP real ni aceptación del owner con un proveedor de correo; esos efectos dependen de infraestructura y consentimiento reales.
 
 En esta rama se ejecutó la batería focal de onboarding, gestión, contratos de rutas, migraciones y esquema: **67 aprobadas y 4 subpruebas aprobadas**, sin fallos. La suite visual local completa registró 46 aprobadas y seis variantes PostgreSQL omitidas por el entorno visual. La prueba nueva de onboarding pasó en los cinco anchos después de esperar la carga efectiva del CSS para la comprobación axe. La batería funcional combinada con identidad persistente registró 150 aprobadas y un error de agotamiento del pool PostgreSQL en Windows; el único caso afectado pasó al repetirse aislado. Ruff, formato, MyPy (124 archivos configurados), JavaScript y `git diff --check` aprobaron. La suite integral de producto se ejecutará en CI.
+
+## A-15.2.1 — Ajuste de CI visual
+
+El job visual del run 52529317754 detectó una carrera en la navegación final: `wait_until="commit"` vuelve antes de que exista `document.documentElement`, mientras la aserción de ancho lee `scrollWidth`. La prueba ahora espera `domcontentloaded` y el título del asistente antes de medir. Conserva el control de ancho y axe en los cinco anchos, y avanza por los pasos 2, 3 y 4 mediante botones reales.
+
+El error de pool PostgreSQL observado localmente ocurrió en el primer `getconn()` del fixture de un test tardío de identidad, antes de ejecutar ese caso. El fixture crea un pool propio y lo cierra; el caso pasó aislado. La evidencia no demuestra una fuga ni permite descartar interferencia temporal entre ejecuciones concurrentes. Queda como riesgo de validación en Windows; si reaparece en CI, se deben registrar estadísticas del pool y conexiones activas en ese mismo run.
