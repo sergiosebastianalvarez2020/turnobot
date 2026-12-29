@@ -10,9 +10,9 @@ ciclo de vida de pool de CLI (`_init_cli_pool`/`close_pg_pool`).
 
 Garantías verificadas sobre la relación operación de turno <-> notificación:
 
-- Cancelación (éxito, rechazo, no autorizada): NUNCA genera notificaciones ni
-  registros falsos de éxito en `notification_log`.
-- Reprogramación: ídem; los reintentos tampoco generan efectos indebidos.
+- Cancelación y reprogramación no generan registros falsos de envío. Sin cifrado
+  configurado o con avisos deshabilitados, el turno cambia sin encolar un aviso.
+- Los rechazos y reintentos no generan efectos indebidos.
 - Creación por API: la reserva exitosa genera confirmación + aviso al negocio;
   una reserva rechazada/ocupada/duplicada NO genera confirmaciones; una doble
   reserva genera UNA sola confirmación.
@@ -25,6 +25,7 @@ Garantías verificadas sobre la relación operación de turno <-> notificación:
 import os
 import threading
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -180,19 +181,39 @@ class NotificationsHardeningBase(unittest.TestCase, PostgreSQLTestCase):
 
 
 class TestCancelacionSinEfectosColaterales(NotificationsHardeningBase):
-    """Cancelación: cambio de estado correcto y NUNCA notificaciones/registros."""
+    """Cancelación sin efectos indebidos de notificación."""
 
     def test_cancelacion_exitosa_cambia_estado_y_no_notifica(self):
         result = self._make_appointment()
         aid = result["appointment_id"]
         self.assertEqual(self._log_count(aid), 0)
 
-        ok = appointments.cancel_appointment(
-            aid, "3838439222", 1, result["management_token"], customer_name="Ana Pérez"
-        )
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WHATSAPP_ENCRYPTION_KEY", None)
+            ok = appointments.cancel_appointment(
+                aid, "3838439222", 1, result["management_token"], customer_name="Ana Pérez"
+            )
         self.assertTrue(ok)
         status = self._query("SELECT status FROM appointments WHERE id = %s", (aid,))[0]["status"]
         self.assertEqual(status, "cancelled")
+        self.assertFalse(self._query("SELECT id FROM notification_queue"))
+        self.assertEqual(self._log_count(aid), 0)
+
+    def test_cancelacion_con_avisos_deshabilitados_no_encola(self):
+        result = self._make_appointment()
+        aid = result["appointment_id"]
+        with closing(database.get_connection()) as conn:
+            conn.execute(
+                "UPDATE business_settings SET notifications_enabled = FALSE WHERE business_id = 1"
+            )
+            conn.commit()
+        with mock.patch.dict(
+            os.environ, {"WHATSAPP_ENCRYPTION_KEY": "synthetic-key-for-tests-32-characters"}
+        ):
+            self.assertTrue(
+                appointments.cancel_appointment(aid, None, 1, result["management_token"])
+            )
+        self.assertFalse(self._query("SELECT id FROM notification_queue"))
         self.assertEqual(self._log_count(aid), 0)
 
     def test_cancelacion_rechazada_intacta_y_sin_notificacion(self):

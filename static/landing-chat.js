@@ -19,7 +19,7 @@
     function appendMessage(role, content) {
         const element = document.createElement("div");
         element.className = `chat-message chat-message-${role}`;
-        element.textContent = String(content);
+        element.textContent = String(content).replace(/\*\*([^*]+)\*\*/g, "$1");
         messagesElement.appendChild(element);
         messagesElement.scrollTop = messagesElement.scrollHeight;
     }

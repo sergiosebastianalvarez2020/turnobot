@@ -744,13 +744,48 @@ def test_authenticated_chat_is_local_and_requires_confirmation(identity_env, mon
 
     model = Mock(side_effect=AssertionError("Private appointments must not reach a provider"))
     monkeypatch.setattr(application, "ask_ai", model)
+    for phrase in [
+        "Mostrame mis pr\u00f3ximos turnos",
+        "Quiero ver mis reservas",
+        "Mis siguientes turnos",
+    ]:
+        private = post(env, "/b/identity/chat", {"message": phrase}, customer_csrf=True)
+        assert private.status_code == 200 and "Consulta" in private.json["response"]
     result = post(env, "/b/identity/chat", {"message": "Mis turnos"}, customer_csrf=True)
     assert result.status_code == 200 and "Consulta" in result.json["response"]
     identifier = booked.json["appointment_id"]
+    proposed = post(
+        env,
+        "/b/identity/chat",
+        {"message": f"Quiero mover mi turno {identifier} a 2031-02-05 a las 10:00"},
+        customer_csrf=True,
+    )
+    assert "confirmar" in proposed.json["response"]
+    with closing(env.connect()) as db:
+        assert (
+            str(
+                db.execute(
+                    "SELECT appointment_time FROM appointments WHERE id=?", (identifier,)
+                ).fetchone()[0]
+            )[:5]
+            == "09:00"
+        )
+    moved = post(env, "/b/identity/chat", {"message": "confirmar"}, customer_csrf=True)
+    assert "confirmada" in moved.json["response"]
+    with closing(env.connect()) as db:
+        assert (
+            str(
+                db.execute(
+                    "SELECT appointment_time FROM appointments WHERE id=?", (identifier,)
+                ).fetchone()[0]
+            )[:5]
+            == "10:00"
+        )
+
     staged = post(
         env,
         "/b/identity/chat",
-        {"message": "cancelar turno " + str(identifier), "customer_id": 999},
+        {"message": "Quiero cancelar mi turno " + str(identifier), "customer_id": 999},
         customer_csrf=True,
     )
     assert "confirmar" in staged.json["response"]
@@ -1329,3 +1364,106 @@ def test_valid_session_does_not_repeat_expired_or_consumed_initial_otp(
             db.execute("SELECT status FROM contact_verifications WHERE id=?", (vid,)).fetchone()[0]
             == state
         )
+
+
+def test_change_notifications_transactional_and_retryable(identity_env, monkeypatch):
+    from services import appointment_changes, notifications
+    from services.whatsapp.crypto import decrypt_secret
+
+    env = identity_env
+    monkeypatch.setenv("WHATSAPP_ENCRYPTION_KEY", "synthetic-acceptance-key-32-characters")
+    monkeypatch.setenv("SMTP_HOST", "synthetic-smtp.invalid")
+    monkeypatch.setattr(
+        notifications, "get_business_settings_scoped", lambda bid: {"notifications_enabled": True}
+    )
+    monkeypatch.setattr(notifications, "get_connection", env.connect, raising=False)
+    monkeypatch.setattr(notifications, "_send_email", lambda *args, **kwargs: (True, ""))
+    login(env, channel="email", phone="synthetic@example.test")
+    with closing(env.connect()) as db:
+        db.execute(
+            "UPDATE business_settings SET notifications_enabled=TRUE WHERE business_id=?",
+            (env.bid,),
+        )
+        db.commit()
+    booked = booking(env, email="synthetic@example.test")
+    assert booked.status_code == 201, booked.text
+    identifier = booked.json["appointment_id"]
+    profile = env.client.get("/b/identity/cliente/identidad", base_url=ORIGIN)
+    assert profile.status_code == 200 and profile.json["phone"] == PHONE
+    # The contact is retained on the owned booking; it is never a verified channel.
+    with closing(env.connect()) as db:
+        customer_id = db.execute(
+            "SELECT customer_id FROM appointments WHERE id=?", (identifier,)
+        ).fetchone()[0]
+        assert not db.execute(
+            "SELECT 1 FROM customer_channels WHERE customer_id=? AND channel='phone' AND verified_at IS NOT NULL",
+            (customer_id,),
+        ).fetchone()
+    for operation, extra in [
+        ("reschedule", {"date": "2031-02-05", "time": "10:00"}),
+        ("cancel", {}),
+    ]:
+        proposed = post(
+            env,
+            "/b/identity/cliente/operacion",
+            {"operation": operation, "appointment_id": identifier, **extra},
+            customer_csrf=True,
+        )
+        assert proposed.status_code == 200, proposed.text
+        done = post(
+            env,
+            "/b/identity/cliente/operacion",
+            {"confirm": True, "confirmation": proposed.json["confirmation"]},
+            customer_csrf=True,
+        )
+        assert done.status_code == 200, done.text
+    with closing(env.connect()) as db:
+        rows = db.execute(
+            "SELECT notification_type,payload_encrypted FROM notification_queue WHERE business_id=? ORDER BY id",
+            (env.bid,),
+        ).fetchall()
+        assert [r[0] for r in rows] == ["appointment_rescheduled", "appointment_cancelled"]
+        payload = json.loads(decrypt_secret(rows[0][1]))
+        assert payload["previous"] == ["2031-02-05", "09:00"]
+        assert payload["time"] == "10:00"
+        assert json.loads(decrypt_secret(rows[1][1]))["status"] == "cancelled"
+        db.execute("BEGIN")
+        appointment_changes.enqueue_change(db, env.bid, identifier, "appointment_cancelled")
+        db.rollback()
+        assert (
+            db.execute(
+                "SELECT count(*) FROM notification_queue WHERE business_id=?", (env.bid,)
+            ).fetchone()[0]
+            == 2
+        )
+
+    with closing(env.connect()) as db:
+        task = dict(
+            db.execute(
+                "SELECT * FROM notification_queue WHERE business_id=? ORDER BY id LIMIT 1",
+                (env.bid,),
+            ).fetchone()
+        )
+    sent = []
+
+    def smtp(*args, **kwargs):
+        sent.append(args)
+        return (len(sent) > 1, "synthetic_failure")
+
+    monkeypatch.setattr(notifications, "_send_email", smtp)
+    monkeypatch.setattr(notifications, "_next_retry_at", lambda _: "2000-01-01 00:00:00+00:00")
+    assert appointment_changes.dispatch_change(task)[0] is False
+    assert appointment_changes.dispatch_change(task)[0] is True
+    assert appointment_changes.dispatch_change(task)[0] is True
+    assert len(sent) == 2
+    assert "05/02/2031" in sent[-1][-1]
+    assert "09:00" in sent[-1][-1] and "10:00" in sent[-1][-1]
+
+    plain, html = notifications._build_confirmation(
+        {"service": "Consulta", "appointment_date": "2031-02-05", "appointment_time": "09:00"},
+        {"business_name": "Synthetic"},
+        "https://example.test/secure",
+        "synthetic-code",
+    )
+    assert "05/02/2031" in plain and "synthetic-code" in plain
+    assert "synthetic-code" in html

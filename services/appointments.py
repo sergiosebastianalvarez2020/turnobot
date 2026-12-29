@@ -1832,6 +1832,10 @@ def cancel_appointment(
                 (appointment_id_int, business_id, token_hash),
             )
 
+            if cursor.rowcount > 0:
+                from services.appointment_changes import enqueue_change
+
+                enqueue_change(connection, business_id, appointment_id_int, "appointment_cancelled")
             connection.commit()
 
             return cursor.rowcount > 0
@@ -2218,6 +2222,10 @@ def reschedule_appointment(
             # ACTUALIZAR TURNO
             # ------------------------------------------------
 
+            previous_slot = connection.execute(
+                "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
+                (appointment_id_int, business_id),
+            ).fetchone()
             cursor = connection.execute(
                 """
                 UPDATE appointments
@@ -2236,6 +2244,15 @@ def reschedule_appointment(
                 connection.execute("ROLLBACK")
                 return {"success": False, "reason": "not_found"}
 
+            from services.appointment_changes import enqueue_change
+
+            enqueue_change(
+                connection,
+                business_id,
+                appointment_id_int,
+                "appointment_rescheduled",
+                (str(previous_slot[0]), str(previous_slot[1])[:5]),
+            )
             connection.commit()
 
             return {"success": True, "reason": "rescheduled", "resource_id": historical_resource_id}
@@ -2399,6 +2416,10 @@ def reschedule_appointment_admin(
                 connection.execute("ROLLBACK")
                 return {"success": False, "reason": "occupied"}
 
+            previous_slot = connection.execute(
+                "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
+                (appointment_id_int, business_id),
+            ).fetchone()
             cursor = connection.execute(
                 """
                 UPDATE appointments
@@ -2416,6 +2437,15 @@ def reschedule_appointment_admin(
                 connection.execute("ROLLBACK")
                 return {"success": False, "reason": "not_found"}
 
+            from services.appointment_changes import enqueue_change
+
+            enqueue_change(
+                connection,
+                business_id,
+                appointment_id_int,
+                "appointment_rescheduled",
+                (str(previous_slot[0]), str(previous_slot[1])[:5]),
+            )
             connection.commit()
             return {"success": True, "reason": "rescheduled", "resource_id": target_resource_id}
 

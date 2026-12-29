@@ -370,6 +370,11 @@ def _dispatch_email(connection, task: dict[str, Any]) -> tuple[bool, str | None]
 
     Devuelve (ok, error_message).
     """
+    if task["notification_type"] in {"appointment_cancelled", "appointment_rescheduled"}:
+        from services.appointment_changes import dispatch_change
+
+        return dispatch_change(task)
+
     business_id = task["business_id"]
     destination = task["destination"]
     notification_type = task["notification_type"]

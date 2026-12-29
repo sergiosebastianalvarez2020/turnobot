@@ -48,7 +48,7 @@ def _prepare_booking(
         "key": secrets.token_urlsafe(24),
         "terms_version": TERMS_VERSION,
     }
-    return f"Reserva propuesta: {service}, {match[2]} {match[3]}. Revisá [Términos y condiciones](/terminos) y [Privacidad](/privacidad). Para reservar y aceptar la versión {TERMS_VERSION}, respondé «confirmar y aceptar términos {TERMS_VERSION}». Podés responder «no» para volver sin cambios."
+    return f"Reserva propuesta: {service}, {match[2]} {match[3]}. Revisá Términos y condiciones: /terminos y Privacidad: /privacidad. Para reservar y aceptar la versión {TERMS_VERSION}, respondé «confirmar y aceptar términos {TERMS_VERSION}». Podés responder «no» para volver sin cambios."
 
 
 def _confirm_booking(conn: Any, principal: sessions.Principal, pending: dict[str, Any]) -> str:
@@ -175,18 +175,28 @@ def reply(business_id: int, slug: str, message: str) -> str | None:
         prepared = _prepare_booking(db, business_id, principal, message.strip())
         if prepared:
             return prepared
-        if any(text in lower for text in ["mis turnos", "mis reservas", "mi historial"]):
-            rows = db.execute(
-                "SELECT id,service,appointment_date,appointment_time,status FROM appointments WHERE business_id=? AND customer_id=? ORDER BY appointment_date DESC LIMIT 10",
-                (business_id, principal.customer_id),
-            ).fetchall()
+        if re.search(
+            r"\b(?:mis|mi)\s+(?:(?:próximos|proximos|siguientes|futuros|próximas|proximas)\s+)?(?:turnos|reservas|citas|historial)\b",
+            lower,
+        ):
+            upcoming = any(word in lower for word in ("próxim", "proxim", "siguient", "futur"))
+            query = "SELECT id,service,appointment_date,appointment_time,status FROM appointments WHERE business_id=? AND customer_id=?"
+            params: tuple[Any, ...] = (business_id, principal.customer_id)
+            if upcoming:
+                query += " AND status='confirmed' AND appointment_date>=?"
+                params += (sessions.now().date().isoformat(),)
+            query += " ORDER BY appointment_date,appointment_time LIMIT 10"
+            rows = db.execute(query, params).fetchall()
             return (
-                "\n".join(f"Turno {r[0]}: {r[1]}, {r[2]} {r[3]} ({r[4]})." for r in rows)
+                "\n".join(
+                    f"Turno {r[0]}: {r[1]}, {str(r[2])[8:10]}/{str(r[2])[5:7]}/{str(r[2])[:4]} {str(r[3])[:5]} ({dict(confirmed='confirmado', cancelled='cancelado', completed='completado').get(r[4], r[4])})."
+                    for r in rows
+                )
                 if rows
                 else "No encontré turnos vinculados a tu identidad en este comercio."
             )
         match = re.search(
-            r"(cancelar|reprogramar)\s+(?:turno\s+)?#?(\d+)(?:\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}))?",
+            r"(cancelar|cancelá|cancela|reprogramar|reprogramá|reprograma|mover)\s+(?:(?:el|mi)\s+)?(?:turno\s+)?#?(\d+)(?:\s+(?:al?\s+)?(\d{4}-\d{2}-\d{2})\s+(?:a\s+las\s+)?(\d{2}:\d{2}))?",
             lower,
         )
         if match:
@@ -197,7 +207,7 @@ def reply(business_id: int, slug: str, message: str) -> str | None:
             ).fetchone()
             if row is None:
                 return "No pude autorizar ese turno. Consultá Mis turnos de este comercio."
-            kind = "cancel" if match[1] == "cancelar" else "reschedule"
+            kind = "cancel" if match[1].startswith("cancel") else "reschedule"
             if kind == "reschedule" and not match[3]:
                 return (
                     "Indicá el turno, la nueva fecha YYYY-MM-DD y la hora HH:MM, o usá Mis turnos."

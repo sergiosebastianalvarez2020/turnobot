@@ -113,7 +113,7 @@ function addMessage(text, type = "bot", status) {
 
     bubble.className = "bubble";
 
-    bubble.textContent = String(text ?? "");
+    bubble.textContent = String(text ?? "").replace(/\*\*([^*]+)\*\*/g, "$1");
 
     if (status === "success") {
 
@@ -4691,6 +4691,10 @@ document
                         addConversationMessage("user", action);
 
 
+                        if (window.customerIdentityAuthenticated?.()) {
+                            window.location.assign((window.location.pathname.match(/^\/b\/[^/]+/)?.[0] || "") + "/cliente");
+                            return;
+                        }
                         showMyAppointments();
                     }
 
@@ -5004,3 +5008,8 @@ init().catch(
 
     }
 );
+
+// Older bookings remain accessible only through their own management code.
+if (new URLSearchParams(window.location.search).get("gestion") === "clasica") {
+    showMyAppointments();
+}
