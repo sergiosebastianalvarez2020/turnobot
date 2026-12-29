@@ -303,8 +303,8 @@ class StandaloneCreateAppTests(unittest.TestCase):
         # Identidad con el mapa de la fachada y con el contrato histórico
         self.assertEqual(payload["rules"], self._expectations["rules"])
         self.assertEqual(payload["endpoints"], self._expectations["endpoints"])
-        self.assertEqual(payload["rules"], 242)
-        self.assertEqual(payload["endpoints"], 203)
+        self.assertEqual(payload["rules"], 244)
+        self.assertEqual(payload["endpoints"], 205)
         # Fingerprint completo del conjunto de rutas
         self.assertTrue(payload["has_rule_fingerprint"])
 
@@ -336,10 +336,12 @@ class StandaloneCreateAppTests(unittest.TestCase):
         self.assertEqual(payload["before_request"], self._expectations["before_request"])
         self.assertEqual(payload["after_request"], self._expectations["after_request"])
         self.assertEqual(
-            payload["before_request"], ["load_current_business", "_reject_oversized_requests"]
+            payload["before_request"],
+            ["load_current_business", "_reject_oversized_requests", "enforce"],
         )
         self.assertEqual(
-            payload["after_request"], ["add_security_headers", "private_customer_response"]
+            payload["after_request"],
+            ["add_security_headers", "private_customer_response", "audit_response"],
         )
         self.assertIn("inject_admin_prefix", payload["context_processors"])
         self.assertIn("inject_business_settings", payload["context_processors"])

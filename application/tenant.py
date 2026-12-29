@@ -223,7 +223,11 @@ def _settings_value(settings, key, default=""):
 
 def inject_admin_prefix():
     business = getattr(g, "current_business", None)
-    if business is not None and business.get("id") != 1 and business.get("slug"):
+    if (
+        business is not None
+        and business.get("slug")
+        and (business.get("id") != 1 or getattr(g, "delegated_management", None) is not None)
+    ):
         admin_prefix = f"/b/{business['slug']}"
     else:
         admin_prefix = ""

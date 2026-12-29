@@ -159,11 +159,20 @@ def superadmin_login():
 
 
 def superadmin_logout():
-    user, _ = _platform_current_user()
+    user, platform_token = _platform_current_user()
     if user is None:
         return redirect(_SUPERADMIN_LOGIN_PATH)
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if session.get("delegated_token"):
+        from services import platform_delegation
+
+        delegated = platform_delegation.current(
+            user, platform_token, session.get("delegated_token")
+        )
+        if delegated is not None:
+            platform_delegation.end(user, delegated)
+        session.pop("delegated_token", None)
     revoke_all_platform_sessions(user["id"])
     _clear_platform_session()
     platform_service.log_platform_action(
