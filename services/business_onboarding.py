@@ -16,6 +16,7 @@ from email_validation import is_valid_email
 from services import platform
 
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
+FIND_DRAFT_BY_KEY_SQL = "SELECT business_id FROM business_onboarding WHERE creation_key=?"
 MAX_STEP = 7
 
 
@@ -72,9 +73,7 @@ def create_draft(data: dict[str, Any], creation_key: str, actor: dict[str, Any])
     if not re.fullmatch(r"[a-f0-9]{32}", creation_key):
         raise OnboardingError("La solicitud venció. Volvé a abrir el asistente.")
     with closing(db.get_connection()) as conn:
-        existing = conn.execute(
-            "SELECT business_id FROM business_onboarding WHERE creation_key=?", (creation_key,)
-        ).fetchone()
+        existing = conn.execute(FIND_DRAFT_BY_KEY_SQL, (creation_key,)).fetchone()
     if existing:
         return {"success": True, "business_id": existing["business_id"], "reused": True}
     fields = validate_commercial(data)
@@ -93,18 +92,14 @@ def create_draft(data: dict[str, Any], creation_key: str, actor: dict[str, Any])
         if not _unique_violation(exc):
             raise
         with closing(db.get_connection()) as conn:
-            existing = conn.execute(
-                "SELECT business_id FROM business_onboarding WHERE creation_key=?", (creation_key,)
-            ).fetchone()
+            existing = conn.execute(FIND_DRAFT_BY_KEY_SQL, (creation_key,)).fetchone()
         if existing:
             return {"success": True, "business_id": existing["business_id"], "reused": True}
         raise OnboardingError("Ya existe un comercio con ese enlace o email.") from None
     if not result["success"]:
         # A concurrent retry can commit after the initial key lookup.
         with closing(db.get_connection()) as conn:
-            existing = conn.execute(
-                "SELECT business_id FROM business_onboarding WHERE creation_key=?", (creation_key,)
-            ).fetchone()
+            existing = conn.execute(FIND_DRAFT_BY_KEY_SQL, (creation_key,)).fetchone()
         if existing:
             return {"success": True, "business_id": existing["business_id"], "reused": True}
         raise OnboardingError("Ya existe un comercio con ese enlace o email.")
@@ -321,6 +316,32 @@ def save_preference(
     )
 
 
+def _assigned_owner(conn: Any, business_id: int, email: str) -> tuple[int, bool]:
+    owner = conn.execute(
+        """SELECT u.id,u.email,u.active FROM users u JOIN business_users bu ON bu.user_id=u.id
+           JOIN roles r ON r.id=bu.role_id AND r.name='owner'
+           WHERE bu.business_id=? LIMIT 1""",
+        (business_id,),
+    ).fetchone()
+    if owner is not None:
+        if owner["email"] != email:
+            raise OnboardingError("El responsable actual requiere una gestión segura de membresía.")
+        return owner["id"], bool(owner["active"])
+    cursor = conn.execute(
+        """INSERT INTO users(email,password_hash,active) VALUES (?,?,FALSE)
+           ON CONFLICT(email) DO NOTHING""",
+        (email, generate_password_hash(secrets.token_urlsafe(32))),
+    )
+    if cursor.rowcount != 1:
+        raise OnboardingError("Ese email ya pertenece a otra cuenta.")
+    role = conn.execute("SELECT id FROM roles WHERE name='owner'").fetchone()
+    conn.execute(
+        "INSERT INTO business_users(user_id,business_id,role_id) VALUES (?,?,?)",
+        (cursor.lastrowid, business_id, role["id"]),
+    )
+    return cursor.lastrowid, False
+
+
 def assign_owner(
     business_id: int,
     actor: dict[str, Any],
@@ -341,30 +362,7 @@ def assign_owner(
         business = conn.execute(
             "SELECT name,slug,active FROM businesses WHERE id=?", (business_id,)
         ).fetchone()
-        owner = conn.execute(
-            """SELECT u.id,u.email,u.active FROM users u JOIN business_users bu ON bu.user_id=u.id
-               JOIN roles r ON r.id=bu.role_id AND r.name='owner'
-               WHERE bu.business_id=? LIMIT 1""",
-            (business_id,),
-        ).fetchone()
-        if owner is not None and owner["email"] != email:
-            raise OnboardingError("El responsable actual requiere una gestión segura de membresía.")
-        if owner is None:
-            cursor = conn.execute(
-                """INSERT INTO users(email,password_hash,active) VALUES (?,?,FALSE)
-                   ON CONFLICT(email) DO NOTHING""",
-                (email, generate_password_hash(secrets.token_urlsafe(32))),
-            )
-            if cursor.rowcount != 1:
-                raise OnboardingError("Ese email ya pertenece a otra cuenta.")
-            role = conn.execute("SELECT id FROM roles WHERE name='owner'").fetchone()
-            conn.execute(
-                "INSERT INTO business_users(user_id,business_id,role_id) VALUES (?,?,?)",
-                (cursor.lastrowid, business_id, role["id"]),
-            )
-            owner_id = cursor.lastrowid
-        else:
-            owner_id = owner["id"]
+        owner_id, owner_active = _assigned_owner(conn, business_id, email)
         conn.execute(
             """INSERT INTO business_onboarding(business_id,responsible_name,invite_on_publish)
                VALUES (?,?,?) ON CONFLICT(business_id) DO UPDATE SET
@@ -374,7 +372,7 @@ def assign_owner(
                RETURNING business_id""",
             (business_id, responsible_name, invite_on_publish),
         )
-        if not business["active"] or not invite_on_publish or (owner and owner["active"]):
+        if not business["active"] or not invite_on_publish or owner_active:
             return None
         if conn.execute(
             """SELECT 1 FROM invitations WHERE business_id=? AND user_id=?
@@ -399,6 +397,55 @@ def assign_owner(
     return _write(business_id, actor, "onboarding_owner_assigned", "Responsable asignado", mutation)
 
 
+def _remove_service(conn: Any, business_id: int, service_id: int) -> Any:
+    used = conn.execute(
+        """SELECT 1 FROM appointments a JOIN services s
+           ON s.name=a.service AND s.business_id=a.business_id
+           WHERE s.id=? AND s.business_id=? LIMIT 1""",
+        (service_id, business_id),
+    ).fetchone()
+    if used:
+        return conn.execute(
+            "UPDATE services SET active=FALSE WHERE id=? AND business_id=?",
+            (service_id, business_id),
+        )
+    return conn.execute(
+        "DELETE FROM services WHERE id=? AND business_id=?", (service_id, business_id)
+    )
+
+
+def _write_service_row(
+    conn: Any,
+    business_id: int,
+    service_id: int | None,
+    name: str,
+    amount: float | None,
+    minutes: int | None,
+    description: str,
+    active: bool,
+    remove: bool,
+) -> None:
+    if service_id is None:
+        if remove:
+            raise OnboardingError("Servicio no encontrado.")
+        conn.execute(
+            """INSERT INTO services(business_id,name,price,duration,description,active)
+               VALUES (?,?,?,?,?,?)""",
+            (business_id, name, amount, minutes, description, active),
+        )
+        return
+    if remove:
+        cursor = _remove_service(conn, business_id, service_id)
+    else:
+        cursor = conn.execute(
+            """UPDATE services SET name=?,price=?,duration=?,description=?,active=?
+               WHERE id=? AND business_id=?""",
+            (name, amount, minutes, description, active, service_id, business_id),
+        )
+    if cursor.rowcount != 1:
+        raise OnboardingError("Servicio no encontrado en este comercio.")
+
+
 def save_service(
     business_id: int,
     actor: dict[str, Any],
@@ -411,6 +458,8 @@ def save_service(
     active: bool,
     remove: bool = False,
 ) -> None:
+    amount: float | None = None
+    minutes: int | None = None
     if not remove:
         name = _text(name, 120, "Servicio", required=True)
         description = _text(description, 500, "Descripción del servicio")
@@ -424,42 +473,9 @@ def save_service(
             raise OnboardingError("Revisá el precio y la duración del servicio.")
 
     def mutation(conn: Any) -> None:
-        if service_id is None:
-            if remove:
-                raise OnboardingError("Servicio no encontrado.")
-            conn.execute(
-                """INSERT INTO services(business_id,name,price,duration,description,active)
-                   VALUES (?,?,?,?,?,?)""",
-                (business_id, name, amount, minutes, description, active),
-            )
-        else:
-            if remove:
-                # Existing reservations retain their service label; only unreferenced
-                # catalog rows may be deleted. Otherwise disable the service.
-                used = conn.execute(
-                    """SELECT 1 FROM appointments a JOIN services s
-                       ON s.name=a.service AND s.business_id=a.business_id
-                       WHERE s.id=? AND s.business_id=? LIMIT 1""",
-                    (service_id, business_id),
-                ).fetchone()
-                if used:
-                    cursor = conn.execute(
-                        "UPDATE services SET active=FALSE WHERE id=? AND business_id=?",
-                        (service_id, business_id),
-                    )
-                else:
-                    cursor = conn.execute(
-                        "DELETE FROM services WHERE id=? AND business_id=?",
-                        (service_id, business_id),
-                    )
-            else:
-                cursor = conn.execute(
-                    """UPDATE services SET name=?,price=?,duration=?,description=?,active=?
-                       WHERE id=? AND business_id=?""",
-                    (name, amount, minutes, description, active, service_id, business_id),
-                )
-            if cursor.rowcount != 1:
-                raise OnboardingError("Servicio no encontrado en este comercio.")
+        _write_service_row(
+            conn, business_id, service_id, name, amount, minutes, description, active, remove
+        )
 
     _write(
         business_id,
@@ -468,6 +484,49 @@ def save_service(
         "Catálogo de servicios actualizado",
         mutation,
     )
+
+
+def _remove_resource(conn: Any, business_id: int, resource_id: int) -> Any:
+    used_by_appointments = conn.execute(
+        "SELECT 1 FROM appointments WHERE resource_id=? AND business_id=? LIMIT 1",
+        (resource_id, business_id),
+    ).fetchone()
+    used_by_calendar = None
+    if not used_by_appointments:
+        used_by_calendar = conn.execute(
+            "SELECT 1 FROM google_calendar_hybrid WHERE resource_id=? AND business_id=? LIMIT 1",
+            (resource_id, business_id),
+        ).fetchone()
+    if used_by_appointments or used_by_calendar:
+        return conn.execute(
+            "UPDATE resources SET active=FALSE WHERE id=? AND business_id=?",
+            (resource_id, business_id),
+        )
+    return conn.execute(
+        "DELETE FROM resources WHERE id=? AND business_id=?", (resource_id, business_id)
+    )
+
+
+def _write_resource_row(
+    conn: Any, business_id: int, resource_id: int | None, name: str, active: bool, remove: bool
+) -> None:
+    if resource_id is None:
+        if remove:
+            raise OnboardingError("Recurso no encontrado.")
+        conn.execute(
+            "INSERT INTO resources(business_id,name,active) VALUES (?,?,?)",
+            (business_id, name, active),
+        )
+        return
+    if remove:
+        cursor = _remove_resource(conn, business_id, resource_id)
+    else:
+        cursor = conn.execute(
+            "UPDATE resources SET name=?,active=? WHERE id=? AND business_id=?",
+            (name, active, resource_id, business_id),
+        )
+    if cursor.rowcount != 1:
+        raise OnboardingError("Recurso no encontrado en este comercio.")
 
 
 def save_resource(
@@ -483,45 +542,24 @@ def save_resource(
         name = _text(name, 120, "Recurso", required=True)
 
     def mutation(conn: Any) -> None:
-        if resource_id is None:
-            if remove:
-                raise OnboardingError("Recurso no encontrado.")
-            conn.execute(
-                "INSERT INTO resources(business_id,name,active) VALUES (?,?,?)",
-                (business_id, name, active),
-            )
-        else:
-            if remove:
-                used = (
-                    conn.execute(
-                        """SELECT 1 FROM appointments WHERE resource_id=? AND business_id=? LIMIT 1""",
-                        (resource_id, business_id),
-                    ).fetchone()
-                    or conn.execute(
-                        """SELECT 1 FROM google_calendar_hybrid
-                       WHERE resource_id=? AND business_id=? LIMIT 1""",
-                        (resource_id, business_id),
-                    ).fetchone()
-                )
-                if used:
-                    cursor = conn.execute(
-                        "UPDATE resources SET active=FALSE WHERE id=? AND business_id=?",
-                        (resource_id, business_id),
-                    )
-                else:
-                    cursor = conn.execute(
-                        "DELETE FROM resources WHERE id=? AND business_id=?",
-                        (resource_id, business_id),
-                    )
-            else:
-                cursor = conn.execute(
-                    "UPDATE resources SET name=?,active=? WHERE id=? AND business_id=?",
-                    (name, active, resource_id, business_id),
-                )
-            if cursor.rowcount != 1:
-                raise OnboardingError("Recurso no encontrado en este comercio.")
+        _write_resource_row(conn, business_id, resource_id, name, active, remove)
 
     _write(business_id, actor, "onboarding_resource_saved", "Recursos actualizados", mutation)
+
+
+def _booking_minutes(
+    slot_duration: str | None, break_between_slots: str | None
+) -> tuple[int | None, int | None]:
+    try:
+        slot = int(slot_duration) if slot_duration is not None else None
+        pause = int(break_between_slots) if break_between_slots is not None else None
+    except ValueError:
+        raise OnboardingError("La duración y el intervalo deben ser números enteros.") from None
+    if slot is not None and not 1 <= slot <= 1440:
+        raise OnboardingError("La duración del turno debe estar entre 1 y 1440 minutos.")
+    if pause is not None and not 0 <= pause <= 1440:
+        raise OnboardingError("El intervalo entre turnos debe estar entre 0 y 1440 minutos.")
+    return slot, pause
 
 
 def save_hours(
@@ -540,15 +578,7 @@ def save_hours(
         ) from None
     if len(validated) != 7:
         raise OnboardingError("Configurá los siete días de la semana.")
-    try:
-        slot = int(slot_duration) if slot_duration is not None else None
-        pause = int(break_between_slots) if break_between_slots is not None else None
-    except ValueError:
-        raise OnboardingError("La duración y el intervalo deben ser números enteros.") from None
-    if slot is not None and not 1 <= slot <= 1440:
-        raise OnboardingError("La duración del turno debe estar entre 1 y 1440 minutos.")
-    if pause is not None and not 0 <= pause <= 1440:
-        raise OnboardingError("El intervalo entre turnos debe estar entre 0 y 1440 minutos.")
+    slot, pause = _booking_minutes(slot_duration, break_between_slots)
 
     def mutation(conn: Any) -> None:
         for is_open, ms, me, afternoon_start, afternoon_end, bid, day in validated:
@@ -575,6 +605,50 @@ def save_hours(
     _write(business_id, actor, "onboarding_hours_saved", "Horario semanal guardado", mutation)
 
 
+def _publish_state(conn: Any, business_id: int, business: Any) -> Any:
+    if not business["pending"] or business["active"]:
+        raise OnboardingError("Este comercio ya fue publicado o requiere otra gestión.")
+    state = conn.execute(
+        """SELECT commercial_reviewed,hours_reviewed,invite_on_publish,mode
+           FROM business_onboarding WHERE business_id=?""",
+        (business_id,),
+    ).fetchone()
+    if state is None or not state["commercial_reviewed"]:
+        raise OnboardingError("Completá los datos comerciales.")
+    if state["mode"] != "assisted":
+        return state
+    if not state["hours_reviewed"]:
+        raise OnboardingError("Revisá los horarios antes de publicar.")
+    if not conn.execute(
+        "SELECT 1 FROM services WHERE business_id=? AND active LIMIT 1", (business_id,)
+    ).fetchone():
+        raise OnboardingError("Agregá al menos un servicio activo.")
+    if not conn.execute(
+        "SELECT 1 FROM weekly_schedules WHERE business_id=? AND is_open LIMIT 1", (business_id,)
+    ).fetchone():
+        raise OnboardingError("Abrí al menos un día de atención.")
+    return state
+
+
+def _publish_invitation(
+    conn: Any, business_id: int, business: Any, owner: Any, state: Any, token: str, expires_at: str
+) -> dict[str, Any] | None:
+    if not state["invite_on_publish"] or owner["active"]:
+        return None
+    conn.execute(
+        """INSERT INTO invitations
+           (business_id,user_id,role_name,email,token_hash,expires_at,used_at)
+           VALUES (?,?,'owner',?,?,?,NULL)""",
+        (business_id, owner["id"], owner["email"], platform.hash_token(token), expires_at),
+    )
+    return {
+        "email": owner["email"],
+        "url": f"/b/{business['slug']}/invitacion/{token}",
+        "expires_at": expires_at,
+        "business_name": business["name"],
+    }
+
+
 def publish(business_id: int, actor: dict[str, Any]) -> dict[str, Any]:
     """Publish once, optionally creating an owner invitation in the same commit."""
     token = secrets.token_urlsafe(32)
@@ -584,27 +658,7 @@ def publish(business_id: int, actor: dict[str, Any]) -> dict[str, Any]:
         business = conn.execute(
             "SELECT name,slug,active,pending FROM businesses WHERE id=?", (business_id,)
         ).fetchone()
-        if not business["pending"] or business["active"]:
-            raise OnboardingError("Este comercio ya fue publicado o requiere otra gestión.")
-        state = conn.execute(
-            """SELECT commercial_reviewed,hours_reviewed,invite_on_publish,mode
-               FROM business_onboarding WHERE business_id=?""",
-            (business_id,),
-        ).fetchone()
-        if state is None or not state["commercial_reviewed"]:
-            raise OnboardingError("Completá los datos comerciales.")
-        if state["mode"] == "assisted":
-            if not state["hours_reviewed"]:
-                raise OnboardingError("Revisá los horarios antes de publicar.")
-            if not conn.execute(
-                "SELECT 1 FROM services WHERE business_id=? AND active LIMIT 1", (business_id,)
-            ).fetchone():
-                raise OnboardingError("Agregá al menos un servicio activo.")
-            if not conn.execute(
-                "SELECT 1 FROM weekly_schedules WHERE business_id=? AND is_open LIMIT 1",
-                (business_id,),
-            ).fetchone():
-                raise OnboardingError("Abrí al menos un día de atención.")
+        state = _publish_state(conn, business_id, business)
         owner = conn.execute(
             """SELECT u.id,u.email,u.active FROM users u JOIN business_users bu ON bu.user_id=u.id
                JOIN roles r ON r.id=bu.role_id AND r.name='owner'
@@ -614,20 +668,9 @@ def publish(business_id: int, actor: dict[str, Any]) -> dict[str, Any]:
         if owner is None:
             raise OnboardingError("Asigná un responsable antes de publicar.")
         conn.execute("UPDATE businesses SET pending=FALSE,active=TRUE WHERE id=?", (business_id,))
-        invitation = None
-        if state["invite_on_publish"] and not owner["active"]:
-            conn.execute(
-                """INSERT INTO invitations
-                   (business_id,user_id,role_name,email,token_hash,expires_at,used_at)
-                   VALUES (?,?,'owner',?,?,?,NULL)""",
-                (business_id, owner["id"], owner["email"], platform.hash_token(token), expires_at),
-            )
-            invitation = {
-                "email": owner["email"],
-                "url": f"/b/{business['slug']}/invitacion/{token}",
-                "expires_at": expires_at,
-                "business_name": business["name"],
-            }
+        invitation = _publish_invitation(
+            conn, business_id, business, owner, state, token, expires_at
+        )
         return {"invitation": invitation}
 
     return _write(business_id, actor, "onboarding_published", "Comercio publicado", mutation)

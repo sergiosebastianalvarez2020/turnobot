@@ -18,12 +18,12 @@ from services import business_onboarding as onboarding
 from services import platform as platform_service
 
 logger = logging.getLogger(__name__)
+ONBOARDING_TEMPLATE = "superadmin_onboarding.html"
 
 
 def _actor():
     user, _ = _platform_current_user()
-    if user is None:
-        abort(403)
+    user = user if user is not None else abort(403)
     return {"id": user["id"], "email": user["email"], "ip": get_client_ip()}
 
 
@@ -69,7 +69,7 @@ def new_business():
     if request.method == "GET":
         session["onboarding_creation_key"] = secrets.token_hex(16)
         return render_template(
-            "superadmin_onboarding.html",
+            ONBOARDING_TEMPLATE,
             new=True,
             creation_key=session["onboarding_creation_key"],
             superadmin=_actor(),
@@ -85,7 +85,7 @@ def new_business():
         result = onboarding.create_draft(dict(request.form), key, _actor())
     except onboarding.OnboardingError as exc:
         return render_template(
-            "superadmin_onboarding.html",
+            ONBOARDING_TEMPLATE,
             new=True,
             creation_key=key,
             superadmin=_actor(),
@@ -110,7 +110,7 @@ def detail(business_id: int):
     if not 1 <= step <= onboarding.MAX_STEP:
         abort(404)
     return render_template(
-        "superadmin_onboarding.html",
+        ONBOARDING_TEMPLATE,
         new=False,
         superadmin=_actor(),
         state=state,
@@ -125,6 +125,45 @@ def detail(business_id: int):
     )
 
 
+def _schedule_from_form(day: int) -> dict:
+    opened = request.form.get(f"open_{day}") == "on"
+    return {
+        "day_of_week": day,
+        "is_open": opened,
+        "morning_start": request.form.get(f"morning_start_{day}") or None if opened else None,
+        "morning_end": request.form.get(f"morning_end_{day}") or None if opened else None,
+        "afternoon_start": request.form.get(f"afternoon_start_{day}") or None if opened else None,
+        "afternoon_end": request.form.get(f"afternoon_end_{day}") or None if opened else None,
+    }
+
+
+def _save_step(business_id: int, step: int, actor: dict) -> dict | None:
+    if step == 1:
+        onboarding.save_commercial(business_id, dict(request.form), actor)
+    elif step == 2:
+        onboarding.save_preference(business_id, actor, mode=request.form.get("mode", ""))
+    elif step == 5:
+        onboarding.save_hours(
+            business_id,
+            actor,
+            [_schedule_from_form(day) for day in range(7)],
+            request.form.get("slot_duration"),
+            request.form.get("break_between_slots"),
+        )
+    elif step == 6:
+        choice = request.form.get("invitation", "")
+        if choice not in {"send", "later"}:
+            raise onboarding.OnboardingError("Elegí cuándo enviar la invitación.")
+        return onboarding.assign_owner(
+            business_id,
+            actor,
+            request.form.get("owner_email", ""),
+            request.form.get("responsible_name", ""),
+            invite_on_publish=choice == "send",
+        )
+    return None
+
+
 def save(business_id: int):
     denied = _superadmin_gate()
     if denied:
@@ -136,56 +175,12 @@ def save(business_id: int):
     try:
         onboarding.load(business_id)
         actor = _actor()
-        invitation_to_send = None
-        if step == 1:
-            onboarding.save_commercial(business_id, dict(request.form), actor)
-        elif step == 2:
-            onboarding.save_preference(business_id, actor, mode=request.form.get("mode", ""))
-        elif step == 5:
-            schedules = []
-            for day in range(7):
-                opened = request.form.get(f"open_{day}") == "on"
-                schedules.append(
-                    {
-                        "day_of_week": day,
-                        "is_open": opened,
-                        "morning_start": request.form.get(f"morning_start_{day}") or None
-                        if opened
-                        else None,
-                        "morning_end": request.form.get(f"morning_end_{day}") or None
-                        if opened
-                        else None,
-                        "afternoon_start": request.form.get(f"afternoon_start_{day}") or None
-                        if opened
-                        else None,
-                        "afternoon_end": request.form.get(f"afternoon_end_{day}") or None
-                        if opened
-                        else None,
-                    }
-                )
-            onboarding.save_hours(
-                business_id,
-                actor,
-                schedules,
-                request.form.get("slot_duration"),
-                request.form.get("break_between_slots"),
-            )
-        elif step == 6:
-            invitation_choice = request.form.get("invitation", "")
-            if invitation_choice not in {"send", "later"}:
-                raise onboarding.OnboardingError("Elegí cuándo enviar la invitación.")
-            invitation_to_send = onboarding.assign_owner(
-                business_id,
-                actor,
-                request.form.get("owner_email", ""),
-                request.form.get("responsible_name", ""),
-                invite_on_publish=invitation_choice == "send",
-            )
+        invitation_to_send = _save_step(business_id, step, actor)
         destination = min(step + 1, onboarding.MAX_STEP)
         if request.form.get("action") == "later":
             destination = step
         onboarding.save_preference(business_id, actor, step=destination)
-    except (onboarding.OnboardingError, ValueError) as exc:
+    except onboarding.OnboardingError as exc:
         return _redirect_error(business_id, step, str(exc))
     if invitation_to_send and not _deliver_invitation(business_id, invitation_to_send):
         return _redirect_error(
