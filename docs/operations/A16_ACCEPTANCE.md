@@ -13,6 +13,11 @@ fresh database per case and remove it afterward. Never point this variable at a
 production database. The command refuses to run without the variable and fails
 unless PostgreSQL-backed cases actually pass.
 
+The current acceptance matrix contains 37 required test cases, including 16
+required PostgreSQL cases. A failed or skipped case, a missing test/parameter,
+an incomplete PostgreSQL subset, or any category without passing evidence makes
+the overall report fail and returns a nonzero exit code.
+
 It reuses the persistent identity API tests and existing browser tests for OTP,
 reservations, rescheduling, cancellation, chat, devices, session persistence,
 CSRF, isolation, and responsive layouts. The added browser regression covers a
