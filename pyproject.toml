@@ -77,6 +77,11 @@ explicit_package_bases = true
 files = [
     "services/platform_management.py",
     "services/platform.py",
+    "services/commercial_plans.py",
+    "routes/superadmin_plans.py",
+    "tests/test_commercial_plans.py",
+    "tests/visual/test_commercial_plans_browser.py",
+    "tests_pg/test_commercial_plans_live.py",
     "services/business_onboarding.py",
     "routes/superadmin_onboarding.py",
     "tests/test_business_onboarding.py",

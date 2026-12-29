@@ -45,6 +45,7 @@ EXCLUDED_NAMES: dict[int, str] = {
     21: "021_ai_usage_rollups.sql",
     22: "022_persistent_customer_sessions.sql",
     23: "023_assisted_business_onboarding.sql",
+    24: "024_commercial_plans_pricing.sql",
 }
 WINDOW_VERSIONS: tuple[int, ...] = tuple(range(1, 11))
 APPROVED_SHA256_010 = "4df164a74da221478092080249ee4d848233eac446dace35cfe6d5939fd5b556"
