@@ -49,7 +49,7 @@ from services.appointments import normalize_phone
 TURNOS_URL = "/b/biz-p2/api/turnos?nombre=Cliente%20P2&telefono=11-5555-1234"
 
 _TURNOS_ERROR = (
-    "No pudimos verificar tu consulta. Ingresá el management_token "
+    "No pudimos verificar tu consulta. Ingresá el código de gestión del enlace de confirmación "
     "que recibiste al reservar (en el enlace de gestión del turno)."
 )
 

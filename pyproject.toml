@@ -76,6 +76,7 @@ warn_unused_ignores = true
 explicit_package_bases = true
 files = [
     "services/platform_management.py",
+    "services/appointment_changes.py",
     "services/identity/config.py",
     "services/identity/sessions.py",
     "services/identity/authorization.py",

@@ -105,6 +105,15 @@ def profile(slug: str):
                 (principal.customer_id,),
             ).fetchall()
         }
+        # A booking contact is a convenience only: it never verifies a channel.
+        if not channels.get("phone"):
+            contact = db.execute(
+                "SELECT phone FROM appointments WHERE business_id=? AND customer_id=? "
+                "AND phone IS NOT NULL AND phone<>'' ORDER BY created_at DESC,id DESC LIMIT 1",
+                (bid, principal.customer_id),
+            ).fetchone()
+            if contact:
+                channels["phone"] = contact[0]
         link = get_business_customer(db, bid, principal.customer_id)
         devices = [
             {
