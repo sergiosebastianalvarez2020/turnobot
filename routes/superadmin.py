@@ -45,6 +45,7 @@ from application.platform import (
     _platform_session_expires_at,
 )
 from application.public_urls import public_url
+from application.qr_code import generate_qr_code
 from application.rate_limit import is_api_request_allowed, is_login_request_allowed
 from application.requests import get_client_ip
 from application.theme_colors import contrast_pairs, palette_summary
@@ -59,13 +60,17 @@ from application.themes import (
     preset_names,
 )
 from database.database import (
+    get_all_services_scoped,
+    get_all_weekly_schedules_scoped,
     get_business_settings_scoped,
+    get_resources_scoped,
     list_members_scoped,
     revoke_all_platform_sessions,
 )
 from database.pg_pool import init_metrics_admin_pg_pool
 from extensions import valid_csrf_token
 from services import platform as platform_service
+from services import platform_management
 from services import visual_identity as visual_identity_service
 from services.ai_config import (
     AIConfigError,
@@ -174,11 +179,16 @@ def superadmin_panel():
     user, _ = _platform_current_user()
     message = request.args.get("message", "")
     error = request.args.get("error", "")
-    businesses = platform_service.list_businesses_for_platform()
+    directory = platform_management.directory(
+        request.args.get("q", ""),
+        request.args.get("status", ""),
+        request.args.get("sort", "name"),
+        request.args.get("page", 1, type=int),
+    )
     return render_template(
         _SUPERADMIN_TEMPLATE,
         superadmin=user,
-        businesses=businesses,
+        **directory,
         section="businesses",
         message=message,
         error=error,
@@ -282,7 +292,8 @@ def superadmin_negocios_detalle(business_id):
     if business_settings:
         business_settings = dict(business_settings)
     members = [dict(m) for m in list_members_scoped(business_id)]
-    invitations = [dict(i) for i in platform_service.list_invitations(business_id)]
+    details = platform_management.detail(business_id)
+    visual, locked = visual_identity_service.load_identity(business_id)
     message = request.args.get("message", "")
     error = request.args.get("error", "")
     public_business_url = public_url(f"/b/{business['slug']}")
@@ -293,7 +304,13 @@ def superadmin_negocios_detalle(business_id):
         business=business,
         business_settings=business_settings,
         members=members,
-        invitations=invitations,
+        **details,
+        services=get_all_services_scoped(business_id),
+        schedules=get_all_weekly_schedules_scoped(business_id),
+        resources=get_resources_scoped(business_id),
+        visual_preset=visual.get("theme_preset"),
+        lock_count=len(locked),
+        qr_code=generate_qr_code(public_business_url) if public_business_url else None,
         message=message,
         error=error,
         public_business_url=public_business_url,
@@ -308,6 +325,8 @@ def superadmin_negocios_aprobar(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if platform_service.get_business_by_id_platform(business_id) is None:
+        abort(404)
     user, _ = _platform_current_user()
     result = platform_service.approve_business(business_id)
     if not result["success"]:
@@ -339,6 +358,8 @@ def superadmin_negocios_desactivar(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if platform_service.get_business_by_id_platform(business_id) is None:
+        abort(404)
     user, _ = _platform_current_user()
     ok = platform_service.set_business_active(business_id, False)
     if not ok:
@@ -362,6 +383,13 @@ def superadmin_negocios_activar(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    business = platform_service.get_business_by_id_platform(business_id)
+    if business is None:
+        abort(404)
+    if business["pending"]:
+        return redirect(
+            f"/superadmin/negocios/{business_id}?error=La solicitud requiere aprobación."
+        )
     user, _ = _platform_current_user()
     ok = platform_service.set_business_active(business_id, True)
     if not ok:
@@ -385,6 +413,13 @@ def superadmin_negocios_reinviar(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    business = platform_service.get_business_by_id_platform(business_id)
+    if business is None:
+        abort(404)
+    if business["pending"]:
+        return redirect(
+            f"/superadmin/negocios/{business_id}?error=La solicitud requiere aprobación."
+        )
     user, _ = _platform_current_user()
     # buscar owner del negocio
     owner = None
@@ -404,19 +439,16 @@ def superadmin_negocios_reinviar(business_id):
         user["email"],
         business_id,
         "invitation_resent",
-        f"Nueva invitación enviada a {owner['email']}",
+        "Nueva invitación generada para el responsable",
         get_client_ip(),
     )
-    # EMAIL 2: nueva invitación al owner
-    business = platform_service.get_business_by_id_platform(business_id)
-    if business:
-        send_approved_invitation_email(
-            owner["email"],
-            business["name"],
-            public_url(f"/b/{business['slug']}/invitacion/{token}"),
-            expires_at,
-            platform_service.invitation_lifetime_hours(),
-        )
+    send_approved_invitation_email(
+        owner["email"],
+        business["name"],
+        public_url(f"/b/{business['slug']}/invitacion/{token}"),
+        expires_at,
+        platform_service.invitation_lifetime_hours(),
+    )
     return redirect(f"/superadmin/negocios/{business_id}?message=Nueva invitación generada.")
 
 
@@ -488,6 +520,13 @@ def superadmin_visual_identity_detail(business_id):
     )
 
 
+def _visual_audit_detail(detail, result):
+    overridden = result.get("overridden_locks", ())
+    if overridden:
+        return detail + ". Opciones bloqueadas modificadas: " + ", ".join(overridden)
+    return detail
+
+
 def superadmin_visual_identity_save(business_id):
     """Guarda la config visual completa (el Super Admin no está limitado por locks)."""
     denied = _superadmin_gate()
@@ -495,6 +534,8 @@ def superadmin_visual_identity_save(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if platform_service.get_business_by_id_platform(business_id) is None:
+        abort(404)
     user, _ = _platform_current_user()
     config = {key: request.form.get(key, "") for key in CONFIG_KEYS}
     result = visual_identity_service.save_identity(
@@ -511,7 +552,9 @@ def superadmin_visual_identity_save(business_id):
         user["email"],
         business_id,
         "visual_identity_updated",
-        f"Identidad visual guardada (preset: {result['config'].get('theme_preset')})",
+        _visual_audit_detail(
+            f"Identidad visual guardada (preset: {result['config'].get('theme_preset')})", result
+        ),
         get_client_ip(),
     )
     return redirect(f"/superadmin/identidad/{business_id}?message=Identidad visual guardada.")
@@ -524,6 +567,8 @@ def superadmin_visual_identity_preset(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if platform_service.get_business_by_id_platform(business_id) is None:
+        abort(404)
     user, _ = _platform_current_user()
     preset = (request.form.get("theme_preset", "") or "").strip().lower()
     result = visual_identity_service.apply_preset(
@@ -538,7 +583,7 @@ def superadmin_visual_identity_preset(business_id):
         user["email"],
         business_id,
         "visual_identity_preset",
-        f"Preset visual aplicado: {preset}",
+        _visual_audit_detail(f"Preset visual aplicado: {preset}", result),
         get_client_ip(),
     )
     return redirect(f"/superadmin/identidad/{business_id}?message=Preset aplicado correctamente.")
@@ -551,6 +596,8 @@ def superadmin_visual_identity_locks(business_id):
         return denied
     if not valid_csrf_token(request.form.get("csrf_token")):
         return _INVALID_REQUEST, 400
+    if platform_service.get_business_by_id_platform(business_id) is None:
+        abort(404)
     user, _ = _platform_current_user()
     locked = request.form.getlist("locked_options")
     result = visual_identity_service.save_locked_options(business_id, locked)

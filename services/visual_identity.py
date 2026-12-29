@@ -298,7 +298,10 @@ def _save_identity_locked(business_id, config, *, actor=None, enforce_locks=True
     if not _persist_identity(business_id, normalized, locked):
         return _denied("storage_error")
 
-    return {"success": True, "config": normalized, "actor": actor}
+    overridden = sorted(
+        key for key in CONFIG_KEYS if key in locked and current.get(key) != normalized.get(key)
+    )
+    return {"success": True, "config": normalized, "actor": actor, "overridden_locks": overridden}
 
 
 def _persist_identity(business_id, normalized, locked):

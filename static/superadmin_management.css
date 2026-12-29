@@ -1,0 +1,33 @@
+.management-header,.management-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.management-header{justify-content:space-between;margin-bottom:20px}
+.management-header h1{font-size:clamp(1.55rem,4vw,2.25rem);margin-bottom:5px}
+.management-indicators,.management-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:12px;margin-bottom:20px}
+.management-indicators a{display:grid;gap:4px;padding:14px;border-radius:12px;border:1px solid #436187;background:#12274b;color:#eaf4ff;text-decoration:none}
+.management-indicators a:hover{border-color:#9db4d6;text-decoration:underline}
+.management-indicators strong{font-size:1.6rem}
+.management-indicators span{font-size:.875rem}
+.management-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr))}
+.management-grid .card{margin:0;min-width:0;overflow-wrap:anywhere}
+.management-list{list-style:none}
+.management-list li{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid #436187}
+.management-list li>div{flex:1 1 170px;min-width:0;overflow-wrap:anywhere}
+.management-list a,.management-back{color:#a8d8ff;font-weight:700}
+.management-checks{padding-left:1.25rem;margin-top:10px}
+.management-checks li+li{margin-top:5px}
+.management-actions,.directory-count{margin-top:12px}
+.management-table{overflow-x:auto}
+.management-table table{min-width:420px}
+.management-qr{width:132px;height:132px;border-radius:8px}
+.management-public{min-width:0;flex:1 1 220px}
+.management-panel .btn-primary,.menu-link.active{background:#174caf}
+.management-panel :focus-visible,.menu :focus-visible{outline:3px solid #a8d8ff;outline-offset:3px}
+.management-panel progress{width:100%;accent-color:#86efac}
+@media(max-width:600px){
+    .management-panel.container{padding-inline:12px}
+    .management-header,.management-list li{align-items:flex-start}
+    .management-filters .field{width:100%;min-width:0}
+    .topbar{position:static;flex-wrap:wrap;padding:12px}
+    .topbar-right{flex-wrap:wrap;overflow-wrap:anywhere;min-width:0}
+    nav.menu{padding:12px}
+}
+.management-nav-group{display:flex;flex-wrap:wrap;gap:4px}

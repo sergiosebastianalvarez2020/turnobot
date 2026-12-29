@@ -218,6 +218,8 @@ class TestSuperadminVisualIdentity(unittest.TestCase):
         self.assertIn("message=", resp.headers["Location"])
         config, _locked = vi.load_identity(self.business_id)
         self.assertEqual(config["primary_color"], "#0F766E")
+        detail = self.client.get(f"/superadmin/negocios/{self.business_id}")
+        self.assertIn("Opciones bloqueadas modificadas: primary_color", detail.text)
 
     def test_bloqueo_opcion_desconocida_rechazada(self):
         resp = self._post_locks(["campo_inventado"])
