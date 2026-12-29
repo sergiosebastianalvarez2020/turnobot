@@ -1,0 +1,7 @@
+.delegated-banner { position: sticky; top: 0; z-index: 20; margin: 0 0 20px; padding: 12px 16px; border: 2px solid #9fd1ff; border-radius: 12px; background: #102d50; color: #fff; box-shadow: 0 8px 24px #06182f30; }
+.delegated-banner strong { min-width: 0; font-size: 1rem; }
+.delegated-banner form { margin: 0; }
+.delegated-banner button { min-height: 44px; max-width: 100%; padding: 8px 14px; border: 1px solid #fff; border-radius: 8px; background: #fff; color: #102d50; font-size: .9rem; font-weight: 700; line-height: 1.2; cursor: pointer; }
+.share-btn-whatsapp, .share-btn-whatsapp:hover { background: #116b39; border-color: #116b39; color: #fff; }
+.delegated-banner button:focus-visible { outline: 3px solid #f9c846; outline-offset: 2px; }
+@media (max-width: 600px) { .delegated-banner { align-items: stretch; } .delegated-banner form, .delegated-banner button { width: 100%; } }

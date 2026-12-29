@@ -34,10 +34,25 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
-    from routes import superadmin_onboarding
+    from routes import superadmin_delegation, superadmin_onboarding
     from routes.ai_monitoring import monitoring
     from routes.customer_identity_admin import register as register_customer_identity
     from routes.superadmin_plans import register as register_commercial_plans
+
+    app.before_request(superadmin_delegation.enforce)
+    app.after_request(superadmin_delegation.audit_response)
+    app.add_url_rule(
+        "/superadmin/negocios/<int:business_id>/gestionar",
+        endpoint="superadmin_delegate_start",
+        view_func=superadmin_delegation.start,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/superadmin/gestionar/salir",
+        endpoint="superadmin_delegate_stop",
+        view_func=superadmin_delegation.stop,
+        methods=["POST"],
+    )
 
     register_customer_identity(app)
     register_commercial_plans(app)

@@ -1,7 +1,7 @@
 # A-15.5 — Catálogo de planes y precios de TurnoBot
 
-**Rama:** `feat/a155-commercial-plans-pricing`  
-**Base:** `origin/main` (`a5e2ad7`)  
+**Rama:** `feat/a155-commercial-plans-pricing`
+**Base:** `origin/main` (`a5e2ad7`) + integración `origin/main` (`28ea47e`, incluye A-15.3) en remediación A-15.5.1
 **Alcance:** Módulo comercial de planes, precios en ARS, características controladas, promociones, condiciones especiales por comercio e historial inmutable de versiones, administrado exclusivamente por el superadministrador.
 
 ---
@@ -10,8 +10,8 @@
 
 El módulo vive en una capa comercial dedicada e independiente de las tablas de fidelización (`loyalty_*`) y de reservas (`appointments`):
 
-- **Migración SQLite:** [046_commercial_plans_pricing.sql](file:///C:/Proyectos/turnobot/.worktrees/a15-5/migrations/046_commercial_plans_pricing.sql)
-- **Migración PostgreSQL:** [024_commercial_plans_pricing.sql](file:///C:/Proyectos/turnobot/.worktrees/a15-5/migrations_pg/024_commercial_plans_pricing.sql)
+- **Migración SQLite:** [047_commercial_plans_pricing.sql](file:///C:/Proyectos/turnobot/.worktrees/a15-5/migrations/047_commercial_plans_pricing.sql)
+- **Migración PostgreSQL:** [025_commercial_plans_pricing.sql](file:///C:/Proyectos/turnobot/.worktrees/a15-5/migrations_pg/025_commercial_plans_pricing.sql)
 - **Servicio:** [commercial_plans.py](file:///C:/Proyectos/turnobot/.worktrees/a15-5/services/commercial_plans.py)
 - **Rutas superadmin:** [superadmin_plans.py](file:///C:/Proyectos/turnobot/.worktrees/a15-5/routes/superadmin_plans.py)
 - **Vistas y estilos:** [superadmin_plans.html](file:///C:/Proyectos/turnobot/.worktrees/a15-5/templates/superadmin_plans.html), [superadmin_plan_detail.html](file:///C:/Proyectos/turnobot/.worktrees/a15-5/templates/superadmin_plan_detail.html), [superadmin_plans_promotions.html](file:///C:/Proyectos/turnobot/.worktrees/a15-5/templates/superadmin_plans_promotions.html), [superadmin_plans_conditions.html](file:///C:/Proyectos/turnobot/.worktrees/a15-5/templates/superadmin_plans_conditions.html), [superadmin_plans.css](file:///C:/Proyectos/turnobot/.worktrees/a15-5/static/superadmin_plans.css)
@@ -51,7 +51,7 @@ El módulo vive en una capa comercial dedicada e independiente de las tablas de 
 
 ## 4. Dependencias y coordinación con A-15.3 / A-15.6 / A-15.7
 
-- **Conflicto de numeración con A-15.3:** El worktree paralelo de A-15.3 contiene migraciones aún no mergeadas `046_platform_delegations.sql` y `024_platform_delegations.sql`. Como `database/pg_migrator.py` exige versiones contiguas desde `001` sin huecos, esta rama basada en `origin/main` (`045`/`023`) utiliza `046_commercial_plans_pricing.sql` y `024_commercial_plans_pricing.sql`. La segunda rama en integrarse deberá renumerar sus migraciones a `047`/`025`.
+- **Conflicto de numeración con A-15.3 (resuelto en A-15.5.1):** A-15.3 integró en `origin/main` `migrations/046_platform_delegations.sql` y `migrations_pg/024_platform_delegations.sql`. Esta rama renumeró sus migraciones a `migrations/047_commercial_plans_pricing.sql` y `migrations_pg/025_commercial_plans_pricing.sql` y actualizó `database/migration_window.py` para excluir también `025_commercial_plans_pricing.sql` (A-15.3 ya excluía `024`). Las pruebas y docs de la rama se actualizaron a la numeración definitiva.
 - **Preparación para A-15.6 y A-15.7:** Las futuras suscripciones deberán referenciar `commercial_plan_versions.id` (no solo `commercial_plans.id`) para preservar el precio y alcance contratados ante cambios posteriores del catálogo.
 - **Fuera de alcance (respetado):** No se implementaron motor de suscripciones, cobros, facturación, Mercado Pago, renovaciones automáticas, suspensión financiera ni bloqueo efectivo de funcionalidades por plan.
 

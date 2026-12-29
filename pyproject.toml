@@ -75,6 +75,12 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "services/platform_delegation.py",
+    "routes/superadmin_delegation.py",
+    "tests/test_platform_delegation.py",
+    "tests/visual/test_platform_delegation_browser.py",
+    "application/tenant.py",
+    "routes/superadmin.py",
     "services/platform_management.py",
     "services/platform.py",
     "services/commercial_plans.py",

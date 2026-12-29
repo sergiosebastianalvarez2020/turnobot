@@ -884,7 +884,7 @@ def get_all_services_scoped(business_id):
     try:
         return connection.execute(
             """
-            SELECT id, name, price, duration, active
+            SELECT id, name, price, duration, active, description
             FROM services
             WHERE business_id = ?
             ORDER BY id
@@ -895,16 +895,16 @@ def get_all_services_scoped(business_id):
         connection.close()
 
 
-def create_service_scoped(business_id, name, price, duration, active=True):
+def create_service_scoped(business_id, name, price, duration, active=True, description=""):
     """Crea un servicio asociado explícitamente a un negocio."""
     connection = get_connection()
     try:
         cursor = connection.execute(
             """
-            INSERT INTO services (business_id, name, price, duration, active)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO services (business_id, name, price, duration, active, description)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (business_id, name, price, duration, 1 if active else 0),
+            (business_id, name, price, duration, 1 if active else 0, description),
         )
         connection.commit()
         return cursor.lastrowid
@@ -912,17 +912,17 @@ def create_service_scoped(business_id, name, price, duration, active=True):
         connection.close()
 
 
-def update_service_scoped(service_id, business_id, name, price, duration, active):
+def update_service_scoped(service_id, business_id, name, price, duration, active, description=None):
     """Modifica un servicio solo si pertenece al negocio indicado."""
     connection = get_connection()
     try:
         cursor = connection.execute(
             """
             UPDATE services
-            SET name = ?, price = ?, duration = ?, active = ?
+            SET name = ?, price = ?, duration = ?, active = ?, description = COALESCE(?, description)
             WHERE id = ? AND business_id = ?
             """,
-            (name, price, duration, 1 if active else 0, service_id, business_id),
+            (name, price, duration, 1 if active else 0, description, service_id, business_id),
         )
         connection.commit()
         return cursor.rowcount == 1

@@ -104,6 +104,8 @@ _INVALID_REQUEST = "Solicitud no válida"
 
 def _require_admin_membership():
     """Valida sesión + membresía administrativa (owner/admin) del negocio actual."""
+    if getattr(g, "delegated_management", None) is not None:
+        return None
     if not _is_authenticated():
         _clear_business_session()
         return redirect(_login_url())
@@ -161,9 +163,12 @@ def _service_form_data(form):
     price_raw = form.get("price", "").strip()
     duration_raw = form.get("duration", "").strip()
     active = form.get("active") == "1"
+    description = form.get("description", "").strip()
 
     if not name:
         return None, "El nombre del servicio es obligatorio."
+    if len(description) > 500:
+        return None, "La descripción del servicio es demasiado larga."
 
     try:
         price = float(price_raw)
@@ -181,7 +186,7 @@ def _service_form_data(form):
     if duration <= 0:
         return None, "La duración debe ser un entero mayor que cero."
 
-    return (name, price, duration, active), None
+    return (name, price, duration, active, description), None
 
 
 def _business_identity(business_id):
@@ -308,6 +313,7 @@ def _admin_usuarios_gate():
 
 def _render_admin():
     business_id = get_current_business_id()
+    delegated_mode = getattr(g, "delegated_management", None) is not None
     settings = get_business_settings_scoped(business_id)
     if business_id is None:
         abort(404)
@@ -333,11 +339,12 @@ def _render_admin():
         status = "confirmed"
     appointment_date = request.args.get("fecha") or None
     per_page = min(50, max(1, int(request.args.get("per_page", "25"))))
-    total_appointments_for_status = get_appointment_counts(business_id).get(status, 0)
+    counts = {} if delegated_mode else get_appointment_counts(business_id)
+    total_appointments_for_status = counts.get(status, 0)
     total_pages = max(1, (total_appointments_for_status + per_page - 1) // per_page)
     page = max(1, min(int(request.args.get("page", "1")), total_pages))
     offset = (page - 1) * per_page
-    actor_user_id = session.get("user_id")
+    actor_user_id = None if delegated_mode else session.get("user_id")
     membership = (
         get_membership_scoped(actor_user_id, business_id) if actor_user_id and business_id else None
     )
@@ -349,12 +356,16 @@ def _render_admin():
     )
     weekly_schedule = get_all_weekly_schedules_scoped(business_id) if business_id else []
     visual_config, visual_locked = visual_identity.load_identity(business_id)
-    appointments_list = get_appointments(
-        status=status,
-        appointment_date=appointment_date,
-        business_id=business_id,
-        limit=per_page,
-        offset=offset,
+    appointments_list = (
+        []
+        if delegated_mode
+        else get_appointments(
+            status=status,
+            appointment_date=appointment_date,
+            business_id=business_id,
+            limit=per_page,
+            offset=offset,
+        )
     )
     business = g.current_business
     slug = business.get("slug") if business else None
@@ -363,7 +374,9 @@ def _render_admin():
     return render_template(
         "admin.html",
         appointments=appointments_list,
-        counts=get_appointment_counts(business_id),
+        counts=counts,
+        delegated_mode=delegated_mode,
+        delegated_business=g.delegated_management if delegated_mode else None,
         selected_status=status,
         selected_date=appointment_date or "",
         business_name=settings["business_name"],
@@ -395,9 +408,9 @@ def _render_admin():
         schedule_error=request.args.get("schedule_error", ""),
         can_manage_memberships=can_manage_memberships,
         is_owner=is_owner,
-        smtp_configured=smtp_configured(),
-        whatsapp_settings=get_business_whatsapp_settings(business_id),
-        whatsapp_meta_configured=is_meta_configured(),
+        smtp_configured=False if delegated_mode else smtp_configured(),
+        whatsapp_settings=None if delegated_mode else get_business_whatsapp_settings(business_id),
+        whatsapp_meta_configured=False if delegated_mode else is_meta_configured(),
         pagination={
             "page": page,
             "per_page": per_page,
@@ -1485,12 +1498,8 @@ def admin_create_resource(slug=None):
         return redirect(_admin_url(resource_error="El nombre del recurso es obligatorio."))
     if len(name) > 120:
         return redirect(_admin_url(resource_error="El nombre del recurso es demasiado largo."))
-    result = create_resource_scoped(business_id, name)
-    if not result.get("success"):
-        if result.get("reason") == "duplicate_name":
-            return redirect(
-                _admin_url(resource_error="Ya existe un recurso con ese nombre en este negocio.")
-            )
+    resource_id = create_resource_scoped(business_id, name)
+    if resource_id is None:
         return redirect(_admin_url(resource_error="No se pudo crear el recurso."))
     return redirect(_admin_url(resource_message="El recurso se creó correctamente."))
 

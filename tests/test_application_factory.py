@@ -104,9 +104,9 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 242)
+        self.assertEqual(len(rules), 244)
         self.assertTrue(any(r.rule == "/superadmin/ia/monitoreo" for r in rules))
-        self.assertEqual(len(endpoints), 203)
+        self.assertEqual(len(endpoints), 205)
         self.assertEqual(
             [r.rule for r in rules if r.endpoint == "customer_reschedule_times"],
             ["/b/<slug>/cliente/turnos/<int:appointment_id>/horarios"],
@@ -182,8 +182,12 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
             for func in new_app.template_context_processors.get(None, [])
         ]
 
-        self.assertEqual(before_request, ["load_current_business", "_reject_oversized_requests"])
-        self.assertEqual(after_request, ["add_security_headers", "private_customer_response"])
+        self.assertEqual(
+            before_request, ["load_current_business", "_reject_oversized_requests", "enforce"]
+        )
+        self.assertEqual(
+            after_request, ["add_security_headers", "private_customer_response", "audit_response"]
+        )
         self.assertIn("inject_admin_prefix", context_processors)
         self.assertIn("inject_business_settings", context_processors)
         self.assertTrue(callable(new_app.jinja_env.globals.get("csrf_token")))

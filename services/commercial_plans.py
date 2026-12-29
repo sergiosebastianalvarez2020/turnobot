@@ -410,7 +410,7 @@ def create_plan(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
                     name,
                     description,
                     status,
-                    1 if available_for_new else 0,
+                    bool(available_for_new),
                     display_order,
                     CURRENCY_ARS,
                     actor.get("id"),
@@ -556,7 +556,7 @@ def update_plan_and_version(
                 (
                     name,
                     description,
-                    1 if available_for_new else 0,
+                    bool(available_for_new),
                     display_order,
                     new_version_id,
                     now_iso,
@@ -578,11 +578,11 @@ def update_plan_and_version(
                     display_order = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (name, description, 1 if available_for_new else 0, display_order, now_iso, plan_id),
+                (name, description, bool(available_for_new), display_order, now_iso, plan_id),
             )
             _audit(conn, actor, "commercial_plan_updated", f"plan={plan_row['code']} metadata_only")
+        detail = _fetch_plan_detail(conn, plan_id)
 
-    detail = get_plan_detail(plan_id)
     assert detail is not None
     detail["version_created"] = new_version_created
     return detail
@@ -600,14 +600,14 @@ def set_plan_status(
         if not row:
             raise CommercialNotFoundError("Plan comercial no encontrado.")
         archived_at = now_iso if new_status == "archived" else None
-        available = 0 if new_status == "archived" else row["available_for_new"]
+        available = False if new_status == "archived" else bool(row["available_for_new"])
         conn.execute(
             """
             UPDATE commercial_plans
             SET status = ?, available_for_new = ?, archived_at = ?, updated_at = ?
             WHERE id = ?
             """,
-            (new_status, available, archived_at, now_iso, plan_id),
+            (new_status, bool(available), archived_at, now_iso, plan_id),
         )
         _audit(
             conn,
@@ -646,7 +646,7 @@ def list_plans(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         params.append(mode)
     if _parse_bool(flt.get("available_only")):
         clauses.append("p.available_for_new = ? AND p.status = 'active'")
-        params.append(True if db.get_backend() == "postgresql" else 1)
+        params.append(True)
 
     sql = f"""
         SELECT p.*,
@@ -709,26 +709,18 @@ def list_plans(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     return results
 
 
-def get_plan_detail(plan_id: int) -> dict[str, Any] | None:
-    """Devuelve un plan con su versión actual y su historial completo inmutable."""
-    conn = db.get_connection()
-    try:
-        plan_row = conn.execute(
-            "SELECT * FROM commercial_plans WHERE id = ?", (plan_id,)
-        ).fetchone()
-        if not plan_row:
-            return None
-        versions = conn.execute(
-            """
-            SELECT * FROM commercial_plan_versions
-            WHERE plan_id = ?
-            ORDER BY version_number DESC
-            """,
-            (plan_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-
+def _fetch_plan_detail(conn: Any, plan_id: int) -> dict[str, Any] | None:
+    plan_row = conn.execute("SELECT * FROM commercial_plans WHERE id = ?", (plan_id,)).fetchone()
+    if not plan_row:
+        return None
+    versions = conn.execute(
+        """
+        SELECT * FROM commercial_plan_versions
+        WHERE plan_id = ?
+        ORDER BY version_number DESC
+        """,
+        (plan_id,),
+    ).fetchall()
     hydrated_versions = [_hydrate_version(v) for v in versions]
     current = next(
         (v for v in hydrated_versions if v["id"] == plan_row["current_version_id"]),
@@ -738,6 +730,15 @@ def get_plan_detail(plan_id: int) -> dict[str, Any] | None:
     plan["current_version"] = current
     plan["versions"] = hydrated_versions
     return plan
+
+
+def get_plan_detail(plan_id: int) -> dict[str, Any] | None:
+    """Devuelve un plan con su versión actual y su historial completo inmutable."""
+    conn = db.get_connection()
+    try:
+        return _fetch_plan_detail(conn, plan_id)
+    finally:
+        conn.close()
 
 
 def get_plan_version(version_id: int) -> dict[str, Any] | None:
@@ -852,8 +853,8 @@ def create_promotion(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, A
                     payload["discount_bps"],
                     payload["discount_cents"],
                     payload["bonus_trial_days"],
-                    1 if payload["waive_setup_fee"] else 0,
-                    1 if payload["stackable"] else 0,
+                    bool(payload["waive_setup_fee"]),
+                    bool(payload["stackable"]),
                     payload["priority"],
                     payload["starts_at"],
                     payload["ends_at"],
@@ -1034,7 +1035,7 @@ def create_business_condition(data: dict[str, Any], actor: dict[str, Any]) -> di
                 payload["special_price_cents"],
                 payload["discount_bps"],
                 payload["discount_cents"],
-                1 if payload["waive_setup_fee"] else 0,
+                bool(payload["waive_setup_fee"]),
                 payload["custom_trial_days"],
                 payload["notes"],
                 payload["starts_at"],
