@@ -15,7 +15,7 @@ import uuid
 from time import monotonic
 from urllib.parse import urlsplit
 
-from flask import abort, current_app, g, request
+from flask import abort, current_app, g, request, session
 
 from application.logging_config import logger
 from database.business_domains import resolve_business_domain
@@ -114,6 +114,24 @@ def _business_id_from(business):
 
 def _load_slug_business(slug):
     g.current_business = _load_seam("resolve_business")(slug)
+    if (
+        g.current_business is None
+        and request.path.startswith(f"/b/{slug}/admin")
+        and session.get("delegated_token")
+    ):
+        from application.platform import _platform_current_user
+        from services.platform_delegation import current
+
+        user, platform_token = _platform_current_user()
+        delegation = current(user, platform_token, session.get("delegated_token"))
+        if delegation is None:
+            session.pop("delegated_token", None)
+        if delegation is not None and delegation["slug"] == slug:
+            g.current_business = {
+                "id": delegation["business_id"],
+                "name": delegation["name"],
+                "slug": delegation["slug"],
+            }
     if g.current_business is None:
         if hasattr(g, "current_business"):
             delattr(g, "current_business")

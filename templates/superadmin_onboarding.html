@@ -74,7 +74,8 @@
         <h2 id="step-title">3. Identidad visual</h2>
         <p class="wizard-hint">El editor existente permite cargar logo, portada y favicon, ajustar colores y textos y ver la presentación móvil y de escritorio. Los cambios de campos bloqueados quedan auditados.</p>
         <p class="wizard-status">{{ 'Identidad visual personalizada' if state.visual_saved else 'Diseño predeterminado listo para personalizar' }}</p>
-        <a class="button primary" href="{{ url_for('superadmin_visual_identity_detail', business_id=state.id) }}">Abrir editor visual</a>
+        <a class="button primary" href="{{ url_for('superadmin_visual_workspace', business_id=state.id) }}">Abrir editor visual</a>
+        <a class="button secondary" href="{{ url_for('superadmin_template_library', business_id=state.id) }}">Explorar plantillas por rubro</a>
         <form method="post" action="{{ url_for('superadmin_onboarding_save', business_id=state.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="step" value="3">
             <div class="wizard-actions"><a class="button secondary" href="{{ url_for('superadmin_onboarding_detail', business_id=state.id, step=2) }}">Atrás</a><button class="button primary">Siguiente</button><button class="button secondary" name="action" value="later">Guardar y continuar después</button></div>

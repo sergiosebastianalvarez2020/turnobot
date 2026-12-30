@@ -32,13 +32,16 @@ pytestmark = pytest.mark.no_pg
 def chat_env(tenant, monkeypatch):  # noqa: F811 - imported pytest fixture
     import routes.customer_identity as customer_identity
     from database import database
-    from services import ai_adaptive, ai_adaptive_store, conversation_flow_store
+    from services import ai_adaptive, ai_adaptive_store, conversation_flow_store, visual_identity
     from services.identity import chat
 
     connect, business, resource, *_ = tenant
     monkeypatch.setattr(conversations, "get_connection", connect)
     monkeypatch.setattr(chat, "get_connection", connect)
     monkeypatch.setattr(customer_identity, "get_connection", connect)
+    # Public landing configuration now loads the published presentation through
+    # visual_identity; keep that read on this test's isolated tenant database.
+    monkeypatch.setattr(visual_identity, "get_connection", connect)
     monkeypatch.setattr(conversation_flow_store, "get_connection", connect)
     # Keep the adaptive router on the same per-test database/backend as the flow.
     # Imported connection/backend seams must not fall back to the module SQLite DB.

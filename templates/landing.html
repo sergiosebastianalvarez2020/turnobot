@@ -52,7 +52,7 @@
 
     data-api-prefix="{{ api_prefix|e }}"
 
-    style="--primary: {{ theme.get('primary', '#1463FF')|e }}; --primary-dark: {{ theme.get('primary_dark', '#0757E8')|e }}; --primary-hover: {{ theme.get('primary_hover', '#0757E8')|e }}; --primary-light: {{ theme.get('primary_light', '#3B82F6')|e }}; --primary-rgb: {{ theme.get('primary_rgb', '20, 99, 255')|e }}; --primary-deep: {{ theme.get('secondary', '#0B1B3A')|e }}; --bg: {{ theme.get('background', '#EAF4FF')|e }}; --surface: {{ theme.get('surface', '#FFFFFF')|e }}; --text: {{ theme.get('text', '#102A56')|e }}; --text-secondary: {{ theme.get('text_secondary', '#4A6590')|e }}; --border: {{ theme.get('border', '#C9DDF8')|e }}; --blue-border: {{ theme.get('blue_border', '#C9DDF8')|e }}; --font-family: '{{ safe_font|e }}'; --header-overlay-opacity: {{ public_frontend_config.branding.header_overlay_opacity }};"
+    style="--primary: {{ theme.get('primary', '#1463FF')|e }}; --primary-dark: {{ theme.get('primary_dark', '#0757E8')|e }}; --primary-hover: {{ theme.get('primary_hover', '#0757E8')|e }}; --primary-light: {{ theme.get('primary_light', '#3B82F6')|e }}; --primary-rgb: {{ theme.get('primary_rgb', '20, 99, 255')|e }}; --primary-deep: {{ theme.get('secondary', '#0B1B3A')|e }}; --bg: {{ theme.get('background', '#EAF4FF')|e }}; --surface: {{ theme.get('surface', '#FFFFFF')|e }}; --text: {{ theme.get('text', '#102A56')|e }}; --text-secondary: {{ theme.get('text_secondary', '#4A6590')|e }}; --border: {{ theme.get('border', '#C9DDF8')|e }}; --blue-border: {{ theme.get('blue_border', '#C9DDF8')|e }}; --button-bg: {{ theme.get('button_bg', '#1463FF')|e }}; --button-text: {{ theme.get('button_text', '#FFFFFF')|e }}; --font-family: '{{ safe_font|e }}'; --header-overlay-opacity: {{ public_frontend_config.branding.header_overlay_opacity }};"
 
 >
 {% include 'customer_identity_bar.html' %}
@@ -153,19 +153,20 @@
 
                 </p>
 
-                <h2>
-
-                    Tu próxima visita<br>
-
-                    empieza <span class="highlight">acá</span>.
-
-                </h2>
+                {% if public_frontend_config.content.welcome_title == 'Tu próxima visita empieza acá.' %}
+                <h2>Tu próxima visita<br>empieza <span class="highlight">acá</span>.</h2>
+                {% else %}
+                <h2>{{ public_frontend_config.content.welcome_title }}</h2>
+                {% endif %}
 
                 <p class="welcome-text">
 
                     {{ public_frontend_config.content.welcome_description|replace('{business_name}', public_frontend_config.business.name)|replace('{business_description}', public_frontend_config.business.description|lower) }}
 
                 </p>
+                {% if public_frontend_config.content.cta_label and public_frontend_config.content.cta_url %}
+                <a class="welcome-cta" href="{{ public_frontend_config.content.cta_url }}" rel="noopener noreferrer">{{ public_frontend_config.content.cta_label }}</a>
+                {% endif %}
 
             </div>
 
@@ -296,6 +297,16 @@
 
 
     <footer class="app-footer">
+        {% set public_content = public_frontend_config.content %}
+        {% if public_content.contact_email or public_content.contact_phone or public_content.instagram_url or public_content.facebook_url or public_content.website_url %}
+        <nav aria-label="Contacto y redes del comercio">
+            {% if public_content.contact_email %}<a href="mailto:{{ public_content.contact_email }}">Email</a>{% endif %}
+            {% if public_content.contact_phone %}<span>{{ public_content.contact_phone }}</span>{% endif %}
+            {% if public_content.instagram_url %}<a href="{{ public_content.instagram_url }}" rel="noopener noreferrer">Instagram</a>{% endif %}
+            {% if public_content.facebook_url %}<a href="{{ public_content.facebook_url }}" rel="noopener noreferrer">Facebook</a>{% endif %}
+            {% if public_content.website_url %}<a href="{{ public_content.website_url }}" rel="noopener noreferrer">Sitio web</a>{% endif %}
+        </nav>
+        {% endif %}
         <a href="{{ url_for('privacy') }}">Política de privacidad</a> · <a href="{{ url_for('terms') }}">Términos y condiciones</a>
 
 
