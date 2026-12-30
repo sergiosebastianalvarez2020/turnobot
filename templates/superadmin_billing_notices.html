@@ -1,0 +1,88 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Vencimientos y avisos - TurnoBot{% endblock %}
+{% block content %}
+<div class="sa-page-head">
+  <div><h1 class="sa-h1">Vencimientos y avisos</h1>
+    <p class="sa-subtitle">Seguimiento financiero y simulación por comercio.</p></div>
+  <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing') }}">Cobros</a>
+</div>
+<section class="sa-card">
+  <h2 class="sa-card-title">Política de avisos</h2>
+  <form class="sa-grid" method="post" action="{{ url_for('superadmin_notice_policy') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ data.policy.version }}">
+    <div class="sa-field"><label for="offsets">Días respecto del vencimiento</label>
+      <input id="offsets" name="offsets" value="{{ data.policy.offsets|join(', ') }}" required></div>
+    <div class="sa-field"><label for="grace">Días de gracia</label>
+      <input id="grace" name="grace_days" type="number" min="0" max="365" value="{{ data.policy.grace_days }}" required></div>
+    <label><input type="checkbox" name="suspend_automatically" {{ 'checked' if data.policy.suspend_automatically }}> Suspensión automática</label>
+    <label><input type="checkbox" name="reactivate_automatically" {{ 'checked' if data.policy.reactivate_automatically }}> Reactivación automática</label>
+    <div class="sa-field"><label for="policy-reason">Motivo</label>
+      <input id="policy-reason" name="reason" minlength="3" required></div>
+    <button class="sa-btn" type="submit">Guardar política</button>
+  </form>
+</section>
+<section class="sa-card">
+  <h2 class="sa-card-title">Comercios</h2>
+  <ul>
+  {% for row in data.rows %}
+    <li><a href="{{ url_for('superadmin_billing_notices', business_id=row.id) }}">{{ row.name }}</a>
+      · Vencido: {{ row.summary.overdue_cents }} centavos ARS
+      · Próximo: {{ format_datetime(row.summary.next_due_at) if row.summary.next_due_at else 'Sin fecha' }}
+      · Estado financiero: {{ row.financial_label }}
+      · Estado operativo: {{ row.operational_status or 'Sin suscripción' }}
+      · Simulación: {{ row.decision.reason }}</li>
+  {% else %}<li>Sin comercios para mostrar.</li>{% endfor %}
+  </ul>
+  {% if page > 1 %}<a href="{{ url_for('superadmin_billing_notices', page=page-1) }}">Anterior</a>{% endif %}
+  {% if data.has_next %}<a href="{{ url_for('superadmin_billing_notices', page=page+1) }}">Siguiente</a>{% endif %}
+</section>
+{% if business %}
+<section class="sa-card">
+  <h2 class="sa-card-title">Comercio #{{ business }}</h2>
+  <p>Simulación sin efectos: {{ simulation.reason }}</p>
+  <h3>Suspensión financiera</h3>
+  <p>{{ 'Activa' if history.hold.active else 'Sin suspensión financiera' }}</p>
+  <form class="sa-grid" method="post" action="{{ url_for('superadmin_notice_hold', business_id=business) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}-hold">
+    <input type="hidden" name="action" value="{{ 'reactivate' if history.hold.active else 'suspend' }}">
+    <div class="sa-field"><label for="hold-reason">Motivo</label><input id="hold-reason" name="reason" minlength="3" required></div>
+    <label><input type="checkbox" name="confirm" required> Confirmo la operación</label>
+    <button class="sa-btn" type="submit">{{ 'Reactivar' if history.hold.active else 'Suspender' }}</button>
+  </form>
+  <h3>Contacto de facturación</h3>
+  <form class="sa-grid" method="post" action="{{ url_for('superadmin_notice_contact', business_id=business) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}">
+    <div class="sa-field"><label for="billing-email">Correo verificado</label>
+      <input id="billing-email" type="email" name="email" value="{{ history.contact.email or '' }}"></div>
+    <div class="sa-field"><label for="billing-phone">WhatsApp con código de país</label>
+      <input id="billing-phone" name="phone" value="{{ history.contact.whatsapp_phone or '' }}"></div>
+    <div class="sa-field"><label for="billing-template">Plantilla aprobada con una variable de fecha</label>
+      <input id="billing-template" name="template" value="{{ history.contact.whatsapp_template or '' }}"></div>
+    <div class="sa-field"><label for="billing-language">Idioma de plantilla</label>
+      <input id="billing-language" name="language" value="{{ history.contact.whatsapp_language or 'es_AR' }}"></div>
+    <label><input type="checkbox" name="verified" required> Contacto verificado y autorizado</label>
+    <div class="sa-field"><label for="contact-reason">Motivo</label><input id="contact-reason" name="reason" minlength="3" required></div>
+    <button class="sa-btn" type="submit">Guardar contacto</button>
+  </form>
+  <form class="sa-grid" method="post" action="{{ url_for('superadmin_notice_rule', business_id=business) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="operation_key" value="{{ operation_key }}">
+    <div class="sa-field"><label for="charge">Cargo (opcional)</label><input id="charge" name="charge_id" type="number" min="1"></div>
+    <div class="sa-field"><label for="start">Inicio</label><input id="start" name="starts_at" type="datetime-local" value="{{ now_local }}" required></div>
+    <div class="sa-field"><label for="end">Fin</label><input id="end" name="ends_at" type="datetime-local"></div>
+    <div class="sa-field"><label for="extension">Prórroga del cargo</label><input id="extension" name="extended_due_at" type="datetime-local"></div>
+    <label><input type="checkbox" name="protect_suspension" checked> Eximir de suspensión</label>
+    <label><input type="checkbox" name="suppress_notices"> Omitir avisos</label>
+    <div class="sa-field"><label for="rule-reason">Motivo</label><input id="rule-reason" name="reason" minlength="3" required></div>
+    <button class="sa-btn" type="submit">Registrar excepción</button>
+  </form>
+  <h3>Historial</h3>
+  <ul>{% for event in history.events %}<li>{{ event.created_at }} · {{ event.event_type }} · {{ event.reason }}</li>{% else %}<li>Sin operaciones.</li>{% endfor %}</ul>
+  <h3>Avisos</h3>
+  <ul>{% for notice in history.notices %}<li>{{ notice.scheduled_at }} · {{ notice.channel }} · {{ notice.status }}</li>{% else %}<li>Sin avisos.</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}

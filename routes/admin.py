@@ -290,6 +290,7 @@ def _human_appointment_error(reason):
         "invalid_service": "El servicio indicado no es válido.",
         "invalid_time": "El horario indicado no es válido o ya no está disponible.",
         "occupied": "Ese horario ya está ocupado.",
+        "booking_unavailable": "No se pueden gestionar reservas en este momento.",
         "invalid_date": "La fecha indicada no es válida.",
         "closed": "El negocio está cerrado en esa fecha.",
         "past": "No se puede reservar una fecha pasada.",

@@ -90,6 +90,26 @@
             {% endif %}
         </section>
 
+        <section class="subscription-card" aria-labelledby="notice-title">
+            <h2 id="notice-title">Avisos financieros</h2>
+            {% if financial_notices.financial_suspension %}
+            <p role="status">Las nuevas reservas están suspendidas por motivos financieros. Podés consultar y gestionar los turnos existentes y regularizar tu cuenta aquí.</p>
+            {% endif %}
+            {% if financial_notices.notices %}
+            <ul>
+                {% for notice in financial_notices.notices %}
+                <li>Vencimiento {{ notice.due_at }} · Aviso del {{ notice.scheduled_at }}</li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p>No hay avisos vigentes.</p>
+            {% endif %}
+            {% if financial_notices.deadlines %}
+            <p>Próximos vencimientos y cargos pendientes: {{ financial_notices.deadlines|join(', ') }}.</p>
+            <p>Período de gracia configurado: {{ financial_notices.grace_days }} días.</p>
+            {% endif %}
+        </section>
+
         <section class="subscription-card billing-card" aria-labelledby="billing-title">
             <div>
                 <p class="subscription-eyebrow">Cuenta comercial</p>

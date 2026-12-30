@@ -720,6 +720,10 @@ _BOOKING_REASON_ERRORS = {
     "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
     "invalid_time": ("invalid_time", "El horario seleccionado no es válido."),
     "occupied": ("occupied", "Ese horario ya está ocupado."),
+    "booking_unavailable": (
+        "booking_unavailable",
+        "No se pueden gestionar nuevas reservas en este momento.",
+    ),
     "invalid_name": ("invalid_name", "El nombre y apellido deben tener al menos 2 caracteres."),
     "invalid_phone": ("invalid_phone", "El teléfono debe tener al menos 7 dígitos."),
     "past_time": ("past_time", "Ese horario ya pasó."),
@@ -1286,6 +1290,11 @@ def business_api_cancelar(slug):
 
 _RESCHEDULE_REASON_ERRORS = {
     "occupied": ("occupied", "El nuevo horario ya está ocupado.", None),
+    "booking_unavailable": (
+        "booking_unavailable",
+        "No se pueden gestionar reservas en este momento.",
+        409,
+    ),
     "not_found": (
         "not_found",
         "No pudimos encontrar ese turno con el token de gestión indicado. "

@@ -768,7 +768,11 @@ def process_one_task() -> bool:
 
         error: str | None
         try:
-            if channel == "google_calendar":
+            if notification_type == "billing_notice":
+                from services.billing_notice_delivery import dispatch
+
+                ok, error = dispatch(task)
+            elif channel == "google_calendar":
                 ok, error = False, "legacy_calendar_task"
             else:
                 ok, error = dispatcher(connection, task)
@@ -871,6 +875,23 @@ def _process_reports() -> None:
         logger.exception("Error procesando reportes programados")
 
 
+_billing_notice_cursor = 0
+_billing_notice_next_run = 0.0
+
+
+def _process_billing_notices() -> None:
+    global _billing_notice_cursor, _billing_notice_next_run
+    if time.monotonic() < _billing_notice_next_run:
+        return
+    _billing_notice_next_run = time.monotonic() + 60
+    try:
+        from services.billing_notice_delivery import process_batch
+
+        _billing_notice_cursor = process_batch(_billing_notice_cursor)
+    except Exception:
+        logger.exception("No se pudieron planificar los avisos financieros")
+
+
 def _process_iteration(once: bool) -> bool:
     """Procesa una iteración; devuelve True si el worker debe terminar."""
     try:
@@ -891,6 +912,7 @@ def _process_iteration(once: bool) -> bool:
     except Exception:
         logger.exception("Customer session cleanup unavailable")
     _process_reports()
+    _process_billing_notices()
     requeue_errored_tasks()
     processed_calendar = process_calendar_outbox()
     processed_hybrid = process_hybrid_calendar()

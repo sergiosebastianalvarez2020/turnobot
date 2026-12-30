@@ -865,13 +865,14 @@ def update_appointment_status(appointment_id, status):
         return False
     connection = get_connection()
     try:
-        cursor = connection.execute(
-            "UPDATE appointments SET status = ? WHERE id = ?", (status, appointment_id)
-        )
-        connection.commit()
-        return cursor.rowcount == 1
+        row = connection.execute(
+            "SELECT business_id FROM appointments WHERE id = ?", (appointment_id,)
+        ).fetchone()
     finally:
         connection.close()
+    return bool(
+        row and update_appointment_status_scoped(appointment_id, status, row["business_id"])
+    )
 
 
 # ============================================================
@@ -2207,6 +2208,13 @@ def update_appointment_status_scoped(appointment_id, status, business_id):
     try:
         connection.execute(_BEGIN_IMMEDIATE)
         try:
+            if status == "confirmed":
+                from services.booking_eligibility import booking_allowed, lock_business
+
+                lock_business(connection, business_id)
+                if not booking_allowed(connection, business_id):
+                    connection.execute("ROLLBACK")
+                    return False
             fila = connection.execute(
                 "SELECT appointment_date, status FROM appointments WHERE id = ? AND business_id = ?",
                 (appointment_id, business_id),
