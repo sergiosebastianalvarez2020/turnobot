@@ -31,6 +31,56 @@ def _key(prefix: str = "k") -> str:
     return f"{prefix}-{uuid.uuid4().hex}"
 
 
+@pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
+def test_financial_commands_recheck_tenant_inside_transaction(management, monkeypatch):  # noqa: F811
+    business, other = management
+    _, sub = _paid_subscription(business, "tenant-recheck")
+    charge = billing.create_manual_charge(
+        business, 1000, T3, "Cargo de prueba", ACTOR, None, _key(), T1
+    )
+    payment = billing.register_payment(
+        business, 100, T1, "cash", actor=ACTOR, idempotency_key=_key(), at_time=T1
+    )
+    # Simula una resolución de pertenencia obsoleta antes de adquirir el bloqueo.
+    monkeypatch.setattr(billing, "_subscription_business_id", lambda _: other)
+    monkeypatch.setattr(billing, "_payment_business_id", lambda _: other)
+    monkeypatch.setattr(billing, "_charge_business_id", lambda _: other)
+    sid, cid, pid = sub["id"], charge["charge_id"], payment["payment_id"]
+    commands = (
+        (billing.issue_charges_for_subscription_event, (sid, 1, ACTOR, _key(), T1)),
+        (billing.issue_charges_for_current_period, (sid, ACTOR, _key(), T1)),
+        (billing.waive_setup_fee, (sid, "Motivo válido", ACTOR, _key(), T1)),
+        (billing.confirm_payment, (pid, ACTOR, _key(), T1)),
+        (billing.reject_payment, (pid, "Motivo válido", ACTOR, _key(), T1)),
+        (billing.void_payment, (pid, "Motivo válido", ACTOR, _key(), T1)),
+        (billing.apply_payment_credit, (pid, cid, 1, ACTOR, _key(), T1)),
+        (billing.extend_charge_due_date, (cid, T4, "Motivo válido", ACTOR, _key(), T1)),
+        (billing.void_charge, (cid, "Motivo válido", ACTOR, _key(), T1)),
+        (billing.write_off_charge, (cid, 1, "Motivo válido", ACTOR, _key(), T1)),
+    )
+    for command, args in commands:
+        with pytest.raises(billing.BillingNotFoundError):
+            command(*args)
+    assert billing.get_charge_detail(cid)["outstanding_cents"] == 1000
+    assert billing.get_payment_detail(pid)["status"] == "pending"
+
+
+@pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
+def test_future_payment_dates_and_missing_resources(management):  # noqa: F811
+    business, _ = management
+    for register in (billing.register_payment, billing.register_and_confirm_payment):
+        key = _key()
+        with pytest.raises(billing.BillingValidationError, match="fecha del pago"):
+            register(business, 100, T2, "cash", actor=ACTOR, idempotency_key=key, at_time=T1)
+    missing_key = _key("missing")
+    with pytest.raises(billing.BillingNotFoundError):
+        billing.issue_charges_for_current_period(-1, ACTOR, missing_key, T1)
+    with pytest.raises(billing.BillingNotFoundError):
+        billing.confirm_payment(-1, ACTOR, "missing-payment", T1)
+    with pytest.raises(billing.BillingNotFoundError):
+        billing.void_charge(-1, "Motivo válido", ACTOR, "missing-charge", T1)
+
+
 def _plan(
     code: str,
     *,
@@ -101,7 +151,7 @@ def test_settings_validation_idempotency_and_schema_fk(management):  # noqa: F81
     try:
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         # Setting business_id of an event/charge to another business must fail.
-        with pytest.raises(Exception):
+        with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 "INSERT INTO billing_events(business_id, charge_id, event_type, idempotency_key, occurred_at) "
                 "VALUES (?, ?, 'charge_issued', 'x-cross', ?)",
@@ -140,8 +190,9 @@ def test_issue_period_and_setup_direct_paid_frozen_policy(management):  # noqa: 
     assert again["created_charge_ids"] == result["created_charge_ids"]
     with pytest.raises(billing.BillingIdempotencyConflictError):
         billing.issue_charges_for_current_period(sub["id"], ACTOR, issue_key, at_time=T1)
+    _exception_input0 = _key("again")
     with pytest.raises(billing.BillingConflictError):
-        billing.issue_charges_for_current_period(sub["id"], ACTOR, _key("again"), at_time=T0)
+        billing.issue_charges_for_current_period(sub["id"], ACTOR, _exception_input0, at_time=T0)
 
     # Changing policy and plan price does not alter frozen decisions or charges.
     billing.update_billing_settings("waived", 3, ACTOR, at_time=T1)
@@ -161,8 +212,9 @@ def test_setup_policies_trial_conversion_waived_and_manual(management):  # noqa:
         active, plan_t["id"], ACTOR, at_time=T0, idempotency_key=_key()
     )
     assert trial["commercial_status"] == "trialing"
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.issue_charges_for_current_period(trial["id"], ACTOR, _key(), at_time=T0)
+        billing.issue_charges_for_current_period(trial["id"], ACTOR, _exception_input0, at_time=T0)
     converted = subs.renew_subscription(trial["id"], ACTOR, at_time=T2, idempotency_key=_key())
     assert converted["commercial_status"] == "active"
     issued = billing.issue_charges_for_current_period(trial["id"], ACTOR, _key(), at_time=T2)
@@ -224,8 +276,9 @@ def test_setup_policies_trial_conversion_waived_and_manual(management):  # noqa:
     )
     waived = billing.waive_setup_fee(manual_sub["id"], "Acuerdo comercial", ACTOR, _key(), T2)
     assert waived["setup_decision"]["waived_reason"] == "manual_waiver"
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.waive_setup_fee(manual_sub["id"], "Otra vez", ACTOR, _key(), T2)
+        billing.waive_setup_fee(manual_sub["id"], "Otra vez", ACTOR, _exception_input0, T2)
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -262,6 +315,7 @@ def test_payments_two_step_partial_credit_void_and_duplicates(management):  # no
     assert summary["outstanding_cents"] == 400000
     assert summary["credit_cents"] == 0
     # Mapping: same amount/date in another business does not leak candidates.
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingDuplicateSuspectedError) as exc:
         billing.register_and_confirm_payment(
             active,
@@ -270,7 +324,7 @@ def test_payments_two_step_partial_credit_void_and_duplicates(management):  # no
             "bank_transfer",
             "trf_001",
             actor=ACTOR,
-            idempotency_key=_key(),
+            idempotency_key=_exception_input0,
             at_time=T1,
         )
     assert exc.value.details["duplicate_window_days"] == 3
@@ -362,12 +416,15 @@ def test_payments_two_step_partial_credit_void_and_duplicates(management):  # no
     assert s3["voided_payments_cents"] == 600000
 
     # Two-step cannot confirm an already pending via one-step, and reject/void guards.
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.confirm_payment(reg["payment_id"], ACTOR, _key(), T1)
+        billing.confirm_payment(reg["payment_id"], ACTOR, _exception_input0, T1)
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.reject_payment(reg["payment_id"], "Motivo", ACTOR, _key(), T1)
+        billing.reject_payment(reg["payment_id"], "Motivo", ACTOR, _exception_input0, T1)
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.void_payment(reg["payment_id"], "Motivo", ACTOR, _key(), T1)
+        billing.void_payment(reg["payment_id"], "Motivo", ACTOR, _exception_input0, T1)
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -392,8 +449,9 @@ def test_reject_pending_and_confirm_rechecks_duplicate(management):  # noqa: F81
         duplicate_ack_reason="Dos cobros en efectivo distintos",
     )
     assert first["payment"]["status"] == "confirmed"
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingDuplicateSuspectedError):
-        billing.confirm_payment(second["payment_id"], ACTOR, _key(), T1)
+        billing.confirm_payment(second["payment_id"], ACTOR, _exception_input0, T1)
     # Still pending, no receipt.
     assert billing.get_payment_detail(second["payment_id"])["status"] == "pending"
     assert billing.get_payment_receipt(second["payment_id"]) is None
@@ -426,8 +484,9 @@ def test_reject_pending_and_confirm_rechecks_duplicate(management):  # noqa: F81
     rejected = billing.reject_payment(third["payment_id"], "Se cargó dos veces", ACTOR, _key(), T1)
     assert rejected["payment"]["status"] == "rejected"
     assert billing.get_payment_receipt(third["payment_id"]) is None
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.confirm_payment(third["payment_id"], ACTOR, _key(), T1)
+        billing.confirm_payment(third["payment_id"], ACTOR, _exception_input0, T1)
     # Duplicate acknowledgement requires a reason of 3..300 characters.
     fourth = billing.register_payment(
         active,
@@ -443,6 +502,7 @@ def test_reject_pending_and_confirm_rechecks_duplicate(management):  # noqa: F81
         duplicate_acknowledged=True,
         duplicate_ack_reason="Cuarto cobro en efectivo a revisar",
     )
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingValidationError):
         billing.register_and_confirm_payment(
             active,
@@ -451,16 +511,17 @@ def test_reject_pending_and_confirm_rechecks_duplicate(management):  # noqa: F81
             "cash",
             "",
             actor=ACTOR,
-            idempotency_key=_key(),
+            idempotency_key=_exception_input0,
             at_time=T1,
             duplicate_acknowledged=True,
             duplicate_ack_reason="",
         )
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingValidationError):
         billing.confirm_payment(
             fourth["payment_id"],
             ACTOR,
-            _key(),
+            _exception_input0,
             T1,
             duplicate_acknowledged=True,
             duplicate_ack_reason="",
@@ -489,8 +550,10 @@ def test_credit_application_and_limited_allocations(management):  # noqa: F811
     assert summary2["credit_cents"] == 500000
     assert summary2["applied_to_charges_cents"] == 1000000
 
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.apply_payment_credit(pay["payment_id"], charge_id, 1, ACTOR, _key(), T1)
+        billing.apply_payment_credit(pay["payment_id"], charge_id, 1, ACTOR, _exception_input0, T1)
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
         billing.register_payment(
             active,
@@ -501,9 +564,10 @@ def test_credit_application_and_limited_allocations(management):  # noqa: F811
             "",
             [{"charge_id": charge_id, "amount_cents": 1000}],
             ACTOR,
-            _key(),
+            _exception_input0,
             T1,
         )
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingValidationError):
         billing.register_payment(
             active,
@@ -517,7 +581,7 @@ def test_credit_application_and_limited_allocations(management):  # noqa: F811
                 {"charge_id": charge_id, "amount_cents": 500},
             ],
             ACTOR,
-            _key(),
+            _exception_input0,
             T1,
         )
 
@@ -535,23 +599,27 @@ def test_credit_application_and_limited_allocations(management):  # noqa: F811
     written = billing.write_off_charge(manual_id, 1000, "Bonificacion parcial", ACTOR, _key(), T1)
     assert written["charge"]["status"] == "partial"
     assert written["charge"]["outstanding_cents"] == 1599
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.void_charge(manual_id, "No se puede", ACTOR, _key(), T1)
+        billing.void_charge(manual_id, "No se puede", ACTOR, _exception_input0, T1)
     written2 = billing.write_off_charge(manual_id, 1599, "Bonificacion total", ACTOR, _key(), T1)
     assert written2["charge"]["status"] == "written_off"
     assert written2["charge"]["outstanding_cents"] == 0
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.write_off_charge(manual_id, 1, "Excede", ACTOR, _key(), T1)
+        billing.write_off_charge(manual_id, 1, "Excede", ACTOR, _exception_input0, T1)
 
     # Charge without payments/adjustments can be voided; then it cannot receive allocations.
     manual2 = billing.create_manual_charge(active, 500, T3, "Cargo errado", ACTOR, None, _key(), T1)
     voided = billing.void_charge(manual2["charge_id"], "Error de carga", ACTOR, _key(), T1)
     assert voided["charge"]["status"] == "void"
     assert voided["charge"]["outstanding_cents"] == 0
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.void_charge(manual2["charge_id"], "Otra vez", ACTOR, _key(), T1)
+        billing.void_charge(manual2["charge_id"], "Otra vez", ACTOR, _exception_input0, T1)
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingConflictError):
-        billing.write_off_charge(manual2["charge_id"], 1, "No aplica", ACTOR, _key(), T1)
+        billing.write_off_charge(manual2["charge_id"], 1, "No aplica", ACTOR, _exception_input0, T1)
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -653,6 +721,7 @@ def test_tenant_isolation_of_commands_and_filters(management):  # noqa: F811
     ]["id"]
 
     # Pay of A cannot be allocated to charge of B.
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingNotFoundError):
         billing.register_payment(
             active,
@@ -663,9 +732,10 @@ def test_tenant_isolation_of_commands_and_filters(management):  # noqa: F811
             "",
             [{"charge_id": cb, "amount_cents": 1000}],
             ACTOR,
-            _key(),
+            _exception_input0,
             T1,
         )
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingNotFoundError):
         billing.register_payment(
             pending,
@@ -676,17 +746,19 @@ def test_tenant_isolation_of_commands_and_filters(management):  # noqa: F811
             "",
             [{"charge_id": ca, "amount_cents": 1000}],
             ACTOR,
-            _key(),
+            _exception_input0,
             T1,
         )
     # Operations on other business ids/resources reject.
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingNotFoundError):
-        billing.issue_charges_for_subscription_event(999999, 1, ACTOR, _key(), T1)
+        billing.issue_charges_for_subscription_event(999999, 1, ACTOR, _exception_input0, T1)
     pay_a = billing.register_and_confirm_payment(
         active, 1000, T1, "cash", "", actor=ACTOR, idempotency_key=_key(), at_time=T1
     )
+    _exception_input0 = _key()
     with pytest.raises(billing.BillingNotFoundError):
-        billing.apply_payment_credit(pay_a["payment_id"], cb, 100, ACTOR, _key(), T1)
+        billing.apply_payment_credit(pay_a["payment_id"], cb, 100, ACTOR, _exception_input0, T1)
     assert [c["id"] for c in billing.list_charges({"business_id": pending})] == [cb]
     assert [c["id"] for c in billing.list_charges({"business_id": active})] == [ca]
     assert [p["business_id"] for p in billing.list_payments({"business_id": pending})] == []
@@ -726,6 +798,9 @@ def test_amount_parsing_validation_and_cancel_eligibility(management):  # noqa: 
         "NaN",
         "Infinity",
         "1e3",
+        "1٢",
+        "1.٢",
+        "１２",
         " 1 2",
         1.0,
         True,
@@ -803,6 +878,7 @@ def test_concurrent_issue_and_confirm_only_one_wins(management):  # noqa: F811
         _key("p2"),
         T2,
     )
+    _exception_input0 = _key("p3")
     with pytest.raises(billing.BillingDuplicateSuspectedError):
         billing.register_payment(
             active,
@@ -813,7 +889,7 @@ def test_concurrent_issue_and_confirm_only_one_wins(management):  # noqa: F811
             "",
             [{"charge_id": charge_id, "amount_cents": 1000000}],
             ACTOR,
-            _key("p3"),
+            _exception_input0,
             T1,
         )
 

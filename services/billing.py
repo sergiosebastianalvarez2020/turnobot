@@ -14,6 +14,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -27,10 +28,16 @@ ARGENTINA_TZ = ZoneInfo("America/Argentina/Buenos_Aires")
 MIN_AMOUNT_CENTS = 1
 MAX_AMOUNT_CENTS = 99_999_999_999
 MAX_ALLOCATIONS_PER_REQUEST = 200
+
+SUBSCRIPTION_NOT_FOUND = "Suscripcion no encontrada."
+PAYMENT_NOT_FOUND = "Pago no encontrado."
+CHARGE_NOT_FOUND = "Cargo no encontrado."
+DUPLICATE_ACK_REASON_LABEL = "Motivo de reconocimiento de duplicado"
+PAYMENT_DATE_IN_FUTURE = "La fecha del pago no puede ser futura."
 _SUBSCRIPTION_LOCK_BASE = subs_svc._SUBSCRIPTION_LOCK_BASE
 _PLATFORM_LOCK_KEY = 5_000_000_001
 
-AMOUNT_RE = re.compile(r"^(0|[1-9][0-9]{0,8})(\.[0-9]{1,2})?$")
+AMOUNT_RE = re.compile(r"^(0|[1-9]\d{0,8})(\.\d{1,2})?$", re.ASCII)
 _REFERENCE_CLEAN_RE = re.compile(r"[\s_-]+")
 
 SETUP_POLICIES = ("direct_only", "direct_and_trial", "waived")
@@ -663,7 +670,7 @@ def _load_subscription_row(conn: Any, subscription_id: int) -> dict[str, Any]:
         (subscription_id,),
     ).fetchone()
     if not row:
-        raise BillingNotFoundError("Suscripcion no encontrada.")
+        raise BillingNotFoundError(SUBSCRIPTION_NOT_FOUND)
     item = dict(row)
     for field in (
         "started_at",
@@ -686,7 +693,7 @@ def _subscription_business_id(subscription_id: int) -> int:
             "SELECT business_id FROM business_subscriptions WHERE id = ?", (subscription_id,)
         ).fetchone()
     if not row:
-        raise BillingNotFoundError("Suscripcion no encontrada.")
+        raise BillingNotFoundError(SUBSCRIPTION_NOT_FOUND)
     return int(row["business_id"])
 
 
@@ -1337,29 +1344,30 @@ def _source_snapshot(event: dict[str, Any]) -> str:
     return _json_dumps(snapshot)
 
 
-def _insert_charge(
-    conn: Any,
-    *,
-    business_id: int,
-    subscription_id: int | None,
-    source_subscription_event_id: int | None,
-    charge_type: str,
-    amount_cents: int,
-    plan_version_id: int | None,
-    plan_code_snapshot: str,
-    plan_name_snapshot: str,
-    version_number_snapshot: int | None,
-    billing_period: str | None,
-    source_snapshot_json: str,
-    period_start: str | None,
-    period_end: str | None,
-    service_started_at: str | None,
-    due_at: str,
-    reason: str,
-    idempotency_key: str,
-    actor: dict[str, Any],
-    at_dt: dt.datetime,
-) -> int:
+@dataclass(frozen=True, kw_only=True)
+class _ChargeInsert:
+    business_id: int
+    subscription_id: int | None
+    source_subscription_event_id: int | None
+    charge_type: str
+    amount_cents: int
+    plan_version_id: int | None
+    plan_code_snapshot: str
+    plan_name_snapshot: str
+    version_number_snapshot: int | None
+    billing_period: str | None
+    source_snapshot_json: str
+    period_start: str | None
+    period_end: str | None
+    service_started_at: str | None
+    due_at: str
+    reason: str
+    idempotency_key: str
+    actor: dict[str, Any]
+    at_dt: dt.datetime
+
+
+def _insert_charge(conn: Any, data: _ChargeInsert) -> int:
     cursor = conn.execute(
         """
         INSERT INTO billing_charges (
@@ -1372,28 +1380,28 @@ def _insert_charge(
         ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            business_id,
-            subscription_id,
-            source_subscription_event_id,
-            charge_type,
+            data.business_id,
+            data.subscription_id,
+            data.source_subscription_event_id,
+            data.charge_type,
             CURRENCY,
-            amount_cents,
-            plan_version_id,
-            plan_code_snapshot,
-            plan_name_snapshot,
-            version_number_snapshot,
-            billing_period,
-            source_snapshot_json,
-            period_start,
-            period_end,
-            service_started_at,
-            due_at,
-            reason,
-            idempotency_key,
-            _format_utc(at_dt),
-            _format_utc(at_dt),
-            actor.get("id"),
-            actor.get("email", ""),
+            data.amount_cents,
+            data.plan_version_id,
+            data.plan_code_snapshot,
+            data.plan_name_snapshot,
+            data.version_number_snapshot,
+            data.billing_period,
+            data.source_snapshot_json,
+            data.period_start,
+            data.period_end,
+            data.service_started_at,
+            data.due_at,
+            data.reason,
+            data.idempotency_key,
+            _format_utc(data.at_dt),
+            _format_utc(data.at_dt),
+            data.actor.get("id"),
+            data.actor.get("email", ""),
         ),
     )
     return int(cursor.lastrowid)
@@ -1626,25 +1634,27 @@ def _charge_setup_for_trigger(
     plan = _plan_snapshot_for_event(conn, event, sub)
     charge_id = _insert_charge(
         conn,
-        business_id=int(sub["business_id"]),
-        subscription_id=int(sub["id"]),
-        source_subscription_event_id=int(event["id"]),
-        charge_type="initial_setup",
-        amount_cents=amount,
-        plan_version_id=int(event.get("plan_version_id") or sub["plan_version_id"]),
-        plan_code_snapshot=str(plan.get("plan_code") or ""),
-        plan_name_snapshot=str(plan.get("plan_name") or ""),
-        version_number_snapshot=plan.get("version_number"),
-        billing_period=plan.get("billing_period"),
-        source_snapshot_json=_source_snapshot(event),
-        period_start=None,
-        period_end=None,
-        service_started_at=_iso_any(event.get("period_start")),
-        due_at=str(_iso_any(event.get("period_start"))),
-        reason="",
-        idempotency_key=f"{ref}:setup-charge",
-        actor=actor,
-        at_dt=at_dt,
+        _ChargeInsert(
+            business_id=int(sub["business_id"]),
+            subscription_id=int(sub["id"]),
+            source_subscription_event_id=int(event["id"]),
+            charge_type="initial_setup",
+            amount_cents=amount,
+            plan_version_id=int(event.get("plan_version_id") or sub["plan_version_id"]),
+            plan_code_snapshot=str(plan.get("plan_code") or ""),
+            plan_name_snapshot=str(plan.get("plan_name") or ""),
+            version_number_snapshot=plan.get("version_number"),
+            billing_period=plan.get("billing_period"),
+            source_snapshot_json=_source_snapshot(event),
+            period_start=None,
+            period_end=None,
+            service_started_at=_iso_any(event.get("period_start")),
+            due_at=str(_iso_any(event.get("period_start"))),
+            reason="",
+            idempotency_key=f"{ref}:setup-charge",
+            actor=actor,
+            at_dt=at_dt,
+        ),
     )
     _record_charge_created(
         conn,
@@ -1789,25 +1799,27 @@ def _issue_charges_work(
     try:
         period_charge_id = _insert_charge(
             conn,
-            business_id=business_id,
-            subscription_id=int(sub["id"]),
-            source_subscription_event_id=int(event["id"]),
-            charge_type="period",
-            amount_cents=price_cents,
-            plan_version_id=int(event.get("plan_version_id") or sub["plan_version_id"]),
-            plan_code_snapshot=str(plan.get("plan_code") or ""),
-            plan_name_snapshot=str(plan.get("plan_name") or ""),
-            version_number_snapshot=plan.get("version_number"),
-            billing_period=plan.get("billing_period"),
-            source_snapshot_json=_source_snapshot(event),
-            period_start=_iso_any(event.get("period_start")),
-            period_end=_iso_any(event.get("period_end")),
-            service_started_at=None,
-            due_at=str(_iso_any(event.get("period_start"))),
-            reason="",
-            idempotency_key=f"{ref}:period-charge",
-            actor=actor,
-            at_dt=at_dt,
+            _ChargeInsert(
+                business_id=business_id,
+                subscription_id=int(sub["id"]),
+                source_subscription_event_id=int(event["id"]),
+                charge_type="period",
+                amount_cents=price_cents,
+                plan_version_id=int(event.get("plan_version_id") or sub["plan_version_id"]),
+                plan_code_snapshot=str(plan.get("plan_code") or ""),
+                plan_name_snapshot=str(plan.get("plan_name") or ""),
+                version_number_snapshot=plan.get("version_number"),
+                billing_period=plan.get("billing_period"),
+                source_snapshot_json=_source_snapshot(event),
+                period_start=_iso_any(event.get("period_start")),
+                period_end=_iso_any(event.get("period_end")),
+                service_started_at=None,
+                due_at=str(_iso_any(event.get("period_start"))),
+                reason="",
+                idempotency_key=f"{ref}:period-charge",
+                actor=actor,
+                at_dt=at_dt,
+            ),
         )
     except Exception as exc:
         if _is_unique_error(exc):
@@ -1904,7 +1916,7 @@ def issue_charges_for_subscription_event(
             return replay
         sub = _load_subscription_row(conn, subscription_id)
         if int(sub["business_id"]) != business_id:
-            raise BillingNotFoundError("Suscripcion no encontrada.")
+            raise BillingNotFoundError(SUBSCRIPTION_NOT_FOUND)
         event = _load_subscription_event(conn, subscription_id, event_id, business_id)
         events = _load_subscription_events(conn, subscription_id)
         settings = _load_settings(conn)
@@ -1965,7 +1977,7 @@ def issue_charges_for_current_period(
             return replay
         sub = _load_subscription_row(conn, subscription_id)
         if int(sub["business_id"]) != business_id:
-            raise BillingNotFoundError("Suscripcion no encontrada.")
+            raise BillingNotFoundError(SUBSCRIPTION_NOT_FOUND)
         events = _load_subscription_events(conn, subscription_id)
         paid_events = [e for e in events if _event_opens_paid_period(e)]
         if not paid_events:
@@ -2034,7 +2046,7 @@ def waive_setup_fee(
             return replay
         sub = _load_subscription_row(conn, subscription_id)
         if int(sub["business_id"]) != business_id:
-            raise BillingNotFoundError("Suscripcion no encontrada.")
+            raise BillingNotFoundError(SUBSCRIPTION_NOT_FOUND)
         existing = _load_setup_decision(conn, subscription_id)
         if existing:
             raise BillingConflictError(
@@ -2389,12 +2401,7 @@ def _clean_payment_inputs(
 
 
 def _validate_payment_allocations(
-    conn: Any,
-    *,
-    business_id: int,
-    payment_amount: int,
-    allocations: list[dict[str, int]],
-    pending_payment_id: int | None = None,
+    conn: Any, *, business_id: int, payment_amount: int, allocations: list[dict[str, int]]
 ) -> int:
     total = 0
     for allocation in allocations:
@@ -2552,7 +2559,7 @@ def _create_receipt(
         return existing
     payment = _fetch_payment_row(conn, payment_id)
     if not payment:
-        raise BillingNotFoundError("Pago no encontrado.")
+        raise BillingNotFoundError(PAYMENT_NOT_FOUND)
     business = conn.execute(
         "SELECT id, name, slug FROM businesses WHERE id = ?", (business_id,)
     ).fetchone()
@@ -2625,26 +2632,27 @@ def _create_receipt(
     return _receipt_row_for_payment(conn, payment_id)
 
 
-def _insert_payment_row(
-    conn: Any,
-    *,
-    business_id: int,
-    status: str,
-    confirmation_mode: str,
-    amount_cents: int,
-    paid_at: dt.datetime,
-    method: str,
-    external_reference: str,
-    notes: str,
-    payment_key: str,
-    duplicate_check_json: str,
-    duplicate_acknowledged: bool,
-    duplicate_ack_reason: str,
-    registered_by: dict[str, Any],
-    registered_at: dt.datetime,
-    confirmed_by: dict[str, Any] | None = None,
-    confirmed_at: dt.datetime | None = None,
-) -> int:
+@dataclass(frozen=True, kw_only=True)
+class _PaymentInsert:
+    business_id: int
+    status: str
+    confirmation_mode: str
+    amount_cents: int
+    paid_at: dt.datetime
+    method: str
+    external_reference: str
+    notes: str
+    payment_key: str
+    duplicate_check_json: str
+    duplicate_acknowledged: bool
+    duplicate_ack_reason: str
+    registered_by: dict[str, Any]
+    registered_at: dt.datetime
+    confirmed_by: dict[str, Any] | None = None
+    confirmed_at: dt.datetime | None = None
+
+
+def _insert_payment_row(conn: Any, data: _PaymentInsert) -> int:
     cursor = conn.execute(
         """
         INSERT INTO billing_payments (
@@ -2656,25 +2664,25 @@ def _insert_payment_row(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            business_id,
-            status,
-            confirmation_mode,
+            data.business_id,
+            data.status,
+            data.confirmation_mode,
             CURRENCY,
-            amount_cents,
-            _format_utc(paid_at),
-            method,
-            external_reference,
-            notes,
-            payment_key,
-            duplicate_check_json,
-            1 if duplicate_acknowledged else 0,
-            duplicate_ack_reason,
-            registered_by.get("id"),
-            registered_by.get("email", ""),
-            _format_utc(registered_at),
-            confirmed_by.get("id") if confirmed_by else None,
-            confirmed_by.get("email", "") if confirmed_by else None,
-            _format_utc(confirmed_at) if confirmed_at else None,
+            data.amount_cents,
+            _format_utc(data.paid_at),
+            data.method,
+            data.external_reference,
+            data.notes,
+            data.payment_key,
+            data.duplicate_check_json,
+            1 if data.duplicate_acknowledged else 0,
+            data.duplicate_ack_reason,
+            data.registered_by.get("id"),
+            data.registered_by.get("email", ""),
+            _format_utc(data.registered_at),
+            data.confirmed_by.get("id") if data.confirmed_by else None,
+            data.confirmed_by.get("email", "") if data.confirmed_by else None,
+            _format_utc(data.confirmed_at) if data.confirmed_at else None,
         ),
     )
     return int(cursor.lastrowid)
@@ -2686,7 +2694,7 @@ def _payment_business_id(payment_id: int) -> int:
             "SELECT business_id FROM billing_payments WHERE id = ?", (payment_id,)
         ).fetchone()
     if not row:
-        raise BillingNotFoundError("Pago no encontrado.")
+        raise BillingNotFoundError(PAYMENT_NOT_FOUND)
     return int(row["business_id"])
 
 
@@ -2696,7 +2704,7 @@ def _charge_business_id(charge_id: int) -> int:
             "SELECT business_id FROM billing_charges WHERE id = ?", (charge_id,)
         ).fetchone()
     if not row:
-        raise BillingNotFoundError("Cargo no encontrado.")
+        raise BillingNotFoundError(CHARGE_NOT_FOUND)
     return int(row["business_id"])
 
 
@@ -2749,9 +2757,7 @@ def _evaluate_duplicate_gate(
     exclude_payment_id: int | None = None,
 ) -> tuple[str, bool, str, bool]:
     ack = bool(duplicate_acknowledged)
-    reason = (
-        _clean_reason(duplicate_ack_reason, "Motivo de reconocimiento de duplicado") if ack else ""
-    )
+    reason = _clean_reason(duplicate_ack_reason, DUPLICATE_ACK_REASON_LABEL) if ack else ""
     candidates = _duplicate_candidates(
         conn,
         business_id=business_id,
@@ -2848,7 +2854,7 @@ def register_payment(
     at_dt = _resolve_at_time(at_time)
     ack = bool(duplicate_acknowledged)
     ack_reason_clean = (
-        _clean_reason(duplicate_ack_reason, "Motivo de reconocimiento de duplicado") if ack else ""
+        _clean_reason(duplicate_ack_reason, DUPLICATE_ACK_REASON_LABEL) if ack else ""
     )
     fingerprint = _fingerprint(
         {
@@ -2875,9 +2881,7 @@ def register_payment(
         _load_business_row(conn, business)
         settings = _load_settings(conn)
         if paid_dt > at_dt:
-            raise BillingValidationError(
-                "La fecha del pago no puede ser futura.", code="paid_at_in_future"
-            )
+            raise BillingValidationError(PAYMENT_DATE_IN_FUTURE, code="paid_at_in_future")
         duplicate_json, eff_ack, eff_reason, newly_flagged = _evaluate_duplicate_gate(
             conn,
             business_id=business,
@@ -2903,20 +2907,22 @@ def register_payment(
         )
         payment_id = _insert_payment_row(
             conn,
-            business_id=business,
-            status="pending",
-            confirmation_mode="two_step",
-            amount_cents=amount,
-            paid_at=paid_dt,
-            method=method_clean,
-            external_reference=reference,
-            notes=notes_clean,
-            payment_key=f"register_payment:{key}",
-            duplicate_check_json=duplicate_json,
-            duplicate_acknowledged=eff_ack,
-            duplicate_ack_reason=eff_reason,
-            registered_by=clean_actor,
-            registered_at=at_dt,
+            _PaymentInsert(
+                business_id=business,
+                status="pending",
+                confirmation_mode="two_step",
+                amount_cents=amount,
+                paid_at=paid_dt,
+                method=method_clean,
+                external_reference=reference,
+                notes=notes_clean,
+                payment_key=f"register_payment:{key}",
+                duplicate_check_json=duplicate_json,
+                duplicate_acknowledged=eff_ack,
+                duplicate_ack_reason=eff_reason,
+                registered_by=clean_actor,
+                registered_at=at_dt,
+            ),
         )
         _insert_allocations(
             conn,
@@ -3012,7 +3018,7 @@ def register_and_confirm_payment(
     at_dt = _resolve_at_time(at_time)
     ack = bool(duplicate_acknowledged)
     ack_reason_clean = (
-        _clean_reason(duplicate_ack_reason, "Motivo de reconocimiento de duplicado") if ack else ""
+        _clean_reason(duplicate_ack_reason, DUPLICATE_ACK_REASON_LABEL) if ack else ""
     )
     fingerprint = _fingerprint(
         {
@@ -3039,9 +3045,7 @@ def register_and_confirm_payment(
         _load_business_row(conn, business)
         settings = _load_settings(conn)
         if paid_dt > at_dt:
-            raise BillingValidationError(
-                "La fecha del pago no puede ser futura.", code="paid_at_in_future"
-            )
+            raise BillingValidationError(PAYMENT_DATE_IN_FUTURE, code="paid_at_in_future")
         duplicate_json, eff_ack, eff_reason, newly_flagged = _evaluate_duplicate_gate(
             conn,
             business_id=business,
@@ -3067,22 +3071,24 @@ def register_and_confirm_payment(
         )
         payment_id = _insert_payment_row(
             conn,
-            business_id=business,
-            status="confirmed",
-            confirmation_mode="one_step",
-            amount_cents=amount,
-            paid_at=paid_dt,
-            method=method_clean,
-            external_reference=reference,
-            notes=notes_clean,
-            payment_key=f"register_and_confirm_payment:{key}",
-            duplicate_check_json=duplicate_json,
-            duplicate_acknowledged=eff_ack,
-            duplicate_ack_reason=eff_reason,
-            registered_by=clean_actor,
-            registered_at=at_dt,
-            confirmed_by=clean_actor,
-            confirmed_at=at_dt,
+            _PaymentInsert(
+                business_id=business,
+                status="confirmed",
+                confirmation_mode="one_step",
+                amount_cents=amount,
+                paid_at=paid_dt,
+                method=method_clean,
+                external_reference=reference,
+                notes=notes_clean,
+                payment_key=f"register_and_confirm_payment:{key}",
+                duplicate_check_json=duplicate_json,
+                duplicate_acknowledged=eff_ack,
+                duplicate_ack_reason=eff_reason,
+                registered_by=clean_actor,
+                registered_at=at_dt,
+                confirmed_by=clean_actor,
+                confirmed_at=at_dt,
+            ),
         )
         _insert_allocations(
             conn,
@@ -3197,7 +3203,7 @@ def register_and_confirm_payment(
 def _pending_payment_for_confirmation(conn: Any, business: int, payment_id: int) -> dict[str, Any]:
     row = _fetch_payment_row(conn, payment_id)
     if not row or int(row["business_id"]) != business:
-        raise BillingNotFoundError("Pago no encontrado.")
+        raise BillingNotFoundError(PAYMENT_NOT_FOUND)
     payment = dict(row)
     status = payment["status"]
     if status == "confirmed":
@@ -3229,7 +3235,7 @@ def confirm_payment(
     at_dt = _resolve_at_time(at_time)
     ack = bool(duplicate_acknowledged)
     ack_reason_clean = (
-        _clean_reason(duplicate_ack_reason, "Motivo de reconocimiento de duplicado") if ack else ""
+        _clean_reason(duplicate_ack_reason, DUPLICATE_ACK_REASON_LABEL) if ack else ""
     )
     business = _payment_business_id(payment_id)
     fingerprint = _fingerprint(
@@ -3260,9 +3266,7 @@ def confirm_payment(
         paid_dt = _to_datetime(payment_row["paid_at"])
         assert paid_dt is not None
         if paid_dt > at_dt:
-            raise BillingValidationError(
-                "La fecha del pago no puede ser futura.", code="paid_at_in_future"
-            )
+            raise BillingValidationError(PAYMENT_DATE_IN_FUTURE, code="paid_at_in_future")
         duplicate_json, eff_ack, eff_reason, newly_flagged = _evaluate_duplicate_gate(
             conn,
             business_id=business,
@@ -3409,7 +3413,7 @@ def reject_payment(
             return replay
         row = _fetch_payment_row(conn, payment_id)
         if not row or int(row["business_id"]) != business:
-            raise BillingNotFoundError("Pago no encontrado.")
+            raise BillingNotFoundError(PAYMENT_NOT_FOUND)
         if row["status"] != "pending":
             raise BillingConflictError(
                 f"Solo se puede rechazar un pago pendiente (estado: {row['status']}).",
@@ -3506,7 +3510,7 @@ def void_payment(
             return replay
         row = _fetch_payment_row(conn, payment_id)
         if not row or int(row["business_id"]) != business:
-            raise BillingNotFoundError("Pago no encontrado.")
+            raise BillingNotFoundError(PAYMENT_NOT_FOUND)
         if row["status"] != "confirmed":
             raise BillingConflictError(
                 f"Solo se puede anular un pago confirmado (estado: {row['status']}).",
@@ -3624,7 +3628,7 @@ def apply_payment_credit(
             return replay
         payment_row = _fetch_payment_row(conn, payment_id)
         if not payment_row or int(payment_row["business_id"]) != business:
-            raise BillingNotFoundError("Pago no encontrado.")
+            raise BillingNotFoundError(PAYMENT_NOT_FOUND)
         if payment_row["status"] != "confirmed":
             raise BillingConflictError(
                 "Solo un pago confirmado puede aplicar saldo a favor.", code="payment_not_confirmed"
@@ -3776,7 +3780,7 @@ def extend_charge_due_date(
             return replay
         row = _fetch_charge_row(conn, charge_id)
         if not row or int(row["business_id"]) != business:
-            raise BillingNotFoundError("Cargo no encontrado.")
+            raise BillingNotFoundError(CHARGE_NOT_FOUND)
         if row["status"] not in ("pending", "partial"):
             raise BillingConflictError(
                 "Solo se puede modificar el vencimiento de cargos pendientes o parciales.",
@@ -3886,7 +3890,7 @@ def void_charge(
             return replay
         row = _fetch_charge_row(conn, charge_id)
         if not row or int(row["business_id"]) != business:
-            raise BillingNotFoundError("Cargo no encontrado.")
+            raise BillingNotFoundError(CHARGE_NOT_FOUND)
         if row["status"] == "void":
             raise BillingConflictError("El cargo ya esta anulado.", code="charge_already_void")
         active_alloc = conn.execute(
@@ -4010,7 +4014,7 @@ def write_off_charge(
             return replay
         row = _fetch_charge_row(conn, charge_id)
         if not row or int(row["business_id"]) != business:
-            raise BillingNotFoundError("Cargo no encontrado.")
+            raise BillingNotFoundError(CHARGE_NOT_FOUND)
         if row["status"] == "void":
             raise BillingConflictError(
                 "El cargo esta anulado y no admite condonaciones.", code="charge_void"
@@ -4166,25 +4170,27 @@ def create_manual_charge(
         )
         charge_id = _insert_charge(
             conn,
-            business_id=business,
-            subscription_id=sub_id,
-            source_subscription_event_id=None,
-            charge_type="manual_exception",
-            amount_cents=amount,
-            plan_version_id=None,
-            plan_code_snapshot="",
-            plan_name_snapshot="",
-            version_number_snapshot=None,
-            billing_period=None,
-            source_snapshot_json=_json_dumps({"manual": True, "reason": clean_reason}),
-            period_start=None,
-            period_end=None,
-            service_started_at=None,
-            due_at=due_at_utc,
-            reason=clean_reason,
-            idempotency_key=f"{ref}:manual-charge",
-            actor=clean_actor,
-            at_dt=at_dt,
+            _ChargeInsert(
+                business_id=business,
+                subscription_id=sub_id,
+                source_subscription_event_id=None,
+                charge_type="manual_exception",
+                amount_cents=amount,
+                plan_version_id=None,
+                plan_code_snapshot="",
+                plan_name_snapshot="",
+                version_number_snapshot=None,
+                billing_period=None,
+                source_snapshot_json=_json_dumps({"manual": True, "reason": clean_reason}),
+                period_start=None,
+                period_end=None,
+                service_started_at=None,
+                due_at=due_at_utc,
+                reason=clean_reason,
+                idempotency_key=f"{ref}:manual-charge",
+                actor=clean_actor,
+                at_dt=at_dt,
+            ),
         )
         _record_charge_created(
             conn,
