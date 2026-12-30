@@ -1,0 +1,168 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Condiciones por comercio - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<h1 class="sa-h1">Condiciones especiales por comercio</h1>
+<p class="sa-subtitle">Acuerdos comerciales aislados por comercio. Tienen precedencia explícita sobre promociones generales.</p>
+
+<section class="sa-card" aria-labelledby="cond-create-heading">
+    <h2 class="sa-card-title" id="cond-create-heading">Registrar condición especial</h2>
+    <form method="POST" action="{{ url_for('superadmin_plans_conditions_create') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="cond-biz">Comercio</label>
+                <select id="cond-biz" name="business_id" required>
+                    <option value="">Seleccionar comercio</option>
+                    {% for b in businesses %}
+                    <option value="{{ b.id }}">{{ b.name }} (/b/{{ b.slug }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="cond-plan">Plan (opcional)</label>
+                <select id="cond-plan" name="plan_id">
+                    <option value="">Cualquier plan</option>
+                    {% for p in plans %}
+                    <option value="{{ p.id }}">{{ p.name }} ({{ p.code }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="cond-type">Tipo de condición</label>
+                <select id="cond-type" name="condition_type">
+                    {% for key, label in condition_types.items() %}
+                    <option value="{{ key }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="cond-special">Precio especial ARS (si aplica)</label>
+                <input type="text" id="cond-special" name="special_price_ars" placeholder="ej: 18000.00">
+            </div>
+            <div class="sa-field">
+                <label for="cond-pct">Porcentaje descuento (si aplica)</label>
+                <input type="text" id="cond-pct" name="discount_percent" placeholder="ej: 15">
+            </div>
+            <div class="sa-field">
+                <label for="cond-ars">Descuento fijo ARS (si aplica)</label>
+                <input type="text" id="cond-ars" name="discount_ars" placeholder="ej: 3000.00">
+            </div>
+            <div class="sa-field">
+                <label for="cond-trial">Días de prueba (si aplica)</label>
+                <input type="number" id="cond-trial" name="custom_trial_days" min="0" max="365" placeholder="45">
+            </div>
+            <div class="sa-field">
+                <label for="cond-start">Vigente desde</label>
+                <input type="datetime-local" id="cond-start" name="starts_at" required>
+            </div>
+            <div class="sa-field">
+                <label for="cond-end">Vigente hasta (opcional)</label>
+                <input type="datetime-local" id="cond-end" name="ends_at">
+            </div>
+        </div>
+        <div class="sa-field" style="margin-top: 14px;">
+            <label for="cond-notes">Notas del acuerdo</label>
+            <input type="text" id="cond-notes" name="notes" maxlength="500" placeholder="Acuerdo comercial aprobado">
+        </div>
+        <div class="sa-checks">
+            <label class="sa-check">
+                <input type="checkbox" name="waive_setup_fee" value="1">
+                <span>Bonificar costo inicial</span>
+            </label>
+        </div>
+        <div style="margin-top: 16px;">
+            <button type="submit" class="sa-btn sa-btn-primary">Guardar condición</button>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="sim-heading">
+    <h2 class="sa-card-title" id="sim-heading">Simulador de prioridad y precio efectivo</h2>
+    <form method="GET" action="{{ url_for('superadmin_plans_conditions') }}" class="sa-grid">
+        <div class="sa-field">
+            <label for="sim-plan">Plan</label>
+            <select id="sim-plan" name="sim_plan_id">
+                <option value="">Seleccionar plan</option>
+                {% for p in plans %}
+                <option value="{{ p.id }}">{{ p.name }} ({{ p.current_version.price_formatted if p.current_version else '' }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="sim-promo">Promoción (opcional)</label>
+            <select id="sim-promo" name="sim_promo_id">
+                <option value="">Ninguna</option>
+                {% for pr in promotions %}
+                <option value="{{ pr.id }}">{{ pr.code }} - {{ pr.name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="sim-cond">Condición especial (opcional)</label>
+            <select id="sim-cond" name="sim_cond_id">
+                <option value="">Ninguna</option>
+                {% for c in conditions %}
+                <option value="{{ c.id }}">#{{ c.id }} {{ c.business_name }} ({{ c.condition_type_label }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-actions" style="align-items: flex-end;">
+            <button type="submit" class="sa-btn sa-btn-secondary">Simular</button>
+        </div>
+    </form>
+    {% if simulation %}
+    <div class="sa-alert-ok" style="margin-top: 14px;">
+        <strong>Resultado:</strong> {{ simulation.final_price_formatted }} · Costo inicial: {{ simulation.final_setup_fee_formatted }} · Prueba: {{ simulation.effective_trial_days }} días.
+        {% if simulation.applied_rules %}<br>Reglas aplicadas: {{ simulation.applied_rules|join(' + ') }}{% endif %}
+    </div>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="cond-list-heading">
+    <h2 class="sa-card-title" id="cond-list-heading">Condiciones registradas ({{ conditions|length }})</h2>
+    {% if conditions %}
+    <div class="sa-table-wrap">
+        <table class="sa-table">
+            <thead>
+                <tr>
+                    <th>Comercio</th>
+                    <th>Plan</th>
+                    <th>Condición</th>
+                    <th>Vigencia</th>
+                    <th>Estado</th>
+                    <th>Acción</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in conditions %}
+                <tr>
+                    <td><strong>{{ c.business_name }}</strong><br><span class="sa-muted">/b/{{ c.business_slug }}</span></td>
+                    <td>{{ c.plan_name or 'Cualquier plan' }}</td>
+                    <td>
+                        {{ c.condition_type_label }}
+                        {% if c.special_price_formatted %}<br>{{ c.special_price_formatted }}{% endif %}
+                        {% if c.discount_percent_str %}<br>{{ c.discount_percent_str }}%{% endif %}
+                        {% if c.discount_formatted %}<br>{{ c.discount_formatted }}{% endif %}
+                        {% if c.custom_trial_days is not none %}<br>{{ c.custom_trial_days }} días{% endif %}
+                    </td>
+                    <td>{{ c.starts_at }}<br><span class="sa-muted">{{ c.ends_at or 'Sin vencimiento' }}</span></td>
+                    <td><span class="sa-pill sa-pill-{{ c.status }}">{{ c.status_label }}</span></td>
+                    <td>
+                        {% if c.status != 'archived' %}
+                        <form method="POST" action="{{ url_for('superadmin_plans_conditions_status', condition_id=c.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="status" value="archived">
+                            <button type="submit" class="sa-btn sa-btn-danger">Archivar</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay condiciones especiales registradas.</p>
+    {% endif %}
+</section>
+{% endblock %}

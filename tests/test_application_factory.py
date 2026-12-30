@@ -104,9 +104,9 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 244)
+        self.assertEqual(len(rules), 255)
         self.assertTrue(any(r.rule == "/superadmin/ia/monitoreo" for r in rules))
-        self.assertEqual(len(endpoints), 205)
+        self.assertEqual(len(endpoints), 216)
         self.assertEqual(
             [r.rule for r in rules if r.endpoint == "customer_reschedule_times"],
             ["/b/<slug>/cliente/turnos/<int:appointment_id>/horarios"],

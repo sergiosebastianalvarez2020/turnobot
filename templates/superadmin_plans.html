@@ -1,0 +1,237 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Planes y precios - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<h1 class="sa-h1">Planes y precios</h1>
+<p class="sa-subtitle">Catálogo comercial en pesos argentinos (ARS) con versionado histórico inmutable y características controladas.</p>
+
+<section class="sa-card" aria-labelledby="filtros-heading">
+    <h2 class="sa-card-title" id="filtros-heading">Búsqueda y filtros</h2>
+    <form method="GET" action="{{ url_for('superadmin_plans') }}" class="sa-grid">
+        <div class="sa-field">
+            <label for="filter-q">Buscar</label>
+            <input type="text" id="filter-q" name="q" value="{{ filters.q }}" placeholder="Nombre, código o descripción">
+        </div>
+        <div class="sa-field">
+            <label for="filter-status">Estado</label>
+            <select id="filter-status" name="status">
+                <option value="">Todos</option>
+                {% for key, label in plan_statuses.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.status == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-period">Periodicidad</label>
+            <select id="filter-period" name="billing_period">
+                <option value="">Todas</option>
+                {% for key, label in billing_periods.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.billing_period == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-mode">Modalidad</label>
+            <select id="filter-mode" name="service_mode">
+                <option value="">Todas</option>
+                {% for key, label in service_modes.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.service_mode == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field" style="justify-content: flex-end;">
+            <label class="sa-check">
+                <input type="checkbox" name="available_only" value="1" {{ 'checked' if filters.available_only else '' }}>
+                <span>Solo disponibles para nuevas contrataciones</span>
+            </label>
+        </div>
+        <div class="sa-actions" style="align-items: flex-end;">
+            <button type="submit" class="sa-btn sa-btn-primary">Filtrar</button>
+            <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_plans') }}">Limpiar</a>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="listado-heading">
+    <h2 class="sa-card-title" id="listado-heading">Listado de planes ({{ plans|length }})</h2>
+    {% if plans %}
+    <div class="sa-table-wrap">
+        <table class="sa-table">
+            <thead>
+                <tr>
+                    <th>Orden</th>
+                    <th>Plan</th>
+                    <th>Precio ARS</th>
+                    <th>Periodicidad</th>
+                    <th>Prueba / Alta</th>
+                    <th>Modalidad</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in plans %}
+                {% set v = p.current_version %}
+                <tr>
+                    <td>{{ p.display_order }}</td>
+                    <td>
+                        <strong>{{ p.name }}</strong><br>
+                        <span class="sa-muted">{{ p.code }} · v{{ v.version_number if v else 0 }}</span>
+                        {% if p.available_for_new and p.status == 'active' %}
+                        <br><span class="sa-pill sa-pill-active">Contratable</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ v.price_formatted if v else '-' }}</td>
+                    <td>{{ v.billing_period_label if v else '-' }}</td>
+                    <td>
+                        {{ v.trial_days if v else 0 }} días<br>
+                        <span class="sa-muted">Inicial: {{ v.setup_fee_formatted if v else '-' }}</span>
+                    </td>
+                    <td>{{ v.service_mode_label if v else '-' }}</td>
+                    <td><span class="sa-pill sa-pill-{{ p.status }}">{{ p.status_label }}</span></td>
+                    <td>
+                        <div class="sa-actions">
+                            <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_plan_detail', plan_id=p.id) }}">Editar e historial</a>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay planes que coincidan con los filtros seleccionados.</p>
+    {% endif %}
+</section>
+
+{% if compare_plans %}
+<section class="sa-card" aria-labelledby="comparacion-heading">
+    <h2 class="sa-card-title" id="comparacion-heading">Comparación de características</h2>
+    <div class="sa-table-wrap">
+        <table class="sa-table">
+            <thead>
+                <tr>
+                    <th>Característica</th>
+                    {% for p in compare_plans %}
+                    <th>{{ p.name }} ({{ p.current_version.price_formatted }})</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for spec in feature_catalog %}
+                <tr>
+                    <td><strong>{{ spec.label }}</strong></td>
+                    {% for p in compare_plans %}
+                    {% set val = p.current_version.features.get(spec.key) %}
+                    <td>
+                        {% if spec.kind == 'bool' %}
+                            {{ 'Incluido' if val else 'No incluido' }}
+                        {% elif spec.kind == 'enum' %}
+                            {{ spec.options.get(val, val) }}
+                        {% else %}
+                            {{ val }}
+                        {% endif %}
+                    </td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
+<section class="sa-card" aria-labelledby="crear-plan-heading">
+    <h2 class="sa-card-title" id="crear-plan-heading">Crear nuevo plan comercial</h2>
+    <form method="POST" action="{{ url_for('superadmin_plans_create') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="new-code">Código único</label>
+                <input type="text" id="new-code" name="code" required pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="ej: plan-profesional">
+            </div>
+            <div class="sa-field">
+                <label for="new-name">Nombre</label>
+                <input type="text" id="new-name" name="name" required maxlength="120" placeholder="ej: Profesional">
+            </div>
+            <div class="sa-field">
+                <label for="new-price">Precio ARS</label>
+                <input type="text" id="new-price" name="price_ars" required value="0.00" placeholder="25000.00">
+            </div>
+            <div class="sa-field">
+                <label for="new-setup">Costo inicial ARS</label>
+                <input type="text" id="new-setup" name="setup_fee_ars" value="0.00" placeholder="0.00">
+            </div>
+            <div class="sa-field">
+                <label for="new-period">Periodicidad</label>
+                <select id="new-period" name="billing_period">
+                    {% for key, label in billing_periods.items() %}
+                    <option value="{{ key }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="new-mode">Modalidad</label>
+                <select id="new-mode" name="service_mode">
+                    {% for key, label in service_modes.items() %}
+                    <option value="{{ key }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="new-trial">Días de prueba gratuita</label>
+                <input type="number" id="new-trial" name="trial_days" min="0" max="365" value="14">
+            </div>
+            <div class="sa-field">
+                <label for="new-order">Orden de presentación</label>
+                <input type="number" id="new-order" name="display_order" min="0" max="9999" value="10">
+            </div>
+            <div class="sa-field">
+                <label for="new-status">Estado inicial</label>
+                <select id="new-status" name="status">
+                    <option value="draft">Borrador</option>
+                    <option value="active">Activo</option>
+                </select>
+            </div>
+        </div>
+        <div class="sa-field" style="margin-top: 14px;">
+            <label for="new-desc">Descripción</label>
+            <textarea id="new-desc" name="description" rows="2" maxlength="1000"></textarea>
+        </div>
+        <div class="sa-checks">
+            <label class="sa-check">
+                <input type="checkbox" name="available_for_new" value="1" checked>
+                <span>Disponible para nuevas contrataciones</span>
+            </label>
+        </div>
+
+        <h3 class="sa-card-title" style="margin-top: 18px; font-size: 15px;">Características y límites</h3>
+        <div class="sa-grid">
+            {% for spec in feature_catalog if spec.kind != 'bool' %}
+            <div class="sa-field">
+                <label for="new-feat-{{ spec.key }}">{{ spec.label }}</label>
+                {% if spec.kind == 'int' %}
+                <input type="number" id="new-feat-{{ spec.key }}" name="feature_{{ spec.key }}" min="{{ spec.min }}" max="{{ spec.max }}" value="{{ spec.default }}">
+                {% elif spec.kind == 'enum' %}
+                <select id="new-feat-{{ spec.key }}" name="feature_{{ spec.key }}">
+                    {% for opt_k, opt_l in spec.options.items() %}
+                    <option value="{{ opt_k }}" {{ 'selected' if spec.default == opt_k else '' }}>{{ opt_l }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <div class="sa-checks">
+            {% for spec in feature_catalog if spec.kind == 'bool' %}
+            <label class="sa-check">
+                <input type="checkbox" name="feature_{{ spec.key }}" value="1" {{ 'checked' if spec.default else '' }}>
+                <span>{{ spec.label }}</span>
+            </label>
+            {% endfor %}
+        </div>
+        <div style="margin-top: 16px;">
+            <button type="submit" class="sa-btn sa-btn-primary">Crear plan</button>
+        </div>
+    </form>
+</section>
+{% endblock %}
