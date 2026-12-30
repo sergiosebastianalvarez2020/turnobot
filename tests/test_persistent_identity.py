@@ -560,6 +560,40 @@ def test_shared_device_session_cookies_and_forget(identity_env):
     )
 
 
+def test_session_action_validates_device_and_unknown_action(identity_env):
+    env = identity_env
+    login(env)
+    url = "/b/identity/cliente/sesion"
+
+    invalid_device = post(
+        env, url, {"action": "revoke_device", "device_id": "not-an-integer"}, customer_csrf=True
+    )
+    assert invalid_device.status_code == 400
+    assert invalid_device.json["code"] == "invalid_device"
+
+    unknown_action = post(env, url, {"action": "not-supported"}, customer_csrf=True)
+    assert unknown_action.status_code == 400
+    assert unknown_action.json["code"] == "invalid_action"
+    denied_consent = post(env, url, {"action": "consent", "granted": False}, customer_csrf=True)
+    assert denied_consent.status_code == 400
+    assert denied_consent.json["code"] == "consent_required"
+    assert env.client.get("/b/identity/cliente/identidad", base_url=ORIGIN).json["authenticated"]
+
+    token = env.client.get_cookie(sessions.SESSION_COOKIE, domain="turnobot.test").value
+    device = env.client.get_cookie(sessions.DEVICE_COOKIE, domain="turnobot.test").value
+    with closing(env.connect()) as db:
+        principal = sessions.resolve(db, token, device)
+    assert principal is not None
+    revoked = post(
+        env, url, {"action": "revoke_device", "device_id": principal.device_id}, customer_csrf=True
+    )
+    assert revoked.status_code == 200
+    assert (
+        env.client.get("/b/identity/cliente/identidad", base_url=ORIGIN).json["authenticated"]
+        is False
+    )
+
+
 def test_stolen_session_cookie_alone_cannot_authenticate(identity_env):
     env = identity_env
     login(env)

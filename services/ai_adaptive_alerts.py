@@ -96,7 +96,12 @@ def _alert_text(task, cfg, latest, selection, runtime, now: float) -> tuple[str,
 def _finish_delivery(task, level: str, sent: bool) -> None:
     with store.transaction() as db:
         attempts = task["attempts"] + 1
-        status = "sent" if sent else "failed" if attempts >= 5 else "queued"
+        if sent:
+            status = "sent"
+        elif attempts >= 5:
+            status = "failed"
+        else:
+            status = "queued"
         db.execute(
             "UPDATE ai_router_alerts SET status=?,available=?,lease_until=0 WHERE id=? AND status='processing'",
             (status, time.time() + min(3600, 60 * 2**attempts), task["id"]),

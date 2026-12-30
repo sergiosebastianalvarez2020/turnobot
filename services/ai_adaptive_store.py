@@ -283,7 +283,7 @@ def finish(
         sample_row = _unfinished_sample(db, sample)
         if sample_row is None:
             return
-        scope, tool_flag = _record_sample_and_rollup(
+        scope, _ = _record_sample_and_rollup(
             db, sample_row, sample, success, latency, input_tokens, output_tokens, cost, tool_used
         )
         config = configuration(db)
