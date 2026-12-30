@@ -180,57 +180,75 @@ def account(slug: str):
 _RISKY_SESSION_ACTIONS = {"revoke_others", "revoke_all", "revoke_device"}
 
 
+def _rotate_customer_session(db, response):
+    credentials = sessions.rotate(
+        db,
+        request.cookies[sessions.SESSION_COOKIE],
+        request.cookies[sessions.DEVICE_COOKIE],
+        request.headers.get("X-Customer-CSRF", ""),
+    )
+    set_cookies(response, credentials)
+
+
+def _clear_customer_session(principal, db, response):
+    sessions.revoke_device(db, principal.customer_id, principal.device_id)
+    clear_cookies(response)
+    for key in (
+        "verified_identity",
+        "customer_pending_action",
+        "customer_chat_operation",
+        "anonymous_chat_tokens",
+        "customer_booking_receipts",
+    ):
+        session.pop(key, None)
+
+
+def _revoke_customer_sessions(db, principal, data, action, response):
+    if action in {"revoke_all", "revoke_others"}:
+        except_device = principal.device_id if action == "revoke_others" else None
+        sessions.revoke_all(db, principal.customer_id, except_device=except_device)
+        if action == "revoke_all":
+            clear_cookies(response)
+        return response, None
+
+    device_id = data.get("device_id")
+    if type(device_id) is not int:
+        return None, _error("invalid_device", 400)
+    sessions.revoke_device(db, principal.customer_id, device_id)
+    if device_id == principal.device_id:
+        clear_cookies(response)
+    return response, None
+
+
+def _grant_customer_consent(db, principal, data):
+    bid = business_id()
+    if bid is None or not is_identity_enabled(db, bid) or data.get("granted") is not True:
+        return _error("consent_required", 400)
+    grant_consent(
+        db,
+        principal.customer_id,
+        "identity_link",
+        PRIVACY_VERSION,
+        business_id=bid,
+        source="customer_account",
+    )
+    return None
+
+
 def _apply_session_action(db, principal, data, action):
     response = jsonify({"success": True})
     if action == "rotate":
-        credentials = sessions.rotate(
-            db,
-            request.cookies[sessions.SESSION_COOKIE],
-            request.cookies[sessions.DEVICE_COOKIE],
-            request.headers.get("X-Customer-CSRF", ""),
-        )
-        set_cookies(response, credentials)
-    elif action in {"logout", "forget", "switch"}:
-        sessions.revoke_device(db, principal.customer_id, principal.device_id)
-        clear_cookies(response)
-        for key in (
-            "verified_identity",
-            "customer_pending_action",
-            "customer_chat_operation",
-            "anonymous_chat_tokens",
-            "customer_booking_receipts",
-        ):
-            session.pop(key, None)
-    elif action in {"revoke_all", "revoke_others"}:
-        sessions.revoke_all(
-            db,
-            principal.customer_id,
-            except_device=principal.device_id if action == "revoke_others" else None,
-        )
-        if action == "revoke_all":
-            clear_cookies(response)
-    elif action == "revoke_device":
-        if type(data.get("device_id")) is not int:
-            return None, _error("invalid_device", 400)
-        device_id = data["device_id"]
-        sessions.revoke_device(db, principal.customer_id, device_id)
-        if device_id == principal.device_id:
-            clear_cookies(response)
-    elif action == "consent":
-        bid = business_id()
-        if bid is None or not is_identity_enabled(db, bid) or data.get("granted") is not True:
-            return None, _error("consent_required", 400)
-        grant_consent(
-            db,
-            principal.customer_id,
-            "identity_link",
-            PRIVACY_VERSION,
-            business_id=bid,
-            source="customer_account",
-        )
-    else:
-        return None, _error("invalid_action", 400)
-    return response, None
+        _rotate_customer_session(db, response)
+        return response, None
+    if action in {"logout", "forget", "switch"}:
+        _clear_customer_session(principal, db, response)
+        return response, None
+    if action == "consent":
+        error = _grant_customer_consent(db, principal, data)
+        return (None, error) if error is not None else (response, None)
+    if action in {"revoke_all", "revoke_others", "revoke_device"}:
+        return _revoke_customer_sessions(db, principal, data, action, response)
+    return None, _error("invalid_action", 400)
 
 
 def session_action(slug: str | None = None):

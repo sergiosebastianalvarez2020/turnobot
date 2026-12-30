@@ -18,6 +18,7 @@ _PRIVATE_APPOINTMENT_WORDS = {"turnos", "reservas", "citas", "historial"}
 _UPCOMING_WORDS = ("próxim", "proxim", "siguient", "futur")
 _CANCEL_WORDS = {"cancelar", "cancelá", "cancela"}
 _RESCHEDULE_WORDS = {"reprogramar", "reprogramá", "reprograma", "mover"}
+_APPOINTMENT_COMMANDS = _CANCEL_WORDS | _RESCHEDULE_WORDS
 
 
 def _parse_booking_request(message: str) -> tuple[str, str, str] | None:
@@ -33,16 +34,13 @@ def _parse_booking_request(message: str) -> tuple[str, str, str] | None:
     return service, appointment_date, appointment_time
 
 
-def _parse_appointment_command(message: str) -> tuple[str, int, str | None, str | None] | None:
-    parts = message.split()
-    command_index = next(
-        (index for index, part in enumerate(parts) if part in _CANCEL_WORDS | _RESCHEDULE_WORDS),
-        None,
-    )
-    if command_index is None:
-        return None
-    parts = parts[command_index:]
-    kind = "cancel" if parts[0] in _CANCEL_WORDS else "reschedule"
+def _appointment_command_index(parts: list[str]) -> int | None:
+    return next((index for index, part in enumerate(parts) if part in _APPOINTMENT_COMMANDS), None)
+
+
+def _parse_appointment_target(
+    parts: list[str], kind: str
+) -> tuple[int, str | None, str | None] | None:
     index = 1
     if index < len(parts) and parts[index] in {"el", "mi"}:
         index += 1
@@ -55,7 +53,7 @@ def _parse_appointment_command(message: str) -> tuple[str, int, str | None, str 
         return None
     index += 1
     if index == len(parts) or kind == "cancel":
-        return kind, int(identifier), None, None
+        return int(identifier), None, None
     if parts[index] in {"a", "al"}:
         index += 1
     if index >= len(parts) or not _DATE_RE.fullmatch(parts[index]):
@@ -66,7 +64,21 @@ def _parse_appointment_command(message: str) -> tuple[str, int, str | None, str 
         index += 2
     if index >= len(parts) or not _TIME_RE.fullmatch(parts[index]):
         return None
-    return kind, int(identifier), appointment_date, parts[index]
+    return int(identifier), appointment_date, parts[index]
+
+
+def _parse_appointment_command(message: str) -> tuple[str, int, str | None, str | None] | None:
+    parts = message.split()
+    command_index = _appointment_command_index(parts)
+    if command_index is None:
+        return None
+    command_parts = parts[command_index:]
+    kind = "cancel" if command_parts[0] in _CANCEL_WORDS else "reschedule"
+    target = _parse_appointment_target(command_parts, kind)
+    if target is None:
+        return None
+    identifier, appointment_date, appointment_time = target
+    return kind, identifier, appointment_date, appointment_time
 
 
 def _prepare_booking(

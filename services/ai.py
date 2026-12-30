@@ -570,6 +570,63 @@ def _gemini_timeout_config(config, timeout_ms: int):
     return config
 
 
+def _gemini_remaining_timeout(deadline_s: float, configured_timeout_ms: int) -> int | None:
+    remaining_ms = int((deadline_s - monotonic()) * 1000)
+    if remaining_ms < _MIN_GEMINI_TIMEOUT_MS:
+        return None
+    return min(configured_timeout_ms, remaining_ms)
+
+
+def _run_gemini_attempt(
+    contents,
+    config,
+    api_key,
+    timeout_ms,
+    request_id,
+    business_id,
+    attempt,
+    deadline_s,
+    http_attempts,
+    model,
+):
+    start = monotonic()
+    attempts_after_request = http_attempts
+    try:
+        client = get_gemini_client(api_key=api_key, timeout_ms=timeout_ms)
+        # Client setup consumes the same global budget as the provider request.
+        timeout_ms = _gemini_remaining_timeout(deadline_s, timeout_ms)
+        if timeout_ms is None:
+            provider_error = ProviderError(
+                "budget", "InsufficientGeminiBudget", fallback_next_provider=True
+            )
+            return (None, http_attempts, provider_error), None, http_attempts
+        request_config = _gemini_timeout_config(config, timeout_ms)
+        attempts_after_request += 1
+        response = client.models.generate_content(
+            model=model, contents=contents, config=request_config
+        )
+    except Exception as caught:
+        return _handle_gemini_call_error(
+            caught, attempt, attempts_after_request, request_id, business_id, start, deadline_s
+        )
+
+    if monotonic() > min(deadline_s, start + timeout_ms / 1000):
+        error = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
+        return (None, attempts_after_request, error), error, attempts_after_request
+
+    latency_ms = int((monotonic() - start) * 1000)
+    _log_gemini_call(
+        request_id=request_id,
+        business_id=business_id,
+        latency_ms=latency_ms,
+        attempt=attempt,
+        status="success",
+        error_type=None,
+        **_extract_usage_tokens(response),
+    )
+    return (response, attempts_after_request, None), None, attempts_after_request
+
+
 def _call_gemini_with_retry(
     contents,
     config,
@@ -598,62 +655,29 @@ def _call_gemini_with_retry(
     http_attempts = 0
     last_error: ProviderError | None = None
 
-    for attempt in range(1, (1 if single_attempt.get() else MAX_RETRIES) + 1):
-        remaining = deadline_s - monotonic()
-        remaining_ms = int(remaining * 1000)
-        if remaining_ms < _MIN_GEMINI_TIMEOUT_MS:
-            return (
-                None,
-                http_attempts,
-                ProviderError("budget", "InsufficientGeminiBudget", fallback_next_provider=True),
+    max_attempts = 1 if single_attempt.get() else MAX_RETRIES
+    for attempt in range(1, max_attempts + 1):
+        timeout_ms = _gemini_remaining_timeout(deadline_s, base_timeout_ms)
+        if timeout_ms is None:
+            provider_error = ProviderError(
+                "budget", "InsufficientGeminiBudget", fallback_next_provider=True
             )
-        timeout_ms = min(base_timeout_ms, remaining_ms)
+            return None, http_attempts, provider_error
 
-        start = monotonic()
-        try:
-            client = get_gemini_client(api_key=api_key, timeout_ms=timeout_ms)
-            # Client setup also consumes the global budget. Per-request HttpOptions
-            # override the cached client's cap in the installed google-genai SDK.
-            remaining_ms = int((deadline_s - monotonic()) * 1000)
-            if remaining_ms < _MIN_GEMINI_TIMEOUT_MS:
-                return (
-                    None,
-                    http_attempts,
-                    ProviderError(
-                        "budget", "InsufficientGeminiBudget", fallback_next_provider=True
-                    ),
-                )
-            timeout_ms = min(timeout_ms, remaining_ms)
-            request_config = _gemini_timeout_config(config, timeout_ms)
-            http_attempts += 1
-            response = client.models.generate_content(
-                model=resolved_model, contents=contents, config=request_config
-            )
-        except Exception as error:
-            outcome, last_error, http_attempts = _handle_gemini_call_error(
-                error, attempt, http_attempts, request_id, business_id, start, deadline_s
-            )
-            if outcome is not None:
-                return outcome
-            continue
-
-        if monotonic() > min(deadline_s, start + timeout_ms / 1000):
-            return (
-                None,
-                http_attempts,
-                ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True),
-            )
-        latency_ms = int((monotonic() - start) * 1000)
-        _log_gemini_call(
-            request_id=request_id,
-            business_id=business_id,
-            latency_ms=latency_ms,
-            attempt=attempt,
-            status="success",
-            error_type=None,
-            **_extract_usage_tokens(response),
+        outcome, last_error, http_attempts = _run_gemini_attempt(
+            contents,
+            config,
+            api_key,
+            timeout_ms,
+            request_id,
+            business_id,
+            attempt,
+            deadline_s,
+            http_attempts,
+            resolved_model,
         )
-        return response, http_attempts, None
+        if outcome is not None:
+            return outcome
 
     return None, http_attempts, _gemini_exhausted_error(last_error)
 

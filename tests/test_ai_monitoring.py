@@ -347,6 +347,23 @@ def test_smtp_failure_is_durable_and_non_recursive(sqlite_temp_db, monkeypatch):
         )
 
 
+def test_alert_delivery_fails_after_final_attempt(sqlite_temp_db):
+    with store.transaction() as db:
+        store.incident(db, "scope", "IMPORTANTE", "server", time.time())
+        task = db.execute("SELECT id,incident_id FROM ai_router_alerts").fetchone()
+        db.execute(
+            "UPDATE ai_router_alerts SET status='processing',attempts=4 WHERE id=?", (task["id"],)
+        )
+
+    alerts._finish_delivery(
+        {"id": task["id"], "incident_id": task["incident_id"], "attempts": 4}, "IMPORTANTE", False
+    )
+
+    with store.transaction() as db:
+        row = db.execute("SELECT status FROM ai_router_alerts WHERE id=?", (task["id"],)).fetchone()
+    assert row["status"] == "failed"
+
+
 def test_minor_events_never_enqueue_mail(sqlite_temp_db):
     for _ in range(2):
         sid = store.reserve("scope", "groq", "model", 1, False, {}, "test")

@@ -2328,23 +2328,105 @@ def _resolve_target_resource(connection, business_id, resource_id, historical_re
     return validated_resource_id, None
 
 
+def _load_admin_reschedule_appointment(
+    connection, appointment_id, new_date, business_id, resource_id
+):
+    origin = connection.execute(
+        "SELECT appointment_date FROM appointments WHERE id=? AND business_id=?",
+        (appointment_id, business_id),
+    ).fetchone()
+    if origin is None:
+        return None, None, {"success": False, "reason": "not_found"}
+
+    try:
+        _acquire_day_locks(connection, business_id, origin["appointment_date"], new_date)
+    except sqlite3.OperationalError:
+        return None, None, {"success": False, "reason": "busy"}
+
+    appointment = connection.execute(
+        """SELECT * FROM appointments
+           WHERE id=? AND status='confirmed' AND business_id=?""",
+        (appointment_id, business_id),
+    ).fetchone()
+    if appointment is None:
+        return None, None, {"success": False, "reason": "not_found"}
+    if not booking_allowed(connection, business_id):
+        return None, None, {"success": False, "reason": "booking_unavailable"}
+
+    target_resource, error = _resolve_target_resource(
+        connection, business_id, resource_id, appointment["resource_id"]
+    )
+    return appointment, target_resource, error
+
+
+def _validate_admin_reschedule_target(
+    connection, appointment_id, appointment, business_id, new_date, new_time, target_resource
+):
+    duration = appointment["duration"]
+    end_minutes = _to_minutes(new_time) + duration
+    new_end = _to_hhmm(end_minutes)
+
+    validation = validate_appointment_date(new_date, business_id, connection=connection)
+    if not validation["valid"]:
+        return {"success": False, "reason": validation["reason"]}, new_end
+
+    time_valid, time_reason = validate_appointment_time(
+        new_date, new_time, business_id, connection=connection
+    )
+    if not time_valid:
+        return {"success": False, "reason": time_reason}, new_end
+
+    available = get_available_slots(new_date, business_id, duration=duration, connection=connection)
+    if new_time not in available:
+        return {"success": False, "reason": "invalid_time"}, new_end
+    if not _fits_closing(new_date, new_time, end_minutes, business_id, connection=connection):
+        return {"success": False, "reason": "invalid_time"}, new_end
+
+    overlap = _find_reschedule_overlap(
+        connection, business_id, appointment_id, new_date, new_time, new_end, target_resource
+    )
+    if overlap:
+        return {"success": False, "reason": "occupied"}, new_end
+    return None, new_end
+
+
+def _save_admin_reschedule(
+    connection, appointment_id, business_id, new_date, new_time, new_end, target_resource
+):
+    previous_slot = connection.execute(
+        "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
+        (appointment_id, business_id),
+    ).fetchone()
+    cursor = connection.execute(
+        """UPDATE appointments
+           SET appointment_date=?,appointment_time=?,appointment_end=?,resource_id=?
+           WHERE id=? AND status='confirmed' AND business_id=?""",
+        (new_date, new_time, new_end, target_resource, appointment_id, business_id),
+    )
+    if cursor.rowcount != 1:
+        return {"success": False, "reason": "not_found"}
+
+    from services.appointment_changes import enqueue_change
+
+    enqueue_change(
+        connection,
+        business_id,
+        appointment_id,
+        "appointment_rescheduled",
+        (str(previous_slot[0]), str(previous_slot[1])[:5]),
+    )
+    return None
+
+
 def reschedule_appointment_admin(
     appointment_id, new_date, new_time, business_id=None, resource_id=None
 ):
+    """Cambia la fecha y hora de un turno confirmado desde el panel admin.
+
+    Mantiene las validaciones de dominio, los locks de origen y destino y el
+    bloqueo financiero del comercio dentro de una transacción atómica. Si se
+    indica un recurso nuevo, se valida dentro del mismo comercio.
     """
-    Cambia la fecha y hora de un turno confirmado desde el panel admin.
-
-    A diferencia de ``reschedule_appointment`` (orientado al cliente, que exige
-    teléfono o ``management_token``), esta variante solo exige pertenencia del
-    turno al ``business_id`` actual. Mantiene las mismas validaciones de dominio
-    (fecha válida, no pasada, no cerrado, horario válido, sin solapamiento) en
-    una transacción atómica con ``BEGIN IMMEDIATE``.
-
-    Si se provee ``resource_id``, cambia el recurso asociado del turno. El
-    recurso indicado se valida contra el mismo ``business_id`` antes de
-    proceder.
-    """
-
     if business_id is None:
         raise ValueError(_BUSINESS_ID_REQUIRED)
 
@@ -2356,159 +2438,48 @@ def reschedule_appointment_admin(
         return {"success": False, "reason": "invalid_appointment_id"}
 
     connection = get_connection()
-
     try:
         connection.execute(_BEGIN_IMMEDIATE)
         lock_billing_business(connection, business_id)
+        appointment, target_resource, error = _load_admin_reschedule_appointment(
+            connection, appointment_id_int, new_date, business_id, resource_id
+        )
+        if error is not None:
+            connection.rollback()
+            return error
 
-        try:
-            # ------------------------------------------------
-            # LOCALIZAR EL TURNO ORIGINAL (solo para su fecha)
-            # ------------------------------------------------
+        error, new_end = _validate_admin_reschedule_target(
+            connection,
+            appointment_id_int,
+            appointment,
+            business_id,
+            new_date,
+            new_time,
+            target_resource,
+        )
+        if error is not None:
+            connection.rollback()
+            return error
 
-            origen = connection.execute(
-                """
-                SELECT appointment_date
-                FROM appointments
-                WHERE id = ?
-                AND business_id = ?
-                """,
-                (appointment_id_int, business_id),
-            ).fetchone()
-
-            if origen is None:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "not_found"}
-
-            # Mismo par de locks que la vía del cliente: origen + destino, en
-            # orden ascendente. Es lo que serializa esta reprogramación contra
-            # reservas, cancelaciones y reprogramaciones del mismo negocio.
-            try:
-                _acquire_day_locks(connection, business_id, origen["appointment_date"], new_date)
-            except sqlite3.OperationalError:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "busy"}
-
-            appointment = connection.execute(
-                """
-                SELECT *
-                FROM appointments
-                WHERE id = ?
-                AND status = 'confirmed'
-                AND business_id = ?
-                """,
-                (appointment_id_int, business_id),
-            ).fetchone()
-
-            if appointment is None:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "not_found"}
-
-            if not booking_allowed(connection, business_id):
-                connection.rollback()
-                return {"success": False, "reason": "booking_unavailable"}
-
-            historical_resource_id = appointment["resource_id"]
-            target_resource_id, resource_error = _resolve_target_resource(
-                connection, business_id, resource_id, historical_resource_id
-            )
-            if resource_error is not None:
-                connection.execute("ROLLBACK")
-                return resource_error
-
-            historical_duration = appointment["duration"]
-            start_minutes = _to_minutes(new_time)
-            end_minutes = start_minutes + historical_duration
-            new_end = _to_hhmm(end_minutes)
-
-            validation = validate_appointment_date(new_date, business_id, connection=connection)
-            if not validation["valid"]:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": validation["reason"]}
-
-            time_valid, time_reason = validate_appointment_time(
-                new_date, new_time, business_id, connection=connection
-            )
-            if not time_valid:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": time_reason}
-
-            if new_time not in get_available_slots(
-                new_date, business_id, duration=historical_duration, connection=connection
-            ):
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "invalid_time"}
-
-            if not _fits_closing(
-                new_date, new_time, end_minutes, business_id, connection=connection
-            ):
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "invalid_time"}
-
-            # ------------------------------------------------
-            # VERIFICAR SOLAPAMIENTO POR INTERVALO
-            #
-            # Excluimos el propio turno que estamos moviendo.
-            #
-            # El turno bloquea según su recurso objetivo: si tiene recurso,
-            # bloquea solo ese recurso (+ bloqueos globales). Si no tenía
-            # recurso y no se indica uno nuevo, sigue bloqueando todo el
-            # negocio.
-            # ------------------------------------------------
-
-            existing = _find_reschedule_overlap(
-                connection,
-                business_id,
-                appointment_id_int,
-                new_date,
-                new_time,
-                new_end,
-                target_resource_id,
-            )
-
-            if existing:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "occupied"}
-
-            previous_slot = connection.execute(
-                "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
-                (appointment_id_int, business_id),
-            ).fetchone()
-            cursor = connection.execute(
-                """
-                UPDATE appointments
-                SET appointment_date = ?, appointment_time = ?, appointment_end = ?,
-                    resource_id = ?
-                WHERE id = ? AND status = 'confirmed' AND business_id = ?
-                """,
-                (new_date, new_time, new_end, target_resource_id, appointment_id_int, business_id),
-            )
-
-            # Ver `reschedule_appointment`: rowcount 0 significa que el turno se
-            # canceló entre la revalidación y este UPDATE, no que la operación
-            # haya sido un no-op.
-            if cursor.rowcount != 1:
-                connection.execute("ROLLBACK")
-                return {"success": False, "reason": "not_found"}
-
-            from services.appointment_changes import enqueue_change
-
-            enqueue_change(
-                connection,
-                business_id,
-                appointment_id_int,
-                "appointment_rescheduled",
-                (str(previous_slot[0]), str(previous_slot[1])[:5]),
-            )
-            connection.commit()
-            return {"success": True, "reason": "rescheduled", "resource_id": target_resource_id}
-
-        except sqlite3.IntegrityError:
-            connection.execute("ROLLBACK")
-            return {"success": False, "reason": "occupied"}
-        except Exception:
-            connection.execute("ROLLBACK")
-            raise
-
+        error = _save_admin_reschedule(
+            connection,
+            appointment_id_int,
+            business_id,
+            new_date,
+            new_time,
+            new_end,
+            target_resource,
+        )
+        if error is not None:
+            connection.rollback()
+            return error
+        connection.commit()
+        return {"success": True, "reason": "rescheduled", "resource_id": target_resource}
+    except sqlite3.IntegrityError:
+        connection.rollback()
+        return {"success": False, "reason": "occupied"}
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()

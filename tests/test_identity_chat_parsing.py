@@ -38,6 +38,7 @@ def test_booking_request_parser(message, expected):
         ("reprogramar turno 42", ("reschedule", 42, None, None)),
         ("cancelar turno #no", None),
         ("mover turno 42 2031/02/05 09:40", None),
+        ("necesito revisar mi agenda", None),
     ],
 )
 def test_appointment_command_parser(message, expected):

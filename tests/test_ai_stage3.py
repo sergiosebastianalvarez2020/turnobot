@@ -1425,15 +1425,38 @@ class TestRouterDeadline:
         assert len(providers["groq"].calls) == 1
         assert providers["openrouter"].calls == []
 
-    def test_gemini_backoff_respects_deadline(self):
-        """Gemini _call_gemini_with_retry respeta deadline en backoff."""
-        import inspect
+    def test_gemini_backoff_respects_deadline(self, monkeypatch):
+        """Gemini no duerme ni vuelve a intentar cuando el backoff agota el presupuesto."""
+        from services import ai
 
-        from services.ai import _call_gemini_with_retry
+        clock = [100.0]
+        sleeps = []
+        client = MagicMock()
 
-        source = inspect.getsource(_call_gemini_with_retry)
-        assert "deadline_s" in source
-        assert "remaining = deadline_s - monotonic()" in source
+        def timeout_after_budget(**_kwargs):
+            clock[0] = 111.5
+            raise httpx.ReadTimeout("synthetic timeout")
+
+        client.models.generate_content.side_effect = timeout_after_budget
+        monkeypatch.setattr(ai, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(ai, "get_gemini_client", lambda **_kwargs: client)
+        monkeypatch.setattr("time.sleep", lambda delay: sleeps.append(delay))
+        monkeypatch.setattr(ai, "RETRY_BACKOFF_BASE", 1.0)
+        monkeypatch.setattr(ai, "RETRY_BACKOFF_MAX", 1.0)
+        token = ai.single_attempt.set(False)
+        try:
+            response, attempts, error = ai._call_gemini_with_retry(
+                [], None, api_key="synthetic", timeout_s=10, deadline_s=112
+            )
+        finally:
+            ai.single_attempt.reset(token)
+
+        assert response is None
+        assert attempts == 1
+        assert error is not None
+        assert error.code == "GlobalTimeout"
+        assert sleeps == []
+        client.models.generate_content.assert_called_once()
 
     def test_groq_backoff_respects_deadline(self):
         """Groq generate respeta deadline en backoff."""
@@ -1445,14 +1468,34 @@ class TestRouterDeadline:
         assert "deadline_s" in source
         assert "remaining = deadline_s - time.monotonic()" in source
 
-    def test_gemini_timeout_respects_remaining(self):
-        """Gemini limita timeout por el tiempo restante del deadline."""
-        import inspect
+    def test_gemini_timeout_respects_remaining(self, monkeypatch):
+        """La preparación del cliente se descuenta antes de fijar el timeout HTTP."""
+        from services import ai
 
-        from services.ai import _call_gemini_with_retry
+        clock = [100.0]
+        request_timeouts = []
+        client = MagicMock()
+        client.models.generate_content.return_value = MagicMock()
 
-        source = inspect.getsource(_call_gemini_with_retry)
-        assert "int(remaining * 1000)" in source
+        def prepare_client(**_kwargs):
+            clock[0] += 3.0
+            return client
+
+        monkeypatch.setattr(ai, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(ai, "get_gemini_client", prepare_client)
+        monkeypatch.setattr(ai, "_log_gemini_call", lambda **_kwargs: None)
+        monkeypatch.setattr(ai, "_extract_usage_tokens", lambda _response: {})
+
+        response, attempts, error = ai._call_gemini_with_retry(
+            [], None, api_key="synthetic", timeout_s=12.5, deadline_s=115
+        )
+
+        assert response is not None
+        assert attempts == 1
+        assert error is None
+        sent_config = client.models.generate_content.call_args.kwargs["config"]
+        request_timeouts.append(sent_config.http_options.timeout)
+        assert request_timeouts == [12000]
 
     def test_groq_timeout_respects_remaining(self):
         """Groq limita timeout por el tiempo restante del deadline."""
