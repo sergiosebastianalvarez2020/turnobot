@@ -1,14 +1,100 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from time import perf_counter
 
 import pytest
 
+from database import database as db
 from services import billing, billing_notice_delivery, billing_notices, subscriptions
 from services.billing_notice_policy import ExceptionRule, NoticePolicy
 from tests_pg.test_manual_billing_live import T0, _plan, billing_pg  # noqa: F401
 
 pytestmark = pytest.mark.pg_live
+
+
+def test_pg_grouped_panel_matches_financial_source(billing_pg):  # noqa: F811
+    business, other, actor = billing_pg
+    now = T0 + timedelta(days=10)
+    billing.create_manual_charge(
+        business,
+        12501,
+        T0,
+        "Cargo vencido",
+        actor,
+        idempotency_key="pg-panel-charge-a",
+        at_time=now,
+    )
+    billing.create_manual_charge(
+        other,
+        3000,
+        now + timedelta(days=5),
+        "Cargo futuro",
+        actor,
+        idempotency_key="pg-panel-charge-b",
+        at_time=now,
+    )
+    rows = billing_notices.panel_data(now)["rows"]
+    assert {row["id"] for row in rows} == {business, other}
+    with billing._read_conn() as conn:
+        for row in rows:
+            assert row["summary"] == billing._current_summary(conn, row["id"], now, now)
+            assert row["decision"] == billing_notices._decision(conn, row["id"], now)
+
+
+def test_pg_grouped_panel_query_count_stays_bounded(billing_pg, monkeypatch):  # noqa: F811
+    business, _, _ = billing_pg
+    now = T0 + timedelta(days=10)
+    statements = []
+    original_connection = billing_notices.get_connection
+
+    class TracedConnection:
+        def __init__(self):
+            self.connection = original_connection()
+
+        def execute(self, sql, params=()):
+            statements.append(sql)
+            return self.connection.execute(sql, params)
+
+        def close(self):
+            self.connection.close()
+
+    monkeypatch.setattr(billing_notices, "get_connection", TracedConnection)
+    created = 0
+    for count in (1, 10, 50, 100):
+        connection = db.get_connection()
+        try:
+            for index in range(created, count):
+                business_id = (
+                    business
+                    if index == 0
+                    else connection.execute(
+                        "INSERT INTO businesses(name,slug) VALUES (?,?) RETURNING id",
+                        (f"Panel PG {index}", f"a1510-pg-panel-{index}"),
+                    ).lastrowid
+                )
+                connection.execute(
+                    "INSERT INTO billing_charges(business_id,charge_type,amount_cents,due_at,"
+                    "reason,idempotency_key) VALUES (?,'manual_exception',1001,?,"
+                    "'Panel sintético',?)",
+                    (business_id, T0, f"a1510-pg-panel-{index}"),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+        created = count
+        statements.clear()
+        started = perf_counter()
+        page = billing_notices.panel_data(now)
+        elapsed_ms = (perf_counter() - started) * 1000
+        assert len(page["rows"]) == min(count, 50)
+        assert all(row["summary"]["outstanding_cents"] == 1001 for row in page["rows"])
+        assert len(statements) == 9
+        print(f"panel PG synthetic {count}: {len(statements)} SQL, {elapsed_ms:.1f} ms")
+        if count == 100:
+            statements.clear()
+            assert len(billing_notices.panel_data(now, page=2)["rows"]) == 50
+            assert len(statements) == 9
 
 
 def test_pg_notice_and_hold_serialization(billing_pg):  # noqa: F811

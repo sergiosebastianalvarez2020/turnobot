@@ -4386,6 +4386,10 @@ def _current_payment_summary(
             (business_id,),
         ).fetchall()
     ]
+    return _aggregate_current_payments(payment_rows), payment_rows
+
+
+def _aggregate_current_payments(payment_rows: list[dict[str, Any]]) -> dict[str, int]:
     money_received = 0
     credit = 0
     voided_payments = 0
@@ -4396,11 +4400,7 @@ def _current_payment_summary(
             credit += max(0, amount - int(payment["allocated_cents"] or 0))
         elif payment["status"] == "voided":
             voided_payments += amount
-    return {
-        "money_received": money_received,
-        "credit": credit,
-        "voided_payments": voided_payments,
-    }, payment_rows
+    return {"money_received": money_received, "credit": credit, "voided_payments": voided_payments}
 
 
 def _current_summary(
@@ -4409,6 +4409,26 @@ def _current_summary(
     charge_totals, charge_rows = _current_charge_summary(conn, business_id, as_of)
     payment_totals, payment_rows = _current_payment_summary(conn, business_id)
     snapshot = _active_subscription_snapshot(conn, business_id)
+    return _summary_from_current_rows(
+        business_id,
+        as_of,
+        generated_at,
+        snapshot,
+        (charge_totals, charge_rows),
+        (payment_totals, payment_rows),
+    )
+
+
+def _summary_from_current_rows(
+    business_id: int,
+    as_of: dt.datetime,
+    generated_at: dt.datetime,
+    snapshot: dict[str, Any],
+    charge_data: tuple[dict[str, Any], list[dict[str, Any]]],
+    payment_data: tuple[dict[str, Any], list[dict[str, Any]]],
+) -> dict[str, Any]:
+    charge_totals, charge_rows = charge_data
+    payment_totals, payment_rows = payment_data
     counts = _summary_counts_from_current(
         charge_rows, payment_rows, charge_totals["overdue_ids"], charge_totals["open_count"]
     )

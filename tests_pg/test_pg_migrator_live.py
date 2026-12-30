@@ -11,6 +11,7 @@ import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from pathlib import Path
 
 import psycopg
 import psycopg.pq
@@ -29,6 +30,41 @@ from tests_pg._helpers import (
 )
 
 pytestmark = pytest.mark.pg_live
+
+
+def test_real_029_to_030_preserves_populated_financial_ledger(pg_enabled, tmp_path):
+    source = Path(pgm.__file__).resolve().parent.parent / "migrations_pg"
+    for migration in source.glob("*.sql"):
+        if int(migration.name.split("_")[0]) <= 29:
+            shutil.copy(migration, tmp_path / migration.name)
+    with _disposable_db(pg_enabled) as conninfo:
+        before = pgm.run_migrations(conninfo, migrations_dir=tmp_path, allow_external=True)
+        assert before.current_version == 29
+        with psycopg.connect(conninfo) as conn:
+            business = conn.execute(
+                "INSERT INTO businesses(name,slug) VALUES ('Audit','pg-a1510') RETURNING id"
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO billing_charges(business_id,charge_type,amount_cents,due_at,"
+                "reason,idempotency_key) VALUES (%s,'manual_exception',12501,NOW(),"
+                "'Cargo conservado','pg-a1510')",
+                (business,),
+            )
+        shutil.copy(source / "030_billing_notices.sql", tmp_path / "030_billing_notices.sql")
+        after = pgm.run_migrations(conninfo, migrations_dir=tmp_path, allow_external=True)
+        assert after.current_version == 30
+        assert (
+            pgm.run_migrations(
+                conninfo, migrations_dir=tmp_path, allow_external=True
+            ).current_version
+            == 30
+        )
+        with psycopg.connect(conninfo) as conn:
+            assert conn.execute(
+                "SELECT amount_cents FROM billing_charges WHERE business_id=%s", (business,)
+            ).fetchone() == (12501,)
+            assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (30,)
+            assert conn.execute("SELECT to_regclass('billing_financial_holds')").fetchone()[0]
 
 
 @contextmanager
