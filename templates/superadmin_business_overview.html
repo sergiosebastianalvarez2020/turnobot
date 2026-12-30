@@ -14,6 +14,15 @@
         <h2 class="card-title">Identidad visual</h2>
         <p>Tema {{ visual_preset }} · {{ lock_count }} opciones bloqueadas</p>
         <div class="management-actions"><a class="btn btn-light" href="{{ url_for('superadmin_visual_identity_detail', business_id=business.id) }}">Editar identidad y bloqueos</a></div>
+        <div class="management-actions"><a class="btn btn-primary" href="{{ url_for('superadmin_visual_workspace', business_id=business.id) }}">Editor visual avanzado</a><a class="btn btn-light" href="{{ url_for('superadmin_template_library', business_id=business.id) }}">Plantillas por rubro</a></div>
+        <form method="post" action="{{ url_for('superadmin_template_from_business', business_id=business.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label for="template-name-{{ business.id }}">Guardar configuración autorizada como plantilla</label>
+            <input id="template-name-{{ business.id }}" name="name" maxlength="100" required placeholder="Nombre de la plantilla">
+            <label for="template-category-{{ business.id }}">Rubro</label>
+            <select id="template-category-{{ business.id }}" name="category">{% for category in ['Barbería','Peluquería','Centro de estética','Cancha de pádel','Consultorio','Gimnasio','Taller','Otros servicios'] %}<option>{{ category }}</option>{% endfor %}</select>
+            <button class="btn btn-light" type="submit">Crear plantilla sin datos privados</button>
+        </form>
     </div>
     <div class="card">
         <h2 class="card-title">Actividad general</h2>

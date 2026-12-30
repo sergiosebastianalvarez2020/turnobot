@@ -8,6 +8,15 @@ from routes.superadmin import _superadmin_gate
 from services import platform_delegation
 
 ALLOWED_ENDPOINTS = {
+    "delegated_visual_workspace": frozenset({"GET"}),
+    "delegated_visual_draft_save": frozenset({"POST"}),
+    "delegated_visual_publish": frozenset({"POST"}),
+    "delegated_visual_draft_discard": frozenset({"POST"}),
+    "delegated_visual_restore": frozenset({"POST"}),
+    "delegated_visual_preview": frozenset({"GET"}),
+    "delegated_template_library": frozenset({"GET"}),
+    "delegated_template_compare": frozenset({"GET"}),
+    "delegated_template_apply": frozenset({"POST"}),
     "admin_slug": frozenset({"GET"}),
     "admin_save_service": frozenset({"POST"}),
     "admin_toggle_service": frozenset({"POST"}),
