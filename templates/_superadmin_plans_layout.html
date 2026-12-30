@@ -33,6 +33,7 @@
             <a class="sa-link {{ 'active' if active_tab == 'plans' else '' }}" href="{{ url_for('superadmin_plans') }}">Catálogo de planes</a>
             <a class="sa-link {{ 'active' if active_tab == 'promotions' else '' }}" href="{{ url_for('superadmin_plans_promotions') }}">Promociones y descuentos</a>
             <a class="sa-link {{ 'active' if active_tab == 'conditions' else '' }}" href="{{ url_for('superadmin_plans_conditions') }}">Condiciones por comercio</a>
+            <a class="sa-link {{ 'active' if active_tab == 'subscriptions' else '' }}" href="{{ url_for('superadmin_subscriptions') }}">Suscripciones</a>
         </nav>
 
         {% if message %}<div class="sa-alert-ok" role="status">{{ message }}</div>{% endif %}

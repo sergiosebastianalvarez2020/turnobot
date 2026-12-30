@@ -47,6 +47,9 @@ EXCLUDED_NAMES: dict[int, str] = {
     23: "023_assisted_business_onboarding.sql",
     24: "024_platform_delegations.sql",
     25: "025_commercial_plans_pricing.sql",
+    # 26/048 queda reservada por A-15.4 (editor visual), que registra su
+    # entrada al integrarse primero; A-15.6 usa 27/049 a continuación.
+    27: "027_business_subscriptions.sql",
 }
 WINDOW_VERSIONS: tuple[int, ...] = tuple(range(1, 11))
 APPROVED_SHA256_010 = "4df164a74da221478092080249ee4d848233eac446dace35cfe6d5939fd5b556"
