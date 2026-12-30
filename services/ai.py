@@ -139,7 +139,7 @@ def invalidate_gemini_client(api_key: str | None = None):
         return
     prefix = _client_cache_key(key) + ":"
     with _clients_lock:
-        for cache_key in list(_clients):
+        for cache_key in _clients.copy():
             if cache_key.startswith(prefix):
                 _clients.pop(cache_key)
 
@@ -420,6 +420,26 @@ def _resolve_requested_timeout_ms(timeout_s, configured_timeout_ms: int) -> int:
     return int(timeout_s * 1000) if timeout_s is not None else configured_timeout_ms
 
 
+def _configured_gemini_timeout(timeout_s) -> tuple[int | None, ProviderError | None]:
+    from services.ai_timeouts import GLOBAL_SECONDS, attempt_timeout
+
+    try:
+        requested = (
+            float(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS))) / 1000
+            if timeout_s is None
+            else timeout_s
+        )
+        resolved = attempt_timeout(
+            "gemini", {"provider_timeouts": {"gemini": requested}}, GLOBAL_SECONDS
+        )
+        assert resolved is not None
+        return int(resolved * 1000), None
+    except (ValueError, TypeError):
+        return None, ProviderError(
+            "configuration", "InvalidGeminiTimeout", fallback_next_provider=True
+        )
+
+
 def _gemini_deadline_error(last_error: ProviderError | None) -> ProviderError:
     """Error de deadline global: conserva el último error si existe."""
     return last_error or ProviderError(
@@ -562,31 +582,18 @@ def _call_gemini_with_retry(
 ):
     """Llama a Gemini con reintentos acotados y devuelve solicitudes HTTP reales."""
     from services.ai_request_budget import deadline as shared_deadline
-    from services.ai_timeouts import GLOBAL_SECONDS, attempt_timeout
+    from services.ai_timeouts import GLOBAL_SECONDS
 
     inherited = shared_deadline.get()
     deadline_s = min(
         deadline_s if deadline_s is not None else float("inf"),
         inherited if inherited is not None else monotonic() + GLOBAL_SECONDS,
     )
-    try:
-        # An explicit platform cap takes precedence over the legacy environment default.
-        requested = (
-            float(os.getenv("GEMINI_TIMEOUT_MS", str(_DEFAULT_GEMINI_TIMEOUT_MS))) / 1000
-            if timeout_s is None
-            else timeout_s
-        )
-        resolved = attempt_timeout(
-            "gemini", {"provider_timeouts": {"gemini": requested}}, GLOBAL_SECONDS
-        )
-        assert resolved is not None
-        base_timeout_ms = int(resolved * 1000)
-    except (ValueError, TypeError):
-        return (
-            None,
-            0,
-            ProviderError("configuration", "InvalidGeminiTimeout", fallback_next_provider=True),
-        )
+    # An explicit platform cap takes precedence over the legacy environment default.
+    base_timeout_ms, timeout_error = _configured_gemini_timeout(timeout_s)
+    if timeout_error is not None:
+        return None, 0, timeout_error
+    assert base_timeout_ms is not None
     resolved_model = model or MODEL
     http_attempts = 0
     last_error: ProviderError | None = None
@@ -1565,7 +1572,7 @@ def execute_tool(name, arguments, business_id=None, session_id=None, idempotency
 # ============================================================
 
 
-def build_contents(conversation, message):
+def build_contents(message):
     """Visual history is untrusted: it may contain locally rendered Calendar data.
 
     Do not replay it, including after disconnecting Calendar or switching modes.
@@ -2005,11 +2012,7 @@ def _invalid_mutation_response(tool_name, result, session_id, public_token):
     }
 
 
-def _tool_result_response(
-    tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
-):
-    # Terminal local rendering is unconditional: never send these results back
-    # to a model, even for empty/expired snapshots, lookup errors or tool batches.
+def _read_only_tool_result(tool_name, result, session_id, public_token):
     if tool_name == "consultar_disponibilidad":
         if result.get("success") is True:
             slots = result.get("horarios_disponibles") or []
@@ -2029,6 +2032,17 @@ def _tool_result_response(
             else "No se pudieron consultar los turnos. Usá la opción Mis turnos con tu código de gestión."
         )
         return {"return": (text, session_id, public_token)}
+    return None
+
+
+def _tool_result_response(
+    tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
+):
+    # Terminal local rendering is unconditional: never send these results back
+    # to a model, even for empty/expired snapshots, lookup errors or tool batches.
+    read_only = _read_only_tool_result(tool_name, result, session_id, public_token)
+    if read_only is not None:
+        return read_only
     outcome = _reservation_result_response(
         tool_name, arguments, result, business_id, session_id, public_token
     )
@@ -2211,7 +2225,7 @@ def ask_ai(
         message, business_id, customer_phone, customer_name, customer_email, public_token
     )
     context = _business_prompt_context(business_id, message, human_intent_detected)
-    contents = truncate_history_by_total_chars(build_contents(conversation, message))
+    contents = truncate_history_by_total_chars(build_contents(message))
     config = _build_generate_config(_build_instructions(context))
     response = _generate_with_router(contents, config, request_id, business_id, idempotency_key, "")
     if response is None:

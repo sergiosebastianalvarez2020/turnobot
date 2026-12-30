@@ -165,7 +165,8 @@ def test_router_rejects_calendar_tool_payload_before_any_fallback(monkeypatch, s
     response, attempts, error = router.generate(contents, None, business_id=1)
     assert response is None
     assert attempts == 0
-    assert error is not None and error.code == "LocalAgendaData"
+    assert error is not None
+    assert error.code == "LocalAgendaData"
     build.assert_not_called()
 
 

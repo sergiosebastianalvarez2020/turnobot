@@ -69,7 +69,9 @@ def invoke(router):
 def test_cold_start_uses_initial_priority(router_env):
     router, providers, calls = router_env
     answer, attempts, error = invoke(router)
-    assert answer.text == "Respuesta sintética" and attempts == 1 and error is None
+    assert answer.text == "Respuesta sintética"
+    assert attempts == 1
+    assert error is None
     assert [p for p, _ in calls] == ["groq"]
 
 
@@ -78,7 +80,9 @@ def test_fallback_classification_and_persisted_outcome(router_env, status):
     router, providers, calls = router_env
     providers["groq"].generate = Mock(return_value=(None, 1, classify_status_code(status)))
     answer, attempts, error = invoke(router)
-    assert answer and attempts == 2 and error is None
+    assert answer
+    assert attempts == 2
+    assert error is None
     assert calls[0][0] == "gemini"
     first = next(s for s in store.samples() if s["provider"] == "groq")
     with store.transaction() as db:
@@ -110,9 +114,12 @@ def test_shared_deadline_bounds_all_provider_passes(router_env, monkeypatch):
     for provider in providers.values():
         provider.generate = fail
     result, attempts, error = invoke(router)
-    assert result is None and clock[0] == 30 and attempts == 4
+    assert result is None
+    assert clock[0] == 30
+    assert attempts == 4
     assert [kw["timeout_s"] for _, kw in calls] == [7, 10, 7, 6]
-    assert deadline.get() is None and single_attempt.get() is False
+    assert deadline.get() is None
+    assert single_attempt.get() is False
 
 
 def test_remaining_budget_skips_gemini_without_sample_or_penalty(router_env, monkeypatch):
@@ -125,8 +132,11 @@ def test_remaining_budget_skips_gemini_without_sample_or_penalty(router_env, mon
     providers["gemini"].generate = Mock(side_effect=AssertionError("Gemini cannot fit"))
     try:
         answer, attempts, error = invoke(router)
-        assert answer and attempts == 2 and error is None
-        assert calls[0][0] == "openrouter" and calls[0][1]["deadline_s"] == 30
+        assert answer
+        assert attempts == 2
+        assert error is None
+        assert calls[0][0] == "openrouter"
+        assert calls[0][1]["deadline_s"] == 30
         assert calls[0][1]["idempotency_key"] == "operation"
         assert not any(s["provider"] == "gemini" for s in store.samples())
         providers["gemini"].generate.assert_not_called()
@@ -170,7 +180,8 @@ def test_internal_timeout_configuration_does_not_consume_quota_or_open_circuit(r
     scope = store.scope_for("groq", "groq-test", "synthetic-key")
     with store.transaction() as db:
         state = store.state(db, scope)
-        assert state["status"] == "CLOSED" and state["failures"] == 0
+        assert state["status"] == "CLOSED"
+        assert state["failures"] == 0
         assert not db.execute(
             "SELECT 1 FROM ai_router_incidents WHERE scope=?", (scope,)
         ).fetchone()
@@ -189,11 +200,15 @@ def test_late_success_rejected_before_fallback_and_selection(router_env, monkeyp
     providers["groq"].generate = late
     answer, attempts, error = invoke(router)
     first = next(s for s in store.samples() if s["provider"] == "groq")
-    assert not first["success"] and first["error"] == "timeout"
+    assert not first["success"]
+    assert first["error"] == "timeout"
     if elapsed < 30:
-        assert answer and attempts == 2 and calls[0][0] == "gemini"
+        assert answer
+        assert attempts == 2
+        assert calls[0][0] == "gemini"
     else:
-        assert answer is None and attempts == 1
+        assert answer is None
+        assert attempts == 1
         assert calls == []
 
 
@@ -208,7 +223,9 @@ def test_no_nested_attempts_and_preserves_operation_on_fallback(router_env):
     )
     providers["groq"].generate = failed
     answer, attempts, _ = invoke(router)
-    assert answer and attempts == 2 and failed.call_count == 1
+    assert answer
+    assert attempts == 2
+    assert failed.call_count == 1
     assert calls[0][1]["idempotency_key"] == "operation"
 
 
@@ -232,7 +249,8 @@ def test_store_records_no_prompts_keys_or_response_text(router_env):
     import json
 
     data = json.dumps(store.samples())
-    assert "synthetic-key" not in data and "Respuesta sint" not in data
+    assert "synthetic-key" not in data
+    assert "Respuesta sint" not in data
 
 
 def test_rollups_are_idempotent_and_survive_sample_retention(sqlite_temp_db):
@@ -296,7 +314,8 @@ def test_exploration_is_paced_and_only_reorders_normal_traffic(sqlite_temp_db):
 
     first = candidates()
     adaptive.reevaluate(first, DEFAULTS)
-    assert first[0]["scope"] == "alternative" and first[0]["reevaluation"]
+    assert first[0]["scope"] == "alternative"
+    assert first[0]["reevaluation"]
     second = candidates()
     adaptive.reevaluate(second, DEFAULTS)
     assert second[0]["scope"] == "current"
@@ -316,7 +335,8 @@ def test_tools_incompatible_candidate_is_excluded(router_env, monkeypatch):
         tools=[SimpleNamespace(function_declarations=[])], max_output_tokens=100
     )
     answer, _, _ = adaptive.generate(router, [], config, 1, None, None, None)
-    assert answer and [name for name, _ in calls] == ["gemini"]
+    assert answer
+    assert [name for name, _ in calls] == ["gemini"]
 
 
 def test_fallback_switch_is_aggregated_once(router_env):
@@ -338,7 +358,9 @@ def test_late_answer_is_not_executed_or_credited(router_env, monkeypatch):
 
     providers["groq"].generate = late
     answer, attempts, error = invoke(router)
-    assert answer is None and attempts == 1 and error.category == "timeout"
+    assert answer is None
+    assert attempts == 1
+    assert error.category == "timeout"
     assert store.samples()[0]["success"] == 0
 
 

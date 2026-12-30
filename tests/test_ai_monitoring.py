@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from email.utils import formatdate
 from unittest.mock import Mock
 
 import pytest
@@ -31,7 +32,8 @@ def monitor(sqlite_temp_db, monkeypatch):
 def test_monitoring_rejects_non_superadmin(monitor, method):
     client, routes = monitor
     result = getattr(client, method)("/superadmin/ia/monitoreo")
-    assert result.status_code == 302 and "/superadmin/login" in result.location
+    assert result.status_code == 302
+    assert "/superadmin/login" in result.location
 
 
 def authorize(routes, monkeypatch):
@@ -52,6 +54,16 @@ def test_monitoring_requires_csrf_even_when_authenticated(monitor, monkeypatch):
         ).status_code
         == 400
     )
+
+
+def test_monitoring_post_obeys_platform_rate_limit(monitor, monkeypatch):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    monkeypatch.setattr(routes, "_check_ia_rate_limit", lambda *args: False)
+    result = client.post("/superadmin/ia/monitoreo", data={"action": "defaults", "confirm": "1"})
+    assert result.status_code == 429
+    assert result.text == "Esperá unos minutos"
 
 
 def test_monitoring_render_and_json_have_no_credentials(monitor, monkeypatch):
@@ -101,19 +113,135 @@ def test_timeout_form_enforces_backend_bounds_and_preserves_config(
         "mode": "manual",
         "alert_email": cfg["alert_email"],
         "timeout_gemini": value,
+        "individual_timeout": "8.5",
+        "minimum_samples": "3",
+        "window_seconds": "300",
+        "half_life_seconds": "60",
+        "failures_to_open": "3",
+        "cooldown_seconds": "60",
+        "max_cooldown_seconds": "300",
+        "retention_days": "30",
     }
     fields.update({"weight_" + name: str(weight) for name, weight in cfg["weights"].items()})
     fields.update({"alert_" + level: "1" for level in cfg["alerts"]})
     result = client.post("/superadmin/ia/monitoreo", data=fields)
     saved = store.load_config()
-    assert saved["hysteresis"] == 8 and saved["mode"] == "manual"
-    assert saved["provider_timeouts"]["groq"] == 7 and saved["alerts"] == cfg["alerts"]
+    assert saved["hysteresis"] == 8
+    assert saved["mode"] == "manual"
+    assert saved["provider_timeouts"]["groq"] == 7
+    assert saved["alerts"] == cfg["alerts"]
     if accepted:
         assert result.status_code == 303
         assert saved["provider_timeouts"]["gemini"] == float(value)
+        assert saved["individual_timeout"] == 8.5
+        assert saved["minimum_samples"] == 3
+        assert saved["window_seconds"] == 300
+        assert saved["half_life_seconds"] == 60
+        assert saved["failures_to_open"] == 3
+        assert saved["cooldown_seconds"] == 60
+        assert saved["max_cooldown_seconds"] == 300
+        assert saved["retention_days"] == 30
     else:
-        assert result.status_code == 200 and 'role="alert"' in result.text
+        assert result.status_code == 200
+        assert 'role="alert"' in result.text
         assert saved["provider_timeouts"]["gemini"] == 10
+
+
+def test_model_action_persists_validated_options_and_audits(monitor, monkeypatch):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    result = client.post(
+        "/superadmin/ia/monitoreo",
+        data={
+            "action": "model",
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "enabled": "1",
+            "authorized": "1",
+            "approved": "1",
+            "tools": "1",
+            "priority": "2",
+            "rpm": "60",
+            "tpm": "12000",
+            "rpd": "500",
+            "input_price": "0.2",
+            "output_price": "0.4",
+            "timezone": "UTC",
+            "quota_group": "shared-groq",
+        },
+    )
+    assert result.status_code == 303
+    model = next(row for row in admin.snapshot()["models"] if row["model"] == "openai/gpt-oss-120b")
+    assert model["provider"] == "groq"
+    assert model["options"]["enabled"]
+    assert model["options"]["authorized"]
+    assert model["options"]["approved"]
+    assert model["options"]["tools"]
+    assert model["options"]["priority"] == 2
+    assert model["options"]["rpm"] == 60
+    assert model["options"]["tpm"] == 12000
+    assert model["options"]["rpd"] == 500
+    assert model["options"]["input_price"] == 0.2
+    assert model["options"]["output_price"] == 0.4
+    assert model["options"]["quota_group"] == "shared-groq"
+    routes.platform_service.log_platform_action.assert_called_once()
+
+
+def test_probe_action_is_audited_and_redirects(monitor, monkeypatch):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(admin, "probe", probe)
+    result = client.post(
+        "/superadmin/ia/monitoreo", data={"action": "probe", "confirm": "1", "model_id": "42"}
+    )
+    assert result.status_code == 303
+    assert result.location.endswith("probe=unavailable")
+    probe.assert_called_once_with(42)
+    routes.platform_service.log_platform_action.assert_called_once()
+    assert routes.platform_service.log_platform_action.call_args.args[3] == "adaptive_ai_probe"
+
+
+@pytest.mark.parametrize("action", ["reevaluate", "test_email"])
+def test_confirmed_internal_actions_are_audited(monitor, monkeypatch, action):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    with store.transaction() as db:
+        store.save_state(db, "selection", {"provider": "old"})
+    result = client.post("/superadmin/ia/monitoreo", data={"action": action, "confirm": "1"})
+    assert result.status_code == 303
+    routes.platform_service.log_platform_action.assert_called_once()
+    with store.transaction() as db:
+        if action == "reevaluate":
+            assert store.state(db, "selection") == {}
+        else:
+            row = db.execute("SELECT severity,reason FROM ai_router_incidents").fetchone()
+            assert row[0] == "IMPORTANTE"
+            assert row[1] == "manual_test"
+
+
+def test_invalid_action_renders_safe_validation_error(monitor, monkeypatch):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    monkeypatch.setattr(routes, "valid_csrf_token", lambda _: True)
+    result = client.post("/superadmin/ia/monitoreo", data={"action": "unknown"})
+    assert result.status_code == 200
+    assert 'role="alert"' in result.text
+    routes.platform_service.log_platform_action.assert_not_called()
+
+
+def test_monitoring_period_parses_dates_and_rejects_invalid_days(monitor, monkeypatch):
+    client, routes = monitor
+    authorize(routes, monkeypatch)
+    result = client.get(
+        "/superadmin/ia/monitoreo?format=json&days=7&start=2026-12-25T00%3A00%3A00%2B00%3A00&end=2026-12-29"
+    )
+    assert result.status_code == 200
+    invalid = client.get("/superadmin/ia/monitoreo?days=2")
+    assert invalid.status_code == 400
 
 
 @pytest.mark.parametrize("scenario", ["configured", "insufficient", "configuration", "late"])
@@ -158,14 +286,17 @@ def test_admin_probe_respects_provider_cap_budget_and_neutral_errors(
     try:
         assert admin.probe(1) is (scenario == "configured")
         if scenario == "insufficient":
-            assert calls == [] and store.samples() == []
+            assert calls == []
+            assert store.samples() == []
         else:
-            assert calls[0]["timeout_s"] == 12.5 and calls[0]["deadline_s"] == 130.0
+            assert calls[0]["timeout_s"] == 12.5
+            assert calls[0]["deadline_s"] == 130.0
             if scenario == "configuration":
                 assert store.samples() == []
             elif scenario == "late":
                 sample = store.samples()[0]
-                assert not sample["success"] and sample["error"] == "timeout"
+                assert not sample["success"]
+                assert sample["error"] == "timeout"
     finally:
         deadline.reset(token)
 
@@ -197,7 +328,8 @@ def test_email_only_uses_sanitized_metadata_and_once(sqlite_temp_db, monkeypatch
         store.recover(db, "scope", time.time())
     assert alerts.process_one() is True
     assert alerts.process_one() is False
-    assert send.call_count == 2 and "RECUPERACION" in send.call_args.args[1]
+    assert send.call_count == 2
+    assert "RECUPERACION" in send.call_args.args[1]
 
 
 def test_smtp_failure_is_durable_and_non_recursive(sqlite_temp_db, monkeypatch):
@@ -242,8 +374,36 @@ def test_daily_quota_feedback_ignores_unstructured_provider_text():
         },
         "60",
     )
-    assert error.daily_quota and error.retry_after == 600
+    assert error.daily_quota
+    assert error.retry_after == 600
     assert "customer" not in str(error)
+
+
+def test_provider_feedback_parses_http_retry_date(monkeypatch):
+    from services import ai_provider_feedback
+
+    monkeypatch.setattr(ai_provider_feedback.time, "time", lambda: 1_000)
+    error = feedback(ProviderError("rate_limit", "429"), retry_after=formatdate(1_030, usegmt=True))
+    assert error.retry_after == 30
+    assert not error.daily_quota
+
+
+def test_provider_feedback_ignores_malformed_details_and_keeps_valid_delay():
+    error = feedback(
+        ProviderError("quota", "429"),
+        {
+            "error": {
+                "details": [
+                    None,
+                    {"violations": [None, {"quotaId": "RequestsPerDay"}]},
+                    {"retryDelay": "not-a-number"},
+                    {"retryDelay": "30s"},
+                ]
+            }
+        },
+    )
+    assert error.daily_quota
+    assert error.retry_after == 30
 
 
 def test_global_outage_groups_related_unsent_alerts(sqlite_temp_db):
@@ -298,7 +458,9 @@ def test_rollup_monitoring_reports_latency_distribution_and_switches(sqlite_temp
         assert sid
         store.finish(sid, True, 0.2, input_tokens=10, output_tokens=5, cost=0.00001, now=now + 1)
     data = admin.snapshot()
-    assert data["requests"] == 2 and data["tokens"] == 30 and data["switches"] == 1
+    assert data["requests"] == 2
+    assert data["tokens"] == 30
+    assert data["switches"] == 1
     assert data["average_latency"] == 0.2
     assert data["distribution"]["groq"]["requests"] == 1
 
@@ -333,4 +495,5 @@ def test_real_platform_gate_rejects_business_and_customer_sessions(sqlite_temp_d
         session.update(session_data)
     for method in [client.get, client.post]:
         result = method("/superadmin/ia/monitoreo")
-        assert result.status_code == 302 and "/superadmin/login" in result.location
+        assert result.status_code == 302
+        assert "/superadmin/login" in result.location

@@ -405,6 +405,125 @@ class AIProviderRouter:
         """Normaliza el contador de intentos HTTP usados."""
         return max(0, int(attempts_used or 0))
 
+    def _try_adaptive_generation(
+        self, contents, config, business_id, request_id, idempotency_key, model
+    ):
+        try:
+            from services import ai_adaptive, ai_adaptive_store
+
+            timeout_config = ai_adaptive_store.load_config()
+            if timeout_config["enabled"]:
+                result = ai_adaptive.generate(
+                    self, contents, config, business_id, request_id, idempotency_key, model
+                )
+                return timeout_config, True, result
+            return timeout_config, False, None
+        except Exception:
+            logger.warning("adaptive_monitor_unavailable; using configured fallback")
+            return {}, False, None
+
+    def _prepare_bounded_attempt(self, entry, model, timeout_config, deadline):
+        provider_name = entry["provider"]
+        provider_timeout = attempt_timeout(
+            provider_name, timeout_config, deadline - time.monotonic()
+        )
+        if provider_timeout is None:
+            return None
+        prepared = self._prepare_attempt(entry, model)
+        if prepared is None:
+            return None
+        provider, api_key, resolved_model = prepared
+        provider_timeout = attempt_timeout(
+            provider_name, timeout_config, deadline - time.monotonic()
+        )
+        if provider_timeout is None:
+            return None
+        attempt_limit = min(deadline, time.monotonic() + provider_timeout)
+        return provider, api_key, resolved_model, provider_timeout, attempt_limit
+
+    def _invoke_provider(
+        self,
+        provider,
+        provider_name,
+        api_key,
+        resolved_model,
+        contents,
+        config,
+        business_id,
+        request_id,
+        idempotency_key,
+        provider_timeout,
+        deadline,
+    ):
+        token = single_attempt.set(True)
+        try:
+            return provider.generate(
+                contents,
+                config,
+                business_id=business_id,
+                request_id=request_id,
+                api_key=api_key,
+                timeout_s=provider_timeout,
+                deadline_s=deadline,
+                idempotency_key=idempotency_key,
+                model=resolved_model,
+            )
+        except Exception as exc:
+            return self._provider_exception(exc, provider_name)
+        finally:
+            single_attempt.reset(token)
+
+    def _generate_with_providers(
+        self,
+        provider_list,
+        timeout_config,
+        contents,
+        config,
+        business_id,
+        request_id,
+        idempotency_key,
+        model,
+        start_global,
+        deadline,
+    ):
+        total_http_attempts = 0
+        last_error: ProviderError | None = None
+        any_provider_attempted = False
+        for entry in provider_list:
+            provider_name = entry["provider"]
+            if deadline - time.monotonic() <= 0:
+                return self._global_timeout_result(
+                    provider_name, start_global, total_http_attempts, last_error
+                )
+            bounded = self._prepare_bounded_attempt(entry, model, timeout_config, deadline)
+            if bounded is None:
+                continue
+            provider, api_key, resolved_model, provider_timeout, attempt_limit = bounded
+            any_provider_attempted = True
+            response, attempts_used, error_info = self._invoke_provider(
+                provider,
+                provider_name,
+                api_key,
+                resolved_model,
+                contents,
+                config,
+                business_id,
+                request_id,
+                idempotency_key,
+                provider_timeout,
+                deadline,
+            )
+            total_http_attempts += self._safe_attempts(attempts_used)
+            if time.monotonic() > attempt_limit:
+                response = None
+                error_info = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
+            terminal, last_error = self._handle_attempt_result(
+                response, error_info, provider_name, total_http_attempts, last_error
+            )
+            if terminal is not None:
+                return terminal
+        return self._finalize_failure(any_provider_attempted, total_http_attempts, last_error)
+
     @within_budget
     def generate(
         self,
@@ -424,83 +543,29 @@ class AIProviderRouter:
         """
         if contains_local_agenda_data(contents):
             return None, 0, ProviderError("data_policy", "LocalAgendaData")
-        timeout_config = {}
-        try:
-            from services import ai_adaptive, ai_adaptive_store
-
-            timeout_config = ai_adaptive_store.load_config()
-            if timeout_config["enabled"]:
-                return ai_adaptive.generate(
-                    self, contents, config, business_id, request_id, idempotency_key, model
-                )
-        except Exception:
-            logger.warning("adaptive_monitor_unavailable; using configured fallback")
+        timeout_config, adaptive_enabled, adaptive_result = self._try_adaptive_generation(
+            contents, config, business_id, request_id, idempotency_key, model
+        )
+        if adaptive_enabled:
+            return adaptive_result
         provider_list = self._build_provider_list()
         if not provider_list:
             return None, 0, ProviderError("unknown", "NoProvidersAvailable")
 
         start_global = time.monotonic()
         deadline = min(start_global + _MAX_GLOBAL_TIMEOUT_S, shared_deadline.get() or float("inf"))
-        total_http_attempts = 0
-        last_error: ProviderError | None = None
-        any_provider_attempted = False
-
-        for provider_entry in provider_list:
-            provider_name = provider_entry["provider"]
-
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return self._global_timeout_result(
-                    provider_name, start_global, total_http_attempts, last_error
-                )
-
-            provider_timeout = attempt_timeout(provider_name, timeout_config, remaining)
-            if provider_timeout is None:
-                continue
-
-            prepared = self._prepare_attempt(provider_entry, model)
-            if prepared is None:
-                continue
-            provider, api_key, resolved_model = prepared
-            provider_timeout = attempt_timeout(
-                provider_name, timeout_config, deadline - time.monotonic()
-            )
-            if provider_timeout is None:
-                continue
-            attempt_limit = min(deadline, time.monotonic() + provider_timeout)
-
-            any_provider_attempted = True
-            attempt_token = single_attempt.set(True)
-            try:
-                response, attempts_used, error_info = provider.generate(
-                    contents,
-                    config,
-                    business_id=business_id,
-                    request_id=request_id,
-                    api_key=api_key,
-                    timeout_s=provider_timeout,
-                    deadline_s=deadline,
-                    idempotency_key=idempotency_key,
-                    model=resolved_model,
-                )
-            except Exception as exc:
-                response, attempts_used, error_info = self._provider_exception(exc, provider_name)
-            finally:
-                single_attempt.reset(attempt_token)
-
-            total_http_attempts += self._safe_attempts(attempts_used)
-            if time.monotonic() > attempt_limit:
-                response = None
-                error_info = ProviderError("timeout", "AttemptTimeout", fallback_next_provider=True)
-
-            terminal, last_error = self._handle_attempt_result(
-                response, error_info, provider_name, total_http_attempts, last_error
-            )
-            if terminal is None:
-                continue
-            return terminal
-
-        return self._finalize_failure(any_provider_attempted, total_http_attempts, last_error)
+        return self._generate_with_providers(
+            provider_list,
+            timeout_config,
+            contents,
+            config,
+            business_id,
+            request_id,
+            idempotency_key,
+            model,
+            start_global,
+            deadline,
+        )
 
     def contingency_message(self) -> str:
         """Devuelve el mensaje de contingencia para mostrar al usuario."""
