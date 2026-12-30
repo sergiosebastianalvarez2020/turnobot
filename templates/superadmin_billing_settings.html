@@ -1,0 +1,63 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Configuraci&oacute;n de cobros - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<div class="sa-page-head">
+    <div>
+        <h1 class="sa-h1">Configuraci&oacute;n de cobros manuales</h1>
+        <p class="sa-subtitle">Pol&iacute;tica de costo inicial y ventana de detecci&oacute;n de pagos posibles duplicados. Cada cambio queda auditado.</p>
+    </div>
+    <div class="sa-actions">
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing') }}">Volver a cobros</a>
+    </div>
+</div>
+
+<section class="sa-card" aria-labelledby="actual-heading">
+    <h2 class="sa-card-title" id="actual-heading">Configuraci&oacute;n vigente</h2>
+    <dl class="sa-detail-grid">
+        <div>
+            <dt>Pol&iacute;tica de costo inicial</dt>
+            <dd>{{ settings.initial_setup_policy_label }}</dd>
+        </div>
+        <div>
+            <dt>Ventana de duplicados</dt>
+            <dd>{{ settings.duplicate_window_days }} d&iacute;a(s)</dd>
+        </div>
+        <div>
+            <dt>Actualizado por</dt>
+            <dd>{{ settings.updated_by_email or 'Sin registro' }}</dd>
+        </div>
+        <div>
+            <dt>Actualizado el</dt>
+            <dd>{{ settings.updated_at or 'Sin registro' }}</dd>
+        </div>
+    </dl>
+</section>
+
+<section class="sa-card" aria-labelledby="editar-heading">
+    <h2 class="sa-card-title" id="editar-heading">Actualizar configuraci&oacute;n</h2>
+    <p class="sa-note">La pol&iacute;tica de costo inicial decide cu&aacute;ndo corresponde cobrar el costo inicial al emitir cargos de per&iacute;odo. Los cambios no alteran cargos, decisiones ni constancias ya emitidas.</p>
+    <form method="POST" action="{{ url_for('superadmin_billing_settings_update') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="settings-policy">Pol&iacute;tica de costo inicial</label>
+                <select id="settings-policy" name="initial_setup_policy" required>
+                    {% for key, label in setup_policies.items() %}
+                    <option value="{{ key }}" {{ 'selected' if settings.initial_setup_policy == key else '' }}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="settings-window">Ventana de duplicados (d&iacute;as, 0 a 30)</label>
+                <input type="number" id="settings-window" name="duplicate_window_days" min="0" max="30" step="1" required value="{{ settings.duplicate_window_days }}">
+            </div>
+        </div>
+        <p class="sa-note">La detecci&oacute;n de duplicados compara mismo comercio, mismo importe y misma fecha calendario UTC o diferencia dentro de la ventana. Si se detecta un posible duplicado, el registro exige reconocimiento expreso con motivo.</p>
+        <div class="sa-actions">
+            <button type="submit" class="sa-btn sa-btn-primary">Guardar configuraci&oacute;n</button>
+            <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing') }}">Cancelar</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

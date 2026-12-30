@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Planes y precios - TurnoBot Superadmin{% endblock %}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_plans.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_billing.css') }}">
 </head>
 <body>
     <header class="sa-topbar">
@@ -23,7 +24,8 @@
 
     <nav class="sa-nav" aria-label="Navegación principal">
         <a class="sa-link" href="{{ url_for('superadmin_panel') }}">Comercios</a>
-        <a class="sa-link active" href="{{ url_for('superadmin_plans') }}">Planes y precios</a>
+        <a class="sa-link {{ 'active' if active_tab in ('plans', 'promotions', 'conditions', 'subscriptions') else '' }}" href="{{ url_for('superadmin_plans') }}">Planes y precios</a>
+        <a class="sa-link {{ 'active' if active_tab == 'billing' else '' }}" href="{{ url_for('superadmin_billing') }}">Cobros</a>
         <a class="sa-link" href="{{ url_for('superadmin_audit') }}">Auditoría</a>
         <a class="sa-link" href="{{ url_for('superadmin_ia') }}">Inteligencia Artificial</a>
     </nav>
@@ -34,10 +36,12 @@
             <a class="sa-link {{ 'active' if active_tab == 'promotions' else '' }}" href="{{ url_for('superadmin_plans_promotions') }}">Promociones y descuentos</a>
             <a class="sa-link {{ 'active' if active_tab == 'conditions' else '' }}" href="{{ url_for('superadmin_plans_conditions') }}">Condiciones por comercio</a>
             <a class="sa-link {{ 'active' if active_tab == 'subscriptions' else '' }}" href="{{ url_for('superadmin_subscriptions') }}">Suscripciones</a>
+            <a class="sa-link {{ 'active' if active_tab == 'billing' and request.endpoint != 'superadmin_billing_settings' else '' }}" href="{{ url_for('superadmin_billing') }}">Cobros manuales</a>
+            <a class="sa-link {{ 'active' if active_tab == 'billing' and request.endpoint == 'superadmin_billing_settings' else '' }}" href="{{ url_for('superadmin_billing_settings') }}">Configuraci&#243;n de cobros</a>
         </nav>
 
-        {% if message %}<div class="sa-alert-ok" role="status">{{ message }}</div>{% endif %}
-        {% if error %}<div class="sa-alert-err" role="alert">{{ error }}</div>{% endif %}
+        {% if message %}<div class="sa-alert-ok" role="status" aria-live="polite">{{ message }}</div>{% endif %}
+        {% if error %}<div class="sa-alert-err" role="alert" aria-live="assertive">{{ error }}</div>{% endif %}
 
         {% block content %}{% endblock %}
     </main>

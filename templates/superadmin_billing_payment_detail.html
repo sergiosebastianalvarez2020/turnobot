@@ -1,0 +1,247 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Pago #{{ payment.id }} - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<div class="sa-page-head">
+    <div>
+        <h1 class="sa-h1">Pago #{{ payment.id }}</h1>
+        <p class="sa-subtitle">
+            {{ payment.business_name }} (/b/{{ payment.business_slug }}) &middot; {{ payment.amount_formatted }}
+            &middot; <span class="sa-pill sa-pill-{{ payment.status }}">{{ payment.status_label }}</span>
+        </p>
+    </div>
+    <div class="sa-actions">
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_negocios_detalle', business_id=payment.business_id) }}">Ver comercio</a>
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=payment.business_id) }}">Cobros del comercio</a>
+    </div>
+</div>
+
+<section class="sa-card" aria-labelledby="resumen-pago-heading">
+    <h2 class="sa-card-title" id="resumen-pago-heading">Resumen del pago</h2>
+    <dl class="sa-detail-grid">
+        <div><dt>Importe</dt><dd>{{ payment.amount_formatted }}</dd></div>
+        <div><dt>Imputado</dt><dd>{{ payment.allocated_formatted }}</dd></div>
+        <div><dt>Saldo a favor</dt><dd>{{ payment.credit_formatted }}</dd></div>
+        <div><dt>Estado</dt><dd>{{ payment.status_label }}</dd></div>
+        <div><dt>Modo de confirmaci&oacute;n</dt><dd>{{ payment.confirmation_mode_label }}</dd></div>
+        <div><dt>M&eacute;todo</dt><dd>{{ payment.method_label }}</dd></div>
+        <div><dt>Fecha del pago (Argentina)</dt><dd>{{ format_datetime(payment.paid_at) if payment.paid_at else '-' }}</dd></div>
+        <div><dt>Referencia externa</dt><dd>{{ payment.external_reference or '-' }}</dd></div>
+        <div><dt>Notas internas</dt><dd>{{ payment.notes or '-' }}</dd></div>
+        <div><dt>Registrado por</dt><dd>{{ payment.registered_by_email or '-' }} (ID {{ payment.registered_by_platform_user_id }})</dd></div>
+        <div><dt>Registrado el (Argentina)</dt><dd>{{ format_datetime(payment.registered_at) if payment.registered_at else '-' }}</dd></div>
+        <div><dt>Confirmado por</dt><dd>{{ payment.confirmed_by_email or '-' }}{% if payment.confirmed_by_platform_user_id %} (ID {{ payment.confirmed_by_platform_user_id }}){% endif %}</dd></div>
+        <div><dt>Confirmado el (Argentina)</dt><dd>{{ format_datetime(payment.confirmed_at) if payment.confirmed_at else '-' }}</dd></div>
+        {% if payment.rejected_at %}
+        <div><dt>Rechazado por</dt><dd>{{ payment.rejected_by_email or '-' }}</dd></div>
+        <div><dt>Rechazado el</dt><dd>{{ format_datetime(payment.rejected_at) if payment.rejected_at else '-' }}</dd></div>
+        <div><dt>Motivo de rechazo</dt><dd>{{ payment.reject_reason or '-' }}</dd></div>
+        {% endif %}
+        {% if payment.voided_at %}
+        <div><dt>Anulado por</dt><dd>{{ payment.voided_by_email or '-' }}</dd></div>
+        <div><dt>Anulado el</dt><dd>{{ format_datetime(payment.voided_at) if payment.voided_at else '-' }}</dd></div>
+        <div><dt>Motivo de anulaci&oacute;n</dt><dd>{{ payment.void_reason or '-' }}</dd></div>
+        {% endif %}
+        <div><dt>Duplicado reconocido</dt><dd>{{ 'S&iacute;'|safe if payment.duplicate_acknowledged else 'No' }}{% if payment.duplicate_acknowledged %} &middot; {{ payment.duplicate_ack_reason or 'Sin motivo' }}{% endif %}</dd></div>
+    </dl>
+    {% if payment.confirmation_mode == 'one_step' %}
+    <p class="sa-note">El pago se registr&oacute; y confirm&oacute; en una sola acci&oacute;n at&oacute;mica con el usuario actual como responsable de registro y confirmaci&oacute;n.</p>
+    {% endif %}
+    {% if payment.duplicate_check and payment.duplicate_check.get('candidates') %}
+    <h3 class="sa-subheading">Candidatos a duplicado evaluados</h3>
+    <div class="sa-table-wrap" role="region" aria-label="Posibles pagos duplicados; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Candidatos a duplicado detectados al registrar o confirmar el pago #{{ payment.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Pago</th>
+                    <th scope="col">Fecha</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Referencia</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Coincidencia</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for cand in payment.duplicate_check.get('candidates', []) %}
+                <tr>
+                    <td>{% if cand.id %}<a href="{{ url_for('superadmin_billing_payment_detail', payment_id=cand.id) }}">#{{ cand.id }}</a>{% else %}-{% endif %}</td>
+                    <td>{{ cand.paid_at[:16] if cand.paid_at else '-' }}</td>
+                    <td>{{ cand.amount_formatted or '-' }}</td>
+                    <td>{{ cand.external_reference or '-' }}</td>
+                    <td>{{ cand.status_label or cand.status or '-' }}</td>
+                    <td>{{ 'Referencia' if cand.match_type == 'reference' else 'Importe y fecha' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+
+{% if payment.receipt %}
+<section class="sa-card" aria-labelledby="constancia-pago-heading">
+    <h2 class="sa-card-title" id="constancia-pago-heading">Constancia interna de pago</h2>
+    <dl class="sa-detail-grid">
+        <div><dt>C&oacute;digo interno</dt><dd>{{ payment.receipt.receipt_code }}</dd></div>
+        <div><dt>Estado vigente</dt><dd><span class="sa-pill sa-pill-{{ 'active' if payment.receipt.is_valid else 'void' }}">{{ 'VIGENTE' if payment.receipt.is_valid else 'ANULADA' }}</span></dd></div>
+        <div><dt>Hash corto</dt><dd>{{ payment.receipt.snapshot_sha256_short }}</dd></div>
+        <div><dt>Emitida (Argentina)</dt><dd>{{ format_datetime(payment.receipt.issued_at) if payment.receipt.issued_at else '-' }}</dd></div>
+    </dl>
+    <p class="sa-note">La constancia es interna y no constituye factura ni comprobante fiscal. Si el pago se anula, la constancia se muestra como ANULADA sin modificar su snapshot.</p>
+    <div class="sa-actions">
+        <a class="sa-btn sa-btn-primary" href="{{ url_for('superadmin_billing_receipt', payment_id=payment.id) }}">Descargar constancia</a>
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing_receipt', payment_id=payment.id, vista=1) }}" target="_blank" rel="noopener">Previsualizar / Imprimir</a>
+    </div>
+</section>
+{% endif %}
+
+<section class="sa-card" aria-labelledby="acciones-pago-heading">
+    <h2 class="sa-card-title" id="acciones-pago-heading">Acciones sobre el pago</h2>
+    {% if payment.status == 'pending' %}
+    <form method="POST" action="{{ url_for('superadmin_billing_confirm_payment', payment_id=payment.id) }}" class="sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-confirmar">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <fieldset class="sa-fieldset">
+            <legend>Confirmar pago pendiente</legend>
+            <p class="sa-note">Al confirmar se validan saldos y posibles duplicados, se emite la constancia interna y se actualizan los cargos asignados.</p>
+            <label class="sa-check">
+                <input type="checkbox" name="duplicate_acknowledged" value="1">
+                <span>Confirmo que no es un pago duplicado y deseo continuar</span>
+            </label>
+            <div class="sa-field">
+                <label for="confirm-dup-reason">Motivo del reconocimiento (obligatorio si marca la casilla o hay candidatos)</label>
+                <input type="text" id="confirm-dup-reason" name="duplicate_ack_reason" maxlength="300" minlength="3">
+            </div>
+        </fieldset>
+        <div class="sa-actions">
+            <button type="submit" class="sa-btn sa-btn-primary">Confirmar pago</button>
+        </div>
+    </form>
+    <form method="POST" action="{{ url_for('superadmin_billing_reject_payment', payment_id=payment.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-rechazar">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field">
+            <label for="reject-reason">Motivo del rechazo</label>
+            <input type="text" id="reject-reason" name="reason" required minlength="3" maxlength="300">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-secondary">Rechazar pago</button>
+        </div>
+    </form>
+    {% endif %}
+
+    {% if payment.status == 'confirmed' %}
+    <form method="POST" action="{{ url_for('superadmin_billing_void_payment', payment_id=payment.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-anular">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field">
+            <label for="void-payment-reason">Motivo de la anulaci&oacute;n</label>
+            <input type="text" id="void-payment-reason" name="reason" required minlength="3" maxlength="300">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-danger">Anular pago</button>
+        </div>
+    </form>
+    <p class="sa-note">Anular un pago confirmado libera los cargos asignados y pierde el saldo a favor no aplicado. La constancia queda marcada como ANULADA.</p>
+    {% endif %}
+
+    {% if payment.status == 'confirmed' and payment.credit_cents > 0 %}
+    <form method="POST" action="{{ url_for('superadmin_billing_apply_credit', payment_id=payment.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-saldo">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field">
+            <label for="credit-charge">Cargo del mismo comercio con saldo</label>
+            <select id="credit-charge" name="charge_id" required>
+                <option value="">Seleccionar cargo</option>
+                {% for c in open_charges %}
+                <option value="{{ c.id }}">#{{ c.id }} &middot; {{ c.charge_type_label }} &middot; saldo {{ c.outstanding_formatted }} &middot; vence {{ format_datetime(c.due_at, date_only=true) if c.due_at else '-' }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="credit-amount">Importe a aplicar (opcional)</label>
+            <input type="text" id="credit-amount" name="amount_ars" inputmode="decimal" placeholder="Se aplica el m&iacute;nimo entre saldo a favor y deuda">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-primary">Aplicar saldo a favor</button>
+        </div>
+    </form>
+    {% if not open_charges %}<p class="sa-muted">No hay cargos abiertos del comercio para aplicar saldo a favor.</p>{% endif %}
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="asignaciones-pago-heading">
+    <h2 class="sa-card-title" id="asignaciones-pago-heading">Asignaciones del pago ({{ payment.allocations|length }})</h2>
+    {% if payment.allocations %}
+    <div class="sa-table-wrap" role="region" aria-label="Cargos asignados al pago; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Cargos asignados al pago #{{ payment.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Cargo</th>
+                    <th scope="col">Tipo</th>
+                    <th scope="col">Periodo</th>
+                    <th scope="col">Vencimiento del cargo</th>
+                    <th scope="col">Importe aplicado</th>
+                    <th scope="col">Estado del cargo</th>
+                    <th scope="col">Creada</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for a in payment.allocations %}
+                <tr>
+                    <td><a href="{{ url_for('superadmin_billing_charge_detail', charge_id=a.charge_id) }}">#{{ a.charge_id }}</a></td>
+                    <td>{{ charge_types.get(a.charge_type, a.charge_type) }}</td>
+                    <td>{% if a.charge_period_start %}{{ a.charge_period_start[:10] }} &rarr; {{ a.charge_period_end[:10] }}{% else %}-{% endif %}</td>
+                    <td>{{ format_datetime(a.charge_due_at) if a.charge_due_at else '-' }}</td>
+                    <td>{{ a.amount_formatted }}</td>
+                    <td><span class="sa-pill sa-pill-{{ a.charge_status }}">{{ charge_statuses.get(a.charge_status, a.charge_status) }}</span></td>
+                    <td>{{ a.created_at or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">Sin asignaciones. El pago confirmado permanece como saldo a favor.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="eventos-pago-heading">
+    <h2 class="sa-card-title" id="eventos-pago-heading">Historial de eventos ({{ payment.events|length }})</h2>
+    {% if payment.events %}
+    <div class="sa-table-wrap" role="region" aria-label="Historial del pago; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Eventos financieros del pago #{{ payment.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Evento</th>
+                    <th scope="col">Ocurrido</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Actor</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for e in payment.events %}
+                <tr>
+                    <td>{{ e.event_type_label }}</td>
+                    <td>{{ e.occurred_at or '-' }}</td>
+                    <td>{{ e.amount_formatted or '-' }}</td>
+                    <td>{{ e.reason or '-' }}</td>
+                    <td>{{ e.actor_email or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">Sin eventos registrados.</p>
+    {% endif %}
+    <p class="sa-actions"><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=payment.business_id) }}">Volver a cobros del comercio</a></p>
+</section>
+{% endblock %}

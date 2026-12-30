@@ -82,7 +82,16 @@ PG_STATEMENT_TIMEOUT = "30s"
 # tres adaptaciones que dependen de esta lista (predicados, asignaciones SET y
 # parámetros) deben coincidir exactamente: si divergen, se genera SQL inválido.
 _BOOLEAN_COLUMNS = frozenset(
-    {"active", "pending", "is_open", "needs_human", "revoked", "enabled", "notifications_enabled"}
+    {
+        "active",
+        "pending",
+        "is_open",
+        "needs_human",
+        "revoked",
+        "enabled",
+        "notifications_enabled",
+        "duplicate_acknowledged",
+    }
 )
 
 _SET_TIMEZONE_SQL = "SELECT set_config('TimeZone', %s, false)"
