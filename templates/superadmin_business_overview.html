@@ -57,3 +57,252 @@
         <ul class="management-checks">{% for resource in resources %}<li>{{ resource.name }} · {{ 'Activo' if resource.active else 'Inactivo' }}</li>{% else %}<li>Sin recursos configurados.</li>{% endfor %}</ul>
     </div>
 </section>
+{% set business_url = url_for('superadmin_negocios_detalle', business_id=business.id) %}
+<section class="card fin-block" aria-labelledby="fin-resumen-heading">
+    <div class="fin-head">
+        <div>
+        <h2 class="card-title" id="fin-resumen-heading">Ficha financiera</h2>
+            <p class="muted">Cobros manuales en ARS. El saldo a favor no se compensa autom&aacute;ticamente con la deuda.</p>
+        </div>
+        <div class="fin-actions">
+            <a class="fin-btn fin-btn-primary" href="{{ url_for('superadmin_billing', business_id=business.id) }}#resumen-heading">Abrir ficha financiera completa</a>
+            <a class="fin-btn fin-btn-secondary" href="{{ url_for('superadmin_billing', business_id=business.id) }}#cargos-heading">Ver cargos</a>
+            <a class="fin-btn fin-btn-secondary" href="{{ url_for('superadmin_billing', business_id=business.id) }}#pagos-heading">Ver pagos</a>
+            <a class="fin-btn fin-btn-secondary" href="{{ url_for('superadmin_billing', business_id=business.id) }}#excepcion-heading">Nuevo cargo excepcional</a>
+        </div>
+    </div>
+
+    <div class="fin-kpis" role="list" aria-label="Indicadores financieros del comercio">
+        <div class="fin-kpi" role="listitem">
+            <span>Deuda pendiente</span>
+            <strong>{{ billing_summary.outstanding_formatted }}</strong>
+        </div>
+        <div class="fin-kpi {{ 'fin-kpi-danger' if billing_summary.overdue_cents and billing_summary.overdue_cents > 0 else '' }}" role="listitem">
+            <span>Vencido</span>
+            <strong>{{ billing_summary.overdue_formatted }}</strong>
+            {% if billing_summary.overdue_cents and billing_summary.overdue_cents > 0 %}<small>Requiere gesti&oacute;n de cobro</small>{% endif %}
+        </div>
+        <div class="fin-kpi" role="listitem">
+            <span>Por vencer</span>
+            <strong>{{ billing_summary.not_due_formatted }}</strong>
+        </div>
+        <div class="fin-kpi" role="listitem">
+            <span>Dinero recibido</span>
+            <strong>{{ billing_summary.money_received_formatted }}</strong>
+        </div>
+        <div class="fin-kpi" role="listitem">
+            <span>Condonado</span>
+            <strong>{{ billing_summary.written_off_formatted }}</strong>
+        </div>
+        <div class="fin-kpi" role="listitem">
+            <span>Saldo a favor</span>
+            <strong>{{ billing_summary.credit_formatted }}</strong>
+        </div>
+    </div>
+
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">Suscripci&oacute;n vigente</h3>
+        {% if billing_subscription %}
+        <p>
+            <a href="{{ url_for('superadmin_subscription_detail', subscription_id=billing_subscription.id) }}">#{{ billing_subscription.id }} &middot; {{ billing_subscription.plan_name_snapshot }}</a>
+            &middot; {{ billing_subscription.commercial_status_label }} / {{ billing_subscription.operational_status_label }}
+        </p>
+        {% else %}
+        <p class="muted">El comercio no tiene una suscripci&oacute;n vigente.</p>
+        {% endif %}
+    </div>
+
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">Emitir cargos del per&iacute;odo</h3>
+        {% if billing_eligibility and billing_eligibility.eligible_periods %}
+        <p class="fin-note">Seleccione un per&iacute;odo elegible para emitir el cargo manual. La emisi&oacute;n nunca es autom&aacute;tica.</p>
+        <div class="fin-table-wrap">
+            <table class="fin-table">
+                <caption class="fin-note">Per&iacute;odos elegibles para emitir cargo</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Evento</th>
+                        <th scope="col">Per&iacute;odo</th>
+                        <th scope="col">Importe</th>
+                        <th scope="col">Acci&oacute;n</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for p in billing_eligibility.eligible_periods %}
+                    <tr>
+                        <td>{{ p.event_type }} &middot; #{{ p.event_id }}</td>
+                        <td>{{ p.period_start[:10] }} &rarr; {{ p.period_end[:10] }}</td>
+                        <td>{{ format_cents(p.effective_price_cents) }}</td>
+                        <td>
+                            <form method="post" action="{{ url_for('superadmin_billing_issue', subscription_id=billing_subscription.id) }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="event_id" value="{{ p.event_id }}">
+                                <input type="hidden" name="idempotency_key" value="{{ billing_form_idempotency_key }}-emitir-{{ p.event_id }}">
+                                <input type="hidden" name="next" value="{{ business_url }}">
+                                <button type="submit" class="fin-btn fin-btn-primary">Emitir cargo del per&iacute;odo</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% elif billing_eligibility %}
+        <p class="muted">No hay per&iacute;odos elegibles pendientes de emisi&oacute;n.</p>
+        {% else %}
+        <p class="muted">Sin suscripci&oacute;n vigente para evaluar per&iacute;odos.</p>
+        {% endif %}
+    </div>
+
+    {% if billing_eligibility and billing_eligibility.setup_decision %}
+    {% set setup = billing_eligibility.setup_decision %}
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">Costo inicial</h3>
+        <p class="fin-note">
+            Estado: {{ setup.status }} &middot; Importe: {{ format_cents(setup.amount_cents) }}
+            {% if setup.status == 'decided' %}
+            &middot; Resultado: {{ 'Cobrado' if setup.outcome == 'charged' else 'Bonificado' }}
+            {% if setup.waived_reason %} ({{ waived_reason_labels.get(setup.waived_reason, setup.waived_reason) }}){% endif %}
+            {% if setup.charge_id %} &middot; <a href="{{ url_for('superadmin_billing_charge_detail', charge_id=setup.charge_id) }}">Ver cargo #{{ setup.charge_id }}</a>{% endif %}
+            {% elif setup.status == 'pending' %}
+            &middot; Decisi&oacute;n pendiente
+            {% else %}
+            &middot; No aplica
+            {% endif %}
+        </p>
+        {% if setup.status == 'pending' and setup.can_decide %}
+        {% if setup.suggested_outcome == 'charged' and setup.trigger_event_id %}
+        <form method="post" action="{{ url_for('superadmin_billing_issue', subscription_id=billing_subscription.id) }}" class="fin-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="event_id" value="{{ setup.trigger_event_id }}">
+            <input type="hidden" name="idempotency_key" value="{{ billing_form_idempotency_key }}-setup-{{ setup.trigger_event_id }}">
+            <input type="hidden" name="next" value="{{ business_url }}">
+            <button type="submit" class="fin-btn fin-btn-primary">Emitir costo inicial</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('superadmin_billing_waive_setup', subscription_id=billing_subscription.id) }}" class="fin-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="idempotency_key" value="{{ billing_form_idempotency_key }}-bonificar-setup">
+            <input type="hidden" name="next" value="{{ business_url }}">
+            <div class="fin-field">
+                <label for="fin-waive-reason">Motivo de la bonificaci&oacute;n del costo inicial</label>
+                <input type="text" id="fin-waive-reason" name="reason" required minlength="3" maxlength="300">
+            </div>
+            <button type="submit" class="fin-btn fin-btn-secondary">Bonificar costo inicial</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">Cargos abiertos ({{ billing_open_charges|length }})</h3>
+        {% if billing_open_charges %}
+        <div class="fin-table-wrap">
+            <table class="fin-table">
+                <caption class="fin-note">Cargos con saldo pendiente del comercio</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Cargo</th>
+                        <th scope="col">Tipo</th>
+                        <th scope="col">Vence</th>
+                        <th scope="col">Saldo</th>
+                        <th scope="col">Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for c in billing_open_charges %}
+                    <tr>
+                        <td><a href="{{ url_for('superadmin_billing_charge_detail', charge_id=c.id) }}">#{{ c.id }}</a></td>
+                        <td>{{ c.charge_type_label }}</td>
+                        <td>{{ c.due_at[:16] if c.due_at else 'Sin vencimiento' }}{% if c.is_overdue %} <span class="fin-pill fin-pill-danger">Vencido</span>{% endif %}</td>
+                        <td>{{ c.outstanding_formatted }}</td>
+                        <td>{{ c.status_label }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="muted">El comercio no tiene cargos abiertos.</p>
+        {% endif %}
+    </div>
+
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">Registrar y confirmar pago</h3>
+        <p class="fin-note">Mercado Pago manual se registra con el m&eacute;todo &ldquo;Otro&rdquo;. Si el pago puede coincidir con otro registro, marque el reconocimiento e indique un motivo.</p>
+        <form method="post" action="{{ url_for('superadmin_billing_register_confirm_payment') }}" class="fin-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="business_id" value="{{ business.id }}">
+            <input type="hidden" name="idempotency_key" value="{{ billing_form_idempotency_key }}-pago">
+            <input type="hidden" name="next" value="{{ business_url }}">
+            <div class="fin-form-grid">
+                <div class="fin-field">
+                    <label for="fin-pay-amount">Importe ARS</label>
+                    <input type="text" id="fin-pay-amount" name="amount_ars" inputmode="decimal" required placeholder="Ej: 15000.00">
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-method">M&eacute;todo</label>
+                    <select id="fin-pay-method" name="method" required>
+                        <option value="">Seleccionar m&eacute;todo</option>
+                        {% for key, label in billing_payment_methods.items() %}
+                        <option value="{{ key }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-charge">Cargo a imputar (opcional)</label>
+                    <select id="fin-pay-charge" name="charge_id">
+                        <option value="">Sin imputaci&oacute;n (saldo a favor)</option>
+                        {% for c in billing_open_charges %}
+                        <option value="{{ c.id }}">#{{ c.id }} &middot; {{ c.charge_type_label }} &middot; saldo {{ c.outstanding_formatted }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-allocation">Importe a imputar (opcional)</label>
+                    <input type="text" id="fin-pay-allocation" name="allocation_amount" inputmode="decimal" placeholder="M&iacute;nimo entre pago y saldo">
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-paid-at">Fecha y hora del pago (opcional)</label>
+                    <input type="datetime-local" id="fin-pay-paid-at" name="paid_at">
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-reference">Referencia externa (opcional)</label>
+                    <input type="text" id="fin-pay-reference" name="external_reference" maxlength="120">
+                </div>
+                <div class="fin-field">
+                    <label for="fin-pay-notes">Notas internas (opcional)</label>
+                    <input type="text" id="fin-pay-notes" name="notes" maxlength="500">
+                </div>
+            </div>
+            <label class="fin-check" for="fin-pay-dup">
+                <input type="checkbox" id="fin-pay-dup" name="duplicate_acknowledged" value="1">
+                <span>Reconozco que el pago puede coincidir con otro registro y deseo continuar</span>
+            </label>
+            <div class="fin-field">
+                <label for="fin-pay-dup-reason">Motivo del reconocimiento (obligatorio si marca la casilla)</label>
+                <input type="text" id="fin-pay-dup-reason" name="duplicate_ack_reason" maxlength="300" minlength="3">
+            </div>
+            <div class="fin-actions">
+                <button type="submit" class="fin-btn fin-btn-primary">Registrar y confirmar pago</button>
+                <button type="submit" class="fin-btn fin-btn-secondary" formaction="{{ url_for('superadmin_billing_register_payment') }}">Guardar como pendiente</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="fin-sub">
+        <h3 class="fin-subtitle">&Uacute;ltimo pago registrado</h3>
+        {% if billing_last_payment %}
+        <p>
+            <a href="{{ url_for('superadmin_billing_payment_detail', payment_id=billing_last_payment.id) }}">#{{ billing_last_payment.id }}</a>
+            &middot; {{ billing_last_payment.amount_formatted }}
+            &middot; {{ billing_last_payment.method_label }}
+            &middot; {{ billing_last_payment.status_label }}
+            {% if billing_last_payment.paid_at %} &middot; {{ billing_last_payment.paid_at[:16] }}{% endif %}
+            {% if billing_last_payment.credit_cents and billing_last_payment.credit_cents > 0 %} &middot; saldo a favor {{ billing_last_payment.credit_formatted }}{% endif %}
+        </p>
+        {% else %}
+        <p class="muted">El comercio a&uacute;n no tiene pagos registrados.</p>
+        {% endif %}
+    </div>
+</section>

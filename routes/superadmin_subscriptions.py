@@ -12,6 +12,7 @@ from application.platform import _platform_current_user
 from application.requests import get_client_ip
 from extensions import valid_csrf_token
 from routes.superadmin import _superadmin_gate
+from services import billing as billing_service
 from services import commercial_plans as plans_svc
 from services import platform as platform_service
 from services import subscriptions as subs_svc
@@ -41,6 +42,7 @@ def _common_ctx(active_tab: str) -> dict[str, Any]:
         "commercial_statuses": subs_svc.COMMERCIAL_STATUSES,
         "operational_statuses": subs_svc.OPERATIONAL_STATUSES,
         "billing_periods": plans_svc.BILLING_PERIODS,
+        "format_cents": plans_svc.format_cents_ars,
         "message": request.args.get("message", ""),
         "error": request.args.get("error", ""),
         "form_idempotency_key": uuid.uuid4().hex,
@@ -167,6 +169,29 @@ def subscription_detail(subscription_id: int):
             "business_conditions": plans_svc.list_business_conditions(
                 business_id=sub["business_id"]
             ),
+            "charge_eligibility": billing_service.get_charge_eligibility(subscription_id),
+            "subscription_charges": billing_service.list_charges(
+                {"subscription_id": subscription_id}
+            ),
+            "event_type_labels": billing_service.EVENT_TYPE_LABELS,
+            "charge_statuses": billing_service.CHARGE_STATUS_LABELS,
+            "charge_types": billing_service.CHARGE_TYPE_LABELS,
+            "waived_reason_labels": billing_service.WAIVED_REASON_LABELS,
+            "setup_policy_labels": billing_service.SETUP_POLICY_LABELS,
+            "period_state_labels": {
+                "charged": "Cargado",
+                "eligible": "Elegible",
+                "not_eligible": "No elegible",
+            },
+            "period_reason_labels": {
+                "already_charged": "Ya cargado",
+                "trial": "Periodo de prueba",
+                "canceled": "Cancelado",
+                "zero_price": "Precio cero",
+                "overlap": "Solapa con otro cargo",
+                "no_paid_event": "Sin evento pago",
+                "eligible": "Elegible para emitir",
+            },
         }
     )
     return render_template("superadmin_subscription_detail.html", **ctx)

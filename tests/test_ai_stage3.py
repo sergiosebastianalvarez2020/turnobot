@@ -1282,6 +1282,42 @@ class TestErrorClassificationSemantics:
 class TestRouterDeadline:
     """B.6: Pruebas de deadline y presupuesto de tiempo del router."""
 
+    @staticmethod
+    def _router_with_fake_providers(monkeypatch, behaviors):
+        from services.ai_router import AIProviderRouter
+
+        class FakeClock:
+            now = 100.0
+
+            def monotonic(self):
+                return self.now
+
+            def advance(self, seconds):
+                self.now += seconds
+
+        class FakeProvider:
+            def __init__(self, behavior):
+                self.behavior = behavior
+                self.calls = []
+
+            def generate(self, contents, config, **kwargs):
+                self.calls.append(kwargs)
+                return self.behavior(kwargs)
+
+        clock = FakeClock()
+        monkeypatch.setattr("services.ai_router.time.monotonic", clock.monotonic)
+        providers = {name: FakeProvider(behavior) for name, behavior in behaviors.items()}
+        router = AIProviderRouter()
+        entries = [{"provider": name, "model": f"{name}-test-model"} for name in behaviors]
+        monkeypatch.setattr(router, "_try_adaptive_generation", lambda *args: ({}, False, None))
+        monkeypatch.setattr(router, "_build_provider_list", lambda: entries)
+        monkeypatch.setattr(
+            router,
+            "_prepare_attempt",
+            lambda entry, _model: (providers[entry["provider"]], "synthetic-key", entry["model"]),
+        )
+        return router, clock, providers
+
     def test_router_has_deadline_logic(self):
         """El router usa un deadline basado en tiempo monotónico."""
         import inspect
@@ -1310,33 +1346,84 @@ class TestRouterDeadline:
         sig = inspect.signature(GroqProvider.generate)
         assert "deadline_s" in sig.parameters
 
-    def test_router_passes_deadline_to_providers(self):
-        """El router pasa deadline_s a los proveedores."""
-        import inspect
+    def test_router_passes_absolute_deadline_and_bounded_timeout(self, monkeypatch):
+        """El proveedor recibe el límite absoluto y el timeout acotado del intento."""
+        response = object()
+        router, _, providers = self._router_with_fake_providers(
+            monkeypatch, {"groq": lambda _kwargs: (response, 1, None)}
+        )
 
-        from services.ai_router import AIProviderRouter
+        result, attempts, error = router.generate([], None)
 
-        source = inspect.getsource(AIProviderRouter.generate)
-        assert "deadline_s=deadline" in source
+        assert result is response
+        assert attempts == 1
+        assert error is None
+        assert providers["groq"].calls[0]["deadline_s"] == 130.0
+        assert providers["groq"].calls[0]["timeout_s"] == 7.0
 
-    def test_router_checks_remaining_before_each_provider(self):
-        """El router verifica tiempo restante antes de cada proveedor."""
-        import inspect
+    def test_router_recomputes_remaining_timeout_for_fallback(self, monkeypatch):
+        """Un proveedor lento no le transfiere su timeout original al siguiente."""
+        from services.ai_providers.base import ProviderError
 
-        from services.ai_router import AIProviderRouter
+        response = object()
+        router, clock, providers = self._router_with_fake_providers(
+            monkeypatch,
+            {
+                "groq": lambda _kwargs: (
+                    clock.advance(28.0) or None,
+                    1,
+                    ProviderError("timeout", "DEADLINE_EXCEEDED", fallback_next_provider=True),
+                ),
+                "openrouter": lambda _kwargs: (response, 1, None),
+            },
+        )
 
-        source = inspect.getsource(AIProviderRouter.generate)
-        assert "remaining = deadline - time.monotonic()" in source
+        result, attempts, error = router.generate([], None)
 
-    def test_router_backoff_respects_deadline(self):
-        """El backoff del router respeta el deadline."""
-        import inspect
+        assert result is response
+        assert attempts == 2
+        assert error is None
+        assert providers["groq"].calls[0]["deadline_s"] == 130.0
+        assert providers["groq"].calls[0]["timeout_s"] == 7.0
+        assert providers["openrouter"].calls[0]["deadline_s"] == 130.0
+        assert providers["openrouter"].calls[0]["timeout_s"] == 2.0
 
-        from services.ai_router import AIProviderRouter
+    def test_router_stops_fallback_when_provider_backoff_uses_global_budget(self, monkeypatch):
+        """Agotado el deadline durante backoff, ningún proveedor posterior se inicia."""
+        from services.ai_providers.base import ProviderError
+        from services.ai_providers.openai_compatible import GroqProvider
 
-        source = inspect.getsource(AIProviderRouter.generate)
-        # El router pasa deadline_s a proveedores, que manejan el backoff
-        assert "deadline_s=deadline" in source
+        retry_allowed = []
+        sleeps = []
+
+        def finish_backoff_at_deadline(kwargs, clock):
+            clock.advance(kwargs["deadline_s"] - clock.now)
+            retry_allowed.append(GroqProvider._wait_before_retry(1, kwargs["deadline_s"]))
+            return (
+                None,
+                1,
+                ProviderError("timeout", "DEADLINE_EXCEEDED", fallback_next_provider=True),
+            )
+
+        monkeypatch.setattr("services.ai_providers.openai_compatible.time.sleep", sleeps.append)
+        router, clock, providers = self._router_with_fake_providers(
+            monkeypatch,
+            {
+                "groq": lambda kwargs: finish_backoff_at_deadline(kwargs, clock),
+                "openrouter": lambda _kwargs: (object(), 1, None),
+            },
+        )
+
+        response, attempts, error = router.generate([], None)
+
+        assert response is None
+        assert attempts == 1
+        assert error is not None
+        assert error.category == "timeout"
+        assert retry_allowed == [False]
+        assert sleeps == []
+        assert len(providers["groq"].calls) == 1
+        assert providers["openrouter"].calls == []
 
     def test_gemini_backoff_respects_deadline(self):
         """Gemini _call_gemini_with_retry respeta deadline en backoff."""

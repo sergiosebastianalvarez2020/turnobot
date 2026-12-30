@@ -74,7 +74,8 @@ def test_pg_legacy_config_and_provider_caps_preserve_settings(adaptive_pg):
     admin.save_config(cfg)
     saved = store.load_config()
     assert saved["provider_timeouts"]["gemini"] == 12.5
-    assert saved["mode"] == "manual" and saved["alerts"] == ["CRITICO"]
+    assert saved["mode"] == "manual"
+    assert saved["alerts"] == ["CRITICO"]
 
 
 def test_pg_discard_releases_own_lease_and_quota_idempotently(adaptive_pg):
@@ -90,7 +91,9 @@ def test_pg_discard_releases_own_lease_and_quota_idempotently(adaptive_pg):
     store.discard(sample)
     with store.transaction() as db:
         value = store.state(db, "unsent")
-        assert value["failures"] == 3 and not value["lease"] and value["lease_until"] == 0
+        assert value["failures"] == 3
+        assert not value["lease"]
+        assert value["lease_until"] == 0
         assert db.execute("SELECT COUNT(*) FROM ai_router_samples").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM ai_router_daily").fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM ai_router_alerts").fetchone()[0] == 0
@@ -136,7 +139,9 @@ def test_pg_adaptive_budget_skips_only_ineligible_gemini(
         result, attempts, error = adaptive.generate(
             router, [], None, adaptive_pg, None, "pg-operation", None
         )
-        assert result.text == "OK" and attempts == 1 and error is None
+        assert result.text == "OK"
+        assert attempts == 1
+        assert error is None
         expected = "gemini" if remaining >= 10 else "openrouter"
         assert calls[0][0] == expected
         assert calls[0][1]["timeout_s"] == (10 if expected == "gemini" else 7)

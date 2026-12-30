@@ -82,62 +82,83 @@ def scope_for(provider: str, model: str, credential: str, group: str = "") -> st
     return hashlib.sha256((provider + ":" + model + ":" + digest).encode()).hexdigest()
 
 
-def incident(db: Any, scope: str, severity: str, reason: str, now: float) -> None:
-    row = db.execute(
+def _active_incident(db: Any, scope: str):
+    return db.execute(
         "SELECT id,severity FROM ai_router_incidents WHERE scope=? AND resolved IS NULL", (scope,)
     ).fetchone()
-    if row:
-        iid = row[0]
-        if row[1] == "CRITICO":
-            severity = "CRITICO"
-        if severity == "CRITICO" and row[1] != "CRITICO":
-            db.execute(
-                "UPDATE ai_router_incidents SET severity=?,reason=? WHERE id=?",
-                (severity, reason, iid),
-            )
-    else:
-        recent = db.execute(
-            "SELECT id,severity FROM ai_router_incidents WHERE scope=? AND resolved>=? ORDER BY started DESC LIMIT 1",
-            (scope, now - configuration(db)["cooldown_seconds"]),
+
+
+def _update_active_incident(db: Any, row: Any, severity: str, reason: str) -> tuple[str, str]:
+    identifier, current_severity = row[0], row[1]
+    if current_severity == "CRITICO":
+        severity = "CRITICO"
+    elif severity == "CRITICO":
+        db.execute(
+            "UPDATE ai_router_incidents SET severity=?,reason=? WHERE id=?",
+            (severity, reason, identifier),
+        )
+    return identifier, severity
+
+
+def _reopen_or_create_incident(
+    db: Any, scope: str, severity: str, reason: str, now: float
+) -> tuple[str, str]:
+    recent = db.execute(
+        "SELECT id,severity FROM ai_router_incidents WHERE scope=? AND resolved>=? ORDER BY started DESC LIMIT 1",
+        (scope, now - configuration(db)["cooldown_seconds"]),
+    ).fetchone()
+    if recent is None:
+        identifier = uuid.uuid4().hex
+        db.execute(
+            "INSERT INTO ai_router_incidents(id,scope,started,severity,reason) VALUES (?,?,?,?,?)",
+            (identifier, scope, now, severity, reason),
+        )
+        return identifier, severity
+    identifier = recent[0]
+    if recent[1] == "CRITICO":
+        severity = "CRITICO"
+    db.execute(
+        "UPDATE ai_router_incidents SET resolved=NULL,severity=?,reason=? WHERE id=?",
+        (severity, reason, identifier),
+    )
+    db.execute(
+        "UPDATE ai_router_alerts SET status='cancelled' WHERE incident_id=? AND severity='RECUPERACION' AND status='queued'",
+        (identifier,),
+    )
+    return identifier, severity
+
+
+def _queue_incident_alert(db: Any, scope: str, identifier: str, severity: str, now: float) -> None:
+    if severity not in configuration(db)["alerts"]:
+        return
+    if (
+        scope != "service"
+        and db.execute(
+            "SELECT 1 FROM ai_router_incidents WHERE scope='service' AND resolved IS NULL"
         ).fetchone()
-        if recent:
-            iid = recent[0]
-            if recent[1] == "CRITICO":
-                severity = "CRITICO"
-            db.execute(
-                "UPDATE ai_router_incidents SET resolved=NULL,severity=?,reason=? WHERE id=?",
-                (severity, reason, iid),
-            )
-            db.execute(
-                "UPDATE ai_router_alerts SET status='cancelled' WHERE incident_id=? AND severity='RECUPERACION' AND status='queued'",
-                (iid,),
-            )
-        else:
-            iid = uuid.uuid4().hex
-            db.execute(
-                "INSERT INTO ai_router_incidents(id,scope,started,severity,reason) VALUES (?,?,?,?,?)",
-                (iid, scope, now, severity, reason),
-            )
-    if severity in configuration(db)["alerts"]:
-        if (
-            scope != "service"
-            and db.execute(
-                "SELECT 1 FROM ai_router_incidents WHERE scope='service' AND resolved IS NULL"
-            ).fetchone()
-        ):
-            return
-        if scope == "service":
-            db.execute(
-                "UPDATE ai_router_alerts SET status='cancelled' WHERE status='queued' AND incident_id IN (SELECT id FROM ai_router_incidents WHERE scope<>'service' AND resolved IS NULL)"
-            )
+    ):
+        return
+    if scope == "service":
         db.execute(
-            "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
-            (uuid.uuid4().hex, iid, severity, now),
+            "UPDATE ai_router_alerts SET status='cancelled' WHERE status='queued' AND incident_id IN (SELECT id FROM ai_router_incidents WHERE scope<>'service' AND resolved IS NULL)"
         )
-        db.execute(
-            "UPDATE ai_router_alerts SET status='queued',available=? WHERE incident_id=? AND severity=? AND status='cancelled'",
-            (now, iid, severity),
-        )
+    db.execute(
+        "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
+        (uuid.uuid4().hex, identifier, severity, now),
+    )
+    db.execute(
+        "UPDATE ai_router_alerts SET status='queued',available=? WHERE incident_id=? AND severity=? AND status='cancelled'",
+        (now, identifier, severity),
+    )
+
+
+def incident(db: Any, scope: str, severity: str, reason: str, now: float) -> None:
+    row = _active_incident(db, scope)
+    if row:
+        iid, severity = _update_active_incident(db, row, severity, reason)
+    else:
+        iid, severity = _reopen_or_create_incident(db, scope, severity, reason, now)
+    _queue_incident_alert(db, scope, iid, severity, now)
 
 
 def recover(db: Any, scope: str, now: float) -> None:
@@ -182,26 +203,12 @@ def reserve(
         value = state(db, scope)
         if value["status"] in {"SUSPENDED", "OPEN"} and now < value["until"]:
             return None
-        if value["status"] != "CLOSED":
-            if now < value.get("lease_until", 0):
-                return None
-            value.update(status="HALF_OPEN", lease=uuid.uuid4().hex, lease_until=now + 31)
+        if not _prepare_circuit_probe(value, now):
+            return None
         zone = options.get("timezone", "America/Los_Angeles" if provider == "gemini" else "UTC")
         value["timezone"] = zone
-        for limit, since, token_limit in [
-            (options.get("rpd"), day_start(now, zone), False),
-            (options.get("rpm"), now - 60, False),
-            (options.get("tpm"), now - 60, True),
-        ]:
-            if limit is None:
-                continue
-            row = db.execute(
-                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN finished IS NULL THEN reserved_tokens ELSE input_tokens+output_tokens END),0) FROM ai_router_samples WHERE scope=? AND started>=?",
-                (scope, since),
-            ).fetchone()
-            consumed = row[1] if token_limit else row[0]
-            if consumed + (reserved_tokens if token_limit else 1) > limit:
-                return None
+        if not _within_quota(db, scope, options, now, reserved_tokens, zone):
+            return None
         sample = uuid.uuid4().hex
         value["lease"] = sample if value["status"] == "HALF_OPEN" else value.get("lease", "")
         save_state(db, scope, value)
@@ -210,6 +217,37 @@ def reserve(
             (sample, scope, provider, model, business_id, now, int(tools), reserved_tokens, reason),
         )
         return sample
+
+
+def _prepare_circuit_probe(value: dict[str, Any], now: float) -> bool:
+    if value["status"] == "CLOSED":
+        return True
+    if now < value.get("lease_until", 0):
+        return False
+    value.update(status="HALF_OPEN", lease=uuid.uuid4().hex, lease_until=now + 31)
+    return True
+
+
+def _within_quota(
+    db: Any, scope: str, options: dict[str, Any], now: float, reserved_tokens: int, zone: str
+) -> bool:
+    limits = (
+        (options.get("rpd"), day_start(now, zone), False),
+        (options.get("rpm"), now - 60, False),
+        (options.get("tpm"), now - 60, True),
+    )
+    for limit, since, token_limit in limits:
+        if limit is None:
+            continue
+        row = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN finished IS NULL THEN reserved_tokens ELSE input_tokens+output_tokens END),0) FROM ai_router_samples WHERE scope=? AND started>=?",
+            (scope, since),
+        ).fetchone()
+        consumed = row[1] if token_limit else row[0]
+        requested = reserved_tokens if token_limit else 1
+        if consumed + requested > limit:
+            return False
+    return True
 
 
 def discard(sample: str) -> None:
@@ -242,116 +280,172 @@ def finish(
 ) -> None:
     now = time.time() if now is None else now
     with transaction() as db:
-        row = db.execute(
-            "SELECT scope,finished,provider,model,business_id,started,tools,reason FROM ai_router_samples WHERE id=?",
-            (sample,),
-        ).fetchone()
-        if row is None or row[1] is not None:
+        sample_row = _unfinished_sample(db, sample)
+        if sample_row is None:
             return
-        scope = row[0]
-        tool_flag = int(tool_used) if tool_used is not None else row[6]
-        db.execute("UPDATE ai_router_samples SET tools=? WHERE id=?", (tool_flag, sample))
-        day = time.strftime("%Y-%m-%d", time.gmtime(row[5]))
-        rollup_id = hashlib.sha256(f"{scope}:{row[4]}:{day}".encode()).hexdigest()
-        db.execute(
-            """INSERT INTO ai_router_daily(id,scope,provider,model,business_id,day,requests,successes,input_tokens,output_tokens,cost,latency_sum,tool_requests,tool_successes,switches)
-            VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-            requests=ai_router_daily.requests+1,successes=ai_router_daily.successes+excluded.successes,
-            input_tokens=ai_router_daily.input_tokens+excluded.input_tokens,output_tokens=ai_router_daily.output_tokens+excluded.output_tokens,
-            cost=ai_router_daily.cost+excluded.cost,latency_sum=ai_router_daily.latency_sum+excluded.latency_sum,
-            tool_requests=ai_router_daily.tool_requests+excluded.tool_requests,tool_successes=ai_router_daily.tool_successes+excluded.tool_successes,
-            switches=ai_router_daily.switches+excluded.switches""",
-            (
-                rollup_id,
-                scope,
-                row[2],
-                row[3],
-                row[4],
-                day,
-                int(success),
-                max(0, input_tokens),
-                max(0, output_tokens),
-                cost or 0,
-                max(0, latency),
-                tool_flag,
-                int(success and tool_flag),
-                int(row[7].startswith(("fallback", "switch_"))),
-            ),
+        scope, tool_flag = _record_sample_and_rollup(
+            db, sample_row, sample, success, latency, input_tokens, output_tokens, cost, tool_used
         )
         config = configuration(db)
-        db.execute(
-            "UPDATE ai_router_samples SET finished=?,success=?,latency=?,input_tokens=?,output_tokens=?,cost=?,error=? WHERE id=?",
-            (
-                now,
-                int(success),
-                latency,
-                max(0, input_tokens),
-                max(0, output_tokens),
-                cost,
-                error,
-                sample,
-            ),
+        _write_sample_result(
+            db, sample, success, latency, input_tokens, output_tokens, cost, error, now
         )
         value = state(db, scope)
         # A late HTTP completion may not close another process's recovery lease.
-        owns = (value["status"] == "CLOSED" and value.get("lease", "") == "") or value.get(
-            "lease"
-        ) == sample
+        owns = _owns_circuit_lease(value, sample)
         if success and owns:
-            value.update(
-                failures=0,
-                opens=max(0, value["opens"] - 1),
-                status="CLOSED",
-                until=0,
-                lease="",
-                lease_until=0,
-            )
-            recover(db, scope, now)
-            recover(db, "service", now)
+            _close_circuit_after_success(db, scope, value, now)
         elif not success and owns:
-            transient = error in {
-                "timeout",
-                "server",
-                "rate_limit",
-                "invalid_response",
-                "tool_protocol",
-            }
-            if transient:
-                value["failures"] += 1
-            if error in {"auth", "permission"}:
-                value.update(status="SUSPENDED", until=now + 86400)
-                incident(db, scope, "CRITICO", error, now)
-            elif (
-                daily_quota
-                or error == "rate_limit"
-                or (
-                    transient
-                    and (
-                        value["failures"] >= config["failures_to_open"]
-                        or value["status"] == "HALF_OPEN"
-                    )
-                )
-            ):
-                value["opens"] += 1
-                delay = min(
-                    config["max_cooldown_seconds"],
-                    config["cooldown_seconds"] * 2 ** min(value["opens"] - 1, 16),
-                )
-                until = (
-                    next_daily_reset(now, value.get("timezone", "America/Los_Angeles"))
-                    if daily_quota
-                    else now + max(delay, retry_after or 0)
-                )
-                value.update(status="OPEN", until=until)
-                incident(
-                    db,
-                    scope,
-                    "CRITICO" if error == "tool_protocol" else "IMPORTANTE",
-                    "daily_quota" if daily_quota else error,
-                    now,
-                )
-            value.update(lease="", lease_until=0)
+            _open_circuit_after_failure(
+                db, scope, value, config, error, daily_quota, retry_after, now
+            )
         save_state(db, scope, value)
+
+
+_TRANSIENT_ERRORS = {"timeout", "server", "rate_limit", "invalid_response", "tool_protocol"}
+
+
+def _unfinished_sample(db: Any, sample: str):
+    row = db.execute(
+        "SELECT scope,finished,provider,model,business_id,started,tools,reason FROM ai_router_samples WHERE id=?",
+        (sample,),
+    ).fetchone()
+    if row is None or row[1] is not None:
+        return None
+    return row
+
+
+def _record_sample_and_rollup(
+    db: Any,
+    row: Any,
+    sample: str,
+    success: bool,
+    latency: float,
+    input_tokens: int,
+    output_tokens: int,
+    cost: float | None,
+    tool_used: bool | None,
+) -> tuple[str, int]:
+    scope = row[0]
+    tool_flag = int(tool_used) if tool_used is not None else row[6]
+    db.execute("UPDATE ai_router_samples SET tools=? WHERE id=?", (tool_flag, sample))
+    day = time.strftime("%Y-%m-%d", time.gmtime(row[5]))
+    rollup_id = hashlib.sha256(f"{scope}:{row[4]}:{day}".encode()).hexdigest()
+    _upsert_daily_rollup(
+        db, rollup_id, row, day, success, latency, input_tokens, output_tokens, cost, tool_flag
+    )
+    return scope, tool_flag
+
+
+def _upsert_daily_rollup(
+    db, rollup_id, row, day, success, latency, input_tokens, output_tokens, cost, tool_flag
+):
+    db.execute(
+        """INSERT INTO ai_router_daily(id,scope,provider,model,business_id,day,requests,successes,input_tokens,output_tokens,cost,latency_sum,tool_requests,tool_successes,switches)
+        VALUES (?,?,?,?,?,?,1,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        requests=ai_router_daily.requests+1,successes=ai_router_daily.successes+excluded.successes,
+        input_tokens=ai_router_daily.input_tokens+excluded.input_tokens,output_tokens=ai_router_daily.output_tokens+excluded.output_tokens,
+        cost=ai_router_daily.cost+excluded.cost,latency_sum=ai_router_daily.latency_sum+excluded.latency_sum,
+        tool_requests=ai_router_daily.tool_requests+excluded.tool_requests,tool_successes=ai_router_daily.tool_successes+excluded.tool_successes,
+        switches=ai_router_daily.switches+excluded.switches""",
+        (
+            rollup_id,
+            row[0],
+            row[2],
+            row[3],
+            row[4],
+            day,
+            int(success),
+            max(0, input_tokens),
+            max(0, output_tokens),
+            cost or 0,
+            max(0, latency),
+            tool_flag,
+            int(success and tool_flag),
+            int(row[7].startswith(("fallback", "switch_"))),
+        ),
+    )
+
+
+def _write_sample_result(
+    db, sample, success, latency, input_tokens, output_tokens, cost, error, now
+):
+    db.execute(
+        "UPDATE ai_router_samples SET finished=?,success=?,latency=?,input_tokens=?,output_tokens=?,cost=?,error=? WHERE id=?",
+        (
+            now,
+            int(success),
+            latency,
+            max(0, input_tokens),
+            max(0, output_tokens),
+            cost,
+            error,
+            sample,
+        ),
+    )
+
+
+def _owns_circuit_lease(value: dict[str, Any], sample: str) -> bool:
+    return (value["status"] == "CLOSED" and value.get("lease", "") == "") or value.get(
+        "lease"
+    ) == sample
+
+
+def _close_circuit_after_success(db, scope, value, now):
+    value.update(
+        failures=0,
+        opens=max(0, value["opens"] - 1),
+        status="CLOSED",
+        until=0,
+        lease="",
+        lease_until=0,
+    )
+    recover(db, scope, now)
+    recover(db, "service", now)
+
+
+def _open_circuit_after_failure(db, scope, value, config, error, daily_quota, retry_after, now):
+    if error in _TRANSIENT_ERRORS:
+        value["failures"] += 1
+    if error in {"auth", "permission"}:
+        value.update(status="SUSPENDED", until=now + 86400)
+        incident(db, scope, "CRITICO", error, now)
+    elif _should_open_circuit(value, config, error, daily_quota):
+        _set_open_circuit(db, scope, value, config, error, daily_quota, retry_after, now)
+    value.update(lease="", lease_until=0)
+
+
+def _should_open_circuit(value, config, error, daily_quota):
+    transient = error in _TRANSIENT_ERRORS
+    return (
+        daily_quota
+        or error == "rate_limit"
+        or (
+            transient
+            and (value["failures"] >= config["failures_to_open"] or value["status"] == "HALF_OPEN")
+        )
+    )
+
+
+def _set_open_circuit(db, scope, value, config, error, daily_quota, retry_after, now):
+    value["opens"] += 1
+    delay = min(
+        config["max_cooldown_seconds"],
+        config["cooldown_seconds"] * 2 ** min(value["opens"] - 1, 16),
+    )
+    until = (
+        next_daily_reset(now, value.get("timezone", "America/Los_Angeles"))
+        if daily_quota
+        else now + max(delay, retry_after or 0)
+    )
+    value.update(status="OPEN", until=until)
+    incident(
+        db,
+        scope,
+        "CRITICO" if error == "tool_protocol" else "IMPORTANTE",
+        "daily_quota" if daily_quota else error,
+        now,
+    )
 
 
 def record_tool_outcome(success: bool) -> None:

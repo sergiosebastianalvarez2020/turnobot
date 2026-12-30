@@ -542,7 +542,10 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
 
     detail = client.get(f"/superadmin/suscripciones/{sub_id}")
     assert detail.status_code == 200
-    assert "Contrato para A-15.7" in detail.text
+    assert "Contrato congelado y cobros manuales" in detail.text
+    assert "Abrir ficha financiera del comercio" in detail.text
+    assert "Los cargos se emiten y los pagos se registran manualmente" in detail.text
+    assert "Cobros manuales (A-15.7)" in detail.text
     assert client.get("/superadmin/suscripciones/999999").status_code == 404
 
     bad = client.post(

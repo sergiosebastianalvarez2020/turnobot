@@ -1,0 +1,455 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Cobros manuales - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<div class="sa-page-head">
+    <div>
+        <h1 class="sa-h1">Cobros manuales</h1>
+        <p class="sa-subtitle">Cargos por per&iacute;odo, pagos manuales en pesos argentinos (ARS), saldo a favor y constancias internas sin car&aacute;cter fiscal. Sin d&eacute;bito autom&aacute;tico ni pasarelas de pago.</p>
+    </div>
+    <div class="sa-actions">
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing_settings') }}">Configuraci&oacute;n de cobros</a>
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_subscriptions') }}">Suscripciones</a>
+    </div>
+</div>
+
+<section class="sa-card billing-summary" aria-labelledby="resumen-heading">
+    <h2 class="sa-card-title" id="resumen-heading">Resumen financiero</h2>
+    <div class="sa-kpi-grid billing-kpi-grid">
+        <article class="sa-kpi">
+            <span class="sa-kpi-label">Deuda pendiente</span>
+            <strong class="sa-kpi-value">{{ summary.outstanding_formatted }}</strong>
+        </article>
+        <article class="sa-kpi {{ 'sa-kpi-danger' if summary.overdue_cents and summary.overdue_cents > 0 else '' }}">
+            <span class="sa-kpi-label">Vencido</span>
+            <strong class="sa-kpi-value">{{ summary.overdue_formatted }}</strong>
+            {% if summary.overdue_cents and summary.overdue_cents > 0 %}<span class="sa-kpi-note">Requiere gesti&oacute;n de cobro</span>{% endif %}
+        </article>
+        <article class="sa-kpi billing-kpi is-alert">
+            <span class="sa-kpi-label">Por vencer</span>
+            <strong class="sa-kpi-value">{{ summary.not_due_formatted }}</strong>
+        </article>
+        <article class="sa-kpi">
+            <span class="sa-kpi-label">Dinero recibido</span>
+            <strong class="sa-kpi-value">{{ summary.money_received_formatted }}</strong>
+        </article>
+        <article class="sa-kpi">
+            <span class="sa-kpi-label">Imputado a cargos</span>
+            <strong class="sa-kpi-value">{{ summary.applied_to_charges_formatted }}</strong>
+        </article>
+        <article class="sa-kpi">
+            <span class="sa-kpi-label">Condonado</span>
+            <strong class="sa-kpi-value">{{ summary.written_off_formatted }}</strong>
+        </article>
+        <article class="sa-kpi">
+            <span class="sa-kpi-label">Saldo a favor</span>
+            <strong class="sa-kpi-value">{{ summary.credit_formatted }}</strong>
+        </article>
+        <article class="sa-kpi billing-kpi is-credit">
+            <span class="sa-kpi-label">Pr&oacute;ximo vencimiento</span>
+            <strong class="sa-kpi-value sa-kpi-value-small">{{ format_datetime(summary.next_due_at) if summary.next_due_at else 'Sin vencimientos' }}</strong>
+        </article>
+    </div>
+    <p class="sa-note">El saldo a favor no se compensa autom&aacute;ticamente con la deuda. Apl&iacute;quelo manualmente desde el detalle de cada pago confirmado.</p>
+    <p class="sa-muted">
+        Base: {{ 'agregado de comercios' if summary.aggregate else (summary.business_id and 'comercio #' ~ summary.business_id or 'sin comercio') }}
+        &middot; Corte: {{ summary.as_of or 'sin fecha' }}
+        &middot; Generado: {{ summary.generated_at or 'sin fecha' }}
+    </p>
+</section>
+
+<section class="sa-card" aria-labelledby="filtros-heading">
+    <h2 class="sa-card-title" id="filtros-heading">B&uacute;squeda y filtros</h2>
+    <form method="GET" action="{{ url_for('superadmin_billing') }}" class="sa-grid">
+        <div class="sa-field">
+            <label for="filter-business-q">Comercio (nombre o ID)</label>
+            <input type="text" id="filter-business-q" name="business_q" value="{{ filters.business_q }}" maxlength="120">
+        </div>
+        <div class="sa-field">
+            <label for="filter-business-id">Comercio</label>
+            <select id="filter-business-id" name="business_id">
+                <option value="">Todos</option>
+                {% for b in businesses %}
+                <option value="{{ b.id }}" {{ 'selected' if filters.business_id == b.id|string else '' }}>{{ b.name }} ({{ b.slug }})</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-subscription-id">Suscripci&oacute;n</label>
+            <select id="filter-subscription-id" name="subscription_id">
+                <option value="">Todas</option>
+                {% for s in subscriptions %}
+                <option value="{{ s.id }}" {{ 'selected' if filters.subscription_id == s.id|string else '' }}>#{{ s.id }} &middot; {{ s.business_name }} &middot; {{ s.plan_name_snapshot }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-charge-status">Estado del cargo</label>
+            <select id="filter-charge-status" name="status">
+                <option value="">Todos</option>
+                {% for key, label in charge_statuses.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.status == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-charge-type">Tipo de cargo</label>
+            <select id="filter-charge-type" name="charge_type">
+                <option value="">Todos</option>
+                {% for key, label in charge_types.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.charge_type == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-overdue">Vencimiento</label>
+            <select id="filter-overdue" name="overdue">
+                <option value="">Todos</option>
+                <option value="yes" {{ 'selected' if filters.overdue == 'yes' else '' }}>Solo vencidos</option>
+                <option value="no" {{ 'selected' if filters.overdue == 'no' else '' }}>No vencidos</option>
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-due-from">Vence desde</label>
+            <input type="date" id="filter-due-from" name="due_from" value="{{ filters.due_from }}">
+        </div>
+        <div class="sa-field">
+            <label for="filter-due-to">Vence hasta</label>
+            <input type="date" id="filter-due-to" name="due_to" value="{{ filters.due_to }}">
+        </div>
+        <div class="sa-field">
+            <label for="filter-payment-status">Estado del pago</label>
+            <select id="filter-payment-status" name="payment_status">
+                <option value="">Todos</option>
+                {% for key, label in payment_statuses.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.payment_status == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-field">
+            <label for="filter-method">M&eacute;todo de pago</label>
+            <select id="filter-method" name="method">
+                <option value="">Todos</option>
+                {% for key, label in payment_methods.items() %}
+                <option value="{{ key }}" {{ 'selected' if filters.method == key else '' }}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-primary">Filtrar</button>
+            <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing') }}">Limpiar</a>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="pago-rapido-heading">
+    <h2 class="sa-card-title" id="pago-rapido-heading">Registrar pago manual</h2>
+    <p class="sa-note">Seleccione el comercio, importe y medio realmente recibido. Mercado Pago se registra manualmente; TurnoBot no inicia pagos ni consulta la API de Mercado Pago.</p>
+    <form method="POST" action="{{ url_for('superadmin_billing_register_confirm_payment') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-pago">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="pay-business">Comercio</label>
+                <select id="pay-business" name="business_id" required>
+                    <option value="">Seleccionar comercio</option>
+                    {% for b in businesses %}
+                    <option value="{{ b.id }}">{{ b.name }} ({{ b.slug }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="pay-amount">Importe ARS</label>
+                <input type="text" id="pay-amount" name="amount_ars" inputmode="decimal" required placeholder="15000.00">
+            </div>
+            <div class="sa-field">
+                <label for="pay-method">M&eacute;todo</label>
+                <select id="pay-method" name="method" required>
+                    <option value="">Seleccionar m&eacute;todo</option>
+                    {% for key, label in payment_methods.items() %}
+                    <option value="{{ key }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="pay-charge">Cargo a imputar (opcional)</label>
+                <select id="pay-charge" name="charge_id">
+                    <option value="">Sin imputaci&oacute;n (saldo a favor)</option>
+                    {% for c in charges if c.status != 'void' and c.outstanding_cents > 0 %}
+                    <option value="{{ c.id }}">#{{ c.id }} &middot; {{ c.business_name }} &middot; {{ c.charge_type_label }} &middot; saldo {{ c.outstanding_formatted }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="pay-allocation">Importe a imputar (opcional)</label>
+                <input type="text" id="pay-allocation" name="allocation_amount" inputmode="decimal" placeholder="Se imputa el m&iacute;nimo entre pago y saldo">
+            </div>
+            <div class="sa-field">
+                <label for="pay-paid-at">Fecha y hora del pago (opcional)</label>
+                <input type="datetime-local" id="pay-paid-at" name="paid_at">
+            </div>
+            <div class="sa-field">
+                <label for="pay-reference">Referencia externa (opcional)</label>
+                <input type="text" id="pay-reference" name="external_reference" maxlength="120" placeholder="Ej: transferencia, recibo, operaci&oacute;n">
+            </div>
+            <div class="sa-field">
+                <label for="pay-notes">Notas internas (opcional)</label>
+                <input type="text" id="pay-notes" name="notes" maxlength="500">
+            </div>
+        </div>
+        <fieldset class="sa-fieldset">
+            <legend>Posible duplicado</legend>
+            <label class="sa-check">
+                <input type="checkbox" name="duplicate_acknowledged" value="1">
+                <span>Reconozco que el pago puede coincidir con otro registro y deseo continuar</span>
+            </label>
+            <div class="sa-field">
+                <label for="pay-dup-reason">Motivo del reconocimiento (obligatorio si marca la casilla)</label>
+                <input type="text" id="pay-dup-reason" name="duplicate_ack_reason" maxlength="300" minlength="3" placeholder="Ej: cobro distinto verificado en banco">
+            </div>
+        </fieldset>
+        <div class="sa-actions">
+            <button type="submit" class="sa-btn sa-btn-primary">Registrar y confirmar</button>
+            <button type="submit" class="sa-btn sa-btn-secondary" formaction="{{ url_for('superadmin_billing_register_payment') }}">Guardar como pendiente</button>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="cargos-heading">
+    <h2 class="sa-card-title" id="cargos-heading">Cargos ({{ charges|length }})</h2>
+    {% if charges %}
+    <div class="sa-table-wrap" role="region" aria-label="Tabla de cargos; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Cargos manuales filtrados</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Cargo</th>
+                    <th scope="col">Comercio</th>
+                    <th scope="col">Per&iacute;odo</th>
+                    <th scope="col">Vencimiento</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Aplicado</th>
+                    <th scope="col">Condonado</th>
+                    <th scope="col">Saldo</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in charges %}
+                <tr>
+                    <td><a href="{{ url_for('superadmin_billing_charge_detail', charge_id=c.id) }}">#{{ c.id }}</a><br><span class="sa-muted">{{ c.charge_type_label }}</span></td>
+                    <td>{{ c.business_name }}<br><span class="sa-muted">/b/{{ c.business_slug }}</span></td>
+                    <td>{% if c.period_start %}{{ format_datetime(c.period_start, date_only=true) }} &rarr; {{ format_datetime(c.period_end, date_only=true) }}{% elif c.service_started_at %}Inicio {{ format_datetime(c.service_started_at, date_only=true) }}{% else %}&mdash;{% endif %}</td>
+                    <td>{{ format_datetime(c.due_at) if c.due_at else '&mdash;'|safe }}{% if c.is_overdue %}<br><span class="sa-pill sa-pill-void">Vencido</span>{% endif %}</td>
+                    <td>{{ c.amount_formatted }}</td>
+                    <td>{{ c.paid_applied_formatted }}</td>
+                    <td>{{ c.written_off_formatted }}</td>
+                    <td>{{ c.outstanding_formatted }}</td>
+                    <td><span class="sa-pill sa-pill-{{ c.status }}">{{ c.status_label }}</span></td>
+                    <td><a class="sa-btn sa-btn-secondary sa-btn-small" href="{{ url_for('superadmin_billing_charge_detail', charge_id=c.id) }}">Ver detalle<span class="sa-sr-only"> del cargo #{{ c.id }}</span></a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay cargos que coincidan con los filtros.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="pagos-heading">
+    <h2 class="sa-card-title" id="pagos-heading">Pagos recientes ({{ payments|length }})</h2>
+    {% if payments %}
+    <div class="sa-table-wrap" role="region" aria-label="Tabla de pagos recientes; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Pagos manuales recientes</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Pago</th>
+                    <th scope="col">Comercio</th>
+                    <th scope="col">Fecha de pago</th>
+                    <th scope="col">M&eacute;todo</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Imputado</th>
+                    <th scope="col">Saldo a favor</th>
+                    <th scope="col">Estado</th>
+                    <th scope="col">Acciones</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in payments %}
+                <tr>
+                    <td><a href="{{ url_for('superadmin_billing_payment_detail', payment_id=p.id) }}">#{{ p.id }}</a><br><span class="sa-muted">{{ p.confirmation_mode_label }}</span></td>
+                    <td>{{ p.business_name }}<br><span class="sa-muted">/b/{{ p.business_slug }}</span></td>
+                    <td>{{ format_datetime(p.paid_at) if p.paid_at else '&mdash;'|safe }}</td>
+                    <td>{{ p.method_label }}{% if p.external_reference %}<br><span class="sa-muted">{{ p.external_reference }}</span>{% endif %}</td>
+                    <td>{{ p.amount_formatted }}</td>
+                    <td>{{ p.allocated_formatted }}</td>
+                    <td>{{ p.credit_formatted }}</td>
+                    <td><span class="sa-pill sa-pill-{{ p.status }}">{{ p.status_label }}</span>{% if p.duplicate_acknowledged %}<br><span class="sa-muted">Duplicado reconocido</span>{% endif %}</td>
+                    <td>
+                        <div class="sa-action-stack">
+                            <a class="sa-btn sa-btn-secondary sa-btn-small" href="{{ url_for('superadmin_billing_payment_detail', payment_id=p.id) }}">Ver detalle<span class="sa-sr-only"> del pago #{{ p.id }}</span></a>
+                            {% if p.status in ('confirmed', 'voided') %}
+                            <a class="sa-btn sa-btn-secondary sa-btn-small" href="{{ url_for('superadmin_billing_receipt', payment_id=p.id) }}">Descargar constancia<span class="sa-sr-only"> del pago #{{ p.id }}</span></a>
+                            <a class="sa-btn sa-btn-secondary sa-btn-small" href="{{ url_for('superadmin_billing_receipt', payment_id=p.id, vista=1) }}" target="_blank" rel="noopener">Previsualizar constancia<span class="sa-sr-only"> del pago #{{ p.id }}</span></a>
+                            {% endif %}
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay pagos que coincidan con los filtros.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="saldos-heading">
+    <h2 class="sa-card-title" id="saldos-heading">Saldos a favor disponibles ({{ credit_payments|length }})</h2>
+    <p class="sa-note">Solo se muestran pagos confirmados con saldo a favor. La aplicaci&oacute;n a cargos es manual y queda auditada.</p>
+    {% if credit_payments %}
+    <div class="sa-table-wrap" role="region" aria-label="Tabla de pagos con saldo a favor; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Pagos con saldo a favor</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Pago</th>
+                    <th scope="col">Comercio</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Imputado</th>
+                    <th scope="col">Saldo a favor</th>
+                    <th scope="col">Acci&oacute;n</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in credit_payments %}
+                <tr>
+                    <td><a href="{{ url_for('superadmin_billing_payment_detail', payment_id=p.id) }}">#{{ p.id }}</a></td>
+                    <td>{{ p.business_name }}</td>
+                    <td>{{ p.amount_formatted }}</td>
+                    <td>{{ p.allocated_formatted }}</td>
+                    <td>{{ p.credit_formatted }}</td>
+                    <td><a class="sa-btn sa-btn-secondary sa-btn-small" href="{{ url_for('superadmin_billing_payment_detail', payment_id=p.id) }}">Aplicar saldo<span class="sa-sr-only"> del pago #{{ p.id }}</span></a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay saldos a favor disponibles con los filtros actuales.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="excepcion-heading">
+    <h2 class="sa-card-title" id="excepcion-heading">Cargo excepcional manual</h2>
+    <p class="sa-note">Crea un cargo fuera del contrato (ajuste, recargo o acuerdo). No modifica el cat&aacute;logo de precios ni emite cargos de per&iacute;odo autom&aacute;ticamente.</p>
+    <form method="POST" action="{{ url_for('superadmin_billing_manual_charge') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-excepcion">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="exc-business">Comercio</label>
+                <select id="exc-business" name="business_id" required>
+                    <option value="">Seleccionar comercio</option>
+                    {% for b in businesses %}
+                    <option value="{{ b.id }}">{{ b.name }} ({{ b.slug }})</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="exc-subscription">Suscripci&oacute;n (opcional)</label>
+                <select id="exc-subscription" name="subscription_id">
+                    <option value="">Sin suscripci&oacute;n asociada</option>
+                    {% for s in subscriptions %}
+                    <option value="{{ s.id }}">#{{ s.id }} &middot; {{ s.business_name }} &middot; {{ s.plan_name_snapshot }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="exc-amount">Importe ARS</label>
+                <input type="text" id="exc-amount" name="amount_ars" inputmode="decimal" required placeholder="2500.00">
+            </div>
+            <div class="sa-field">
+                <label for="exc-due">Vencimiento</label>
+                <input type="datetime-local" id="exc-due" name="due_at" required value="{{ default_due_at }}">
+            </div>
+            <div class="sa-field sa-field-wide">
+                <label for="exc-reason">Motivo (obligatorio)</label>
+                <input type="text" id="exc-reason" name="reason" required minlength="3" maxlength="300">
+            </div>
+        </div>
+        <div class="sa-actions">
+            <button type="submit" class="sa-btn sa-btn-primary">Crear cargo excepcional</button>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="acciones-rapidas-heading">
+    <h2 class="sa-card-title" id="acciones-rapidas-heading">Acciones r&aacute;pidas sobre cargos abiertos</h2>
+    {% set open_charges = [] %}
+    {% for c in charges if c.status != 'void' and c.outstanding_cents > 0 %}
+        {% set _ = open_charges.append(c) %}
+    {% endfor %}
+    {% if open_charges %}
+    <div class="sa-details-list">
+        {% for c in open_charges %}
+        <details class="sa-details">
+            <summary>Cargo #{{ c.id }} &middot; {{ c.business_name }} &middot; saldo {{ c.outstanding_formatted }}</summary>
+            <div class="sa-details-body">
+                <form method="POST" action="{{ url_for('superadmin_billing_extend_due', charge_id=c.id) }}" class="sa-grid">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-venc-{{ c.id }}">
+                    <input type="hidden" name="next" value="{{ request.full_path }}">
+                    <div class="sa-field">
+                        <label for="quick-due-{{ c.id }}">Nuevo vencimiento</label>
+                        <input type="datetime-local" id="quick-due-{{ c.id }}" name="new_due_at" value="{{ c.due_at[:16] if c.due_at else default_due_at }}" required>
+                    </div>
+                    <div class="sa-field">
+                        <label for="quick-due-reason-{{ c.id }}">Motivo de la extensi&oacute;n</label>
+                        <input type="text" id="quick-due-reason-{{ c.id }}" name="reason" required minlength="3" maxlength="300">
+                    </div>
+                    <div class="sa-actions sa-actions-end">
+                        <button type="submit" class="sa-btn sa-btn-secondary">Actualizar vencimiento</button>
+                    </div>
+                </form>
+                <form method="POST" action="{{ url_for('superadmin_billing_write_off', charge_id=c.id) }}" class="sa-grid">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-cond-{{ c.id }}">
+                    <input type="hidden" name="next" value="{{ request.full_path }}">
+                    <div class="sa-field">
+                        <label for="quick-wo-amount-{{ c.id }}">Importe a condonar</label>
+                        <input type="text" id="quick-wo-amount-{{ c.id }}" name="amount_ars" inputmode="decimal" required placeholder="Ej: 1500.00">
+                    </div>
+                    <div class="sa-field">
+                        <label for="quick-wo-reason-{{ c.id }}">Motivo de la condonaci&oacute;n</label>
+                        <input type="text" id="quick-wo-reason-{{ c.id }}" name="reason" required minlength="3" maxlength="300">
+                    </div>
+                    <div class="sa-actions sa-actions-end">
+                        <button type="submit" class="sa-btn sa-btn-secondary">Condonar saldo</button>
+                    </div>
+                </form>
+                <form method="POST" action="{{ url_for('superadmin_billing_void_charge', charge_id=c.id) }}" class="sa-grid">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-anul-{{ c.id }}">
+                    <input type="hidden" name="next" value="{{ request.full_path }}">
+                    <div class="sa-field">
+                        <label for="quick-void-reason-{{ c.id }}">Motivo de la anulaci&oacute;n</label>
+                        <input type="text" id="quick-void-reason-{{ c.id }}" name="reason" required minlength="3" maxlength="300">
+                    </div>
+                    <div class="sa-actions sa-actions-end">
+                        <button type="submit" class="sa-btn sa-btn-danger">Anular cargo</button>
+                    </div>
+                </form>
+            </div>
+        </details>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="sa-muted">No hay cargos abiertos para acciones r&aacute;pidas.</p>
+    {% endif %}
+</section>
+{% endblock %}

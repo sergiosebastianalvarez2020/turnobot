@@ -19,14 +19,17 @@
 </section>
 
 <section class="sa-card" aria-labelledby="contrato-heading">
-  <h2 class="sa-card-title" id="contrato-heading">Contrato para A-15.7 (sin cobros)</h2>
+  <h2 class="sa-card-title" id="contrato-heading">Contrato congelado y cobros manuales</h2>
   {% if billing_contract %}
   <dl class="sa-grid">
-    <div><dt>Próximo cargo (centavos)</dt><dd>{{ billing_contract.next_charge_cents }}</dd></div>
+    <div><dt>Próximo cargo indicativo</dt><dd>{{ format_cents(billing_contract.next_charge_cents) }}</dd></div>
     <div><dt>Facturable ahora</dt><dd>{{ 'Sí' if billing_contract.billable_now else 'No' }}</dd></div>
     <div><dt>Costo inicial aplicable</dt><dd>{{ 'Sí' if billing_contract.setup_fee_applicable else 'No' }}</dd></div>
     <div><dt>Próxima facturación</dt><dd>{{ billing_contract.next_billing_at }}</dd></div>
+    <div><dt>Cargos emitidos</dt><dd>{{ subscription_charges|length }}</dd></div>
   </dl>
+  <p class="sa-note">Los cargos se emiten y los pagos se registran manualmente. Esta fecha e importe del contrato son informativos; no se inicia ningún cobro automático.</p>
+  <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=subscription.business_id) }}#cargos-heading">Abrir ficha financiera del comercio</a>
   {% endif %}
 </section>
 
@@ -87,7 +90,7 @@
 <section class="sa-card" aria-labelledby="eventos-heading">
   <h2 class="sa-card-title" id="eventos-heading">Historial de eventos</h2>
   {% if events %}
-  <div class="sa-table-wrap"><table class="sa-table">
+  <div class="sa-table-wrap" role="region" aria-label="Eventos de suscripción; desplazamiento horizontal disponible" tabindex="0"><table class="sa-table">
     <thead><tr><th>Evento</th><th>Transición</th><th>Precio efectivo</th><th>Período</th><th>Motivo</th><th>Actor</th></tr></thead>
     <tbody>{% for e in events %}
       <tr><td>{{ e.event_type }}</td><td>{{ e.from_commercial_status or '—' }} → {{ e.to_commercial_status }}<br><span class="sa-muted">{{ e.from_operational_status or '—' }} → {{ e.to_operational_status }}</span></td>
@@ -96,5 +99,153 @@
   </table></div>
   {% else %}<p class="sa-muted">Sin eventos.</p>{% endif %}
   <p><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_subscriptions') }}">Volver a suscripciones</a></p>
+</section>
+
+{% set business_url = url_for('superadmin_negocios_detalle', business_id=subscription.business_id) %}
+<section class="sa-card" aria-labelledby="cobros-heading">
+  <div class="sa-page-head">
+    <div>
+      <h2 class="sa-card-title" id="cobros-heading">Cobros manuales (A-15.7)</h2>
+      <p class="sa-subtitle">Emisi&oacute;n manual de cargos por periodo y costo inicial. La emisi&oacute;n nunca es autom&aacute;tica y no modifica el cat&aacute;logo de precios.</p>
+    </div>
+    <div class="sa-actions">
+      <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=subscription.business_id) }}">Ver cobros del comercio</a>
+      <a class="sa-btn sa-btn-secondary" href="{{ business_url }}">Ver ficha del comercio</a>
+    </div>
+  </div>
+
+  {% set setup = charge_eligibility.setup_decision %}
+  <h3 class="sa-subheading">Costo inicial</h3>
+  <dl class="sa-detail-grid">
+    <div><dt>Estado</dt><dd>{{ {'pending': 'Pendiente', 'decided': 'Decidido', 'not_applicable': 'No aplica'}.get(setup.status, setup.status) }}</dd></div>
+    <div><dt>Importe</dt><dd>{{ format_cents(setup.amount_cents) }}</dd></div>
+    <div><dt>Politica vigente</dt><dd>{{ setup_policy_labels.get(charge_eligibility.settings.initial_setup_policy, charge_eligibility.settings.initial_setup_policy) }}</dd></div>
+    {% if setup.status == 'decided' %}
+    <div><dt>Resultado</dt><dd>{{ 'Cobrado' if setup.outcome == 'charged' else 'Bonificado' }}</dd></div>
+    {% if setup.waived_reason %}<div><dt>Motivo de bonificacion</dt><dd>{{ waived_reason_labels.get(setup.waived_reason, setup.waived_reason) }}</dd></div>{% endif %}
+    {% if setup.reason %}<div><dt>Motivo registrado</dt><dd>{{ setup.reason }}</dd></div>{% endif %}
+    {% if setup.charge_id %}<div><dt>Cargo</dt><dd><a href="{{ url_for('superadmin_billing_charge_detail', charge_id=setup.charge_id) }}">#{{ setup.charge_id }}</a> ({{ charge_statuses.get(setup.charge_status, setup.charge_status or 'Sin estado') }})</dd></div>{% endif %}
+    {% elif setup.status == 'pending' %}
+    <div><dt>Resultado sugerido</dt><dd>{{ 'Cobrar' if setup.suggested_outcome == 'charged' else 'Bonificar' }}</dd></div>
+    {% if setup.suggested_reason %}<div><dt>Motivo sugerido</dt><dd>{{ waived_reason_labels.get(setup.suggested_reason, setup.suggested_reason) }}</dd></div>{% endif %}
+    {% if setup.trigger_event_id %}<div><dt>Evento habilitante</dt><dd>#{{ setup.trigger_event_id }}</dd></div>{% endif %}
+    {% endif %}
+  </dl>
+
+  {% if setup.status == 'pending' and setup.can_decide %}
+  {% if setup.suggested_outcome == 'charged' and setup.trigger_event_id %}
+  <form method="POST" action="{{ url_for('superadmin_billing_issue', subscription_id=subscription.id) }}" class="sa-form-block">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="event_id" value="{{ setup.trigger_event_id }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-setup-{{ setup.trigger_event_id }}">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-primary">Emitir costo inicial</button></div>
+  </form>
+  {% endif %}
+  <form method="POST" action="{{ url_for('superadmin_billing_waive_setup', subscription_id=subscription.id) }}" class="sa-form-block">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-bonificar-setup">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <div class="sa-field">
+      <label for="sub-waive-reason">Motivo de la bonificacion del costo inicial</label>
+      <input type="text" id="sub-waive-reason" name="reason" required minlength="3" maxlength="300">
+    </div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-secondary">Bonificar costo inicial</button></div>
+  </form>
+  {% endif %}
+
+  <h3 class="sa-subheading">Periodos y eventos contractuales</h3>
+  {% if charge_eligibility.periods %}
+  <div class="sa-table-wrap" role="region" aria-label="Cargos de la suscripción; desplazamiento horizontal disponible" tabindex="0">
+    <table class="sa-table">
+      <caption class="sa-sr-only">Periodos evaluados para la suscripcion #{{ subscription.id }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Evento</th>
+          <th scope="col">Transicion</th>
+          <th scope="col">Periodo</th>
+          <th scope="col">Precio efectivo</th>
+          <th scope="col">Estado</th>
+          <th scope="col">Motivo</th>
+          <th scope="col">Accion</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in charge_eligibility.periods %}
+        <tr>
+          <td>{{ event_type_labels.get(p.event_type, p.event_type) }} &middot; #{{ p.event_id }}</td>
+          <td>{{ p.from_commercial_status or '-' }} &rarr; {{ p.to_commercial_status }}</td>
+          <td>{{ p.period_start[:10] if p.period_start else '-' }} &rarr; {{ p.period_end[:10] if p.period_end else '-' }}</td>
+          <td>{{ format_cents(p.effective_price_cents) }}</td>
+          <td><span class="sa-pill sa-pill-{{ p.state }}">{{ period_state_labels.get(p.state, p.state) }}</span></td>
+          <td>
+            {{ period_reason_labels.get(p.reason, p.reason or '-') }}
+            {% if p.overlap_charge_ids %}
+            <br><span class="sa-muted">Cargos:
+              {% for oid in p.overlap_charge_ids %}<a href="{{ url_for('superadmin_billing_charge_detail', charge_id=oid) }}">#{{ oid }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+            </span>
+            {% endif %}
+          </td>
+          <td>
+            {% if p.charge_id %}
+            <a href="{{ url_for('superadmin_billing_charge_detail', charge_id=p.charge_id) }}">#{{ p.charge_id }}</a>
+            <br><span class="sa-muted">{{ charge_statuses.get(p.charge_status, p.charge_status or '') }}</span>
+            {% elif p.state == 'eligible' %}
+            <form method="POST" action="{{ url_for('superadmin_billing_issue', subscription_id=subscription.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="event_id" value="{{ p.event_id }}">
+              <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-emitir-{{ p.event_id }}">
+              <input type="hidden" name="next" value="{{ request.full_path }}">
+              <button type="submit" class="sa-btn sa-btn-primary sa-btn-small">Emitir cargo</button>
+            </form>
+            {% else %}
+            <span class="sa-muted">No disponible</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="sa-muted">Sin periodos contractuales registrados.</p>
+  {% endif %}
+
+  <h3 class="sa-subheading">Cargos emitidos ({{ subscription_charges|length }})</h3>
+  {% if subscription_charges %}
+  <div class="sa-table-wrap" role="region" aria-label="Períodos de facturación; desplazamiento horizontal disponible" tabindex="0">
+    <table class="sa-table">
+      <caption class="sa-sr-only">Cargos emitidos para la suscripcion #{{ subscription.id }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Cargo</th>
+          <th scope="col">Tipo</th>
+          <th scope="col">Estado</th>
+          <th scope="col">Periodo / servicio</th>
+          <th scope="col">Vence</th>
+          <th scope="col">Importe</th>
+          <th scope="col">Saldo</th>
+          <th scope="col">Vencimiento</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for c in subscription_charges %}
+        <tr>
+          <td><a href="{{ url_for('superadmin_billing_charge_detail', charge_id=c.id) }}">#{{ c.id }}</a></td>
+          <td>{{ c.charge_type_label }}</td>
+          <td><span class="sa-pill sa-pill-{{ c.status }}">{{ c.status_label }}</span></td>
+          <td>{% if c.period_start %}{{ c.period_start[:10] }} &rarr; {{ c.period_end[:10] }}{% elif c.service_started_at %}Inicio {{ c.service_started_at[:10] }}{% else %}-{% endif %}</td>
+          <td>{{ c.due_at[:16] if c.due_at else '-' }}</td>
+          <td>{{ c.amount_formatted }}</td>
+          <td>{{ c.outstanding_formatted }}</td>
+          <td>{{ c.overdue_label }}{% if c.is_overdue %} <span class="sa-pill sa-pill-void">Vencido</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="sa-muted">La suscripcion aun no tiene cargos emitidos.</p>
+  {% endif %}
 </section>
 {% endblock %}

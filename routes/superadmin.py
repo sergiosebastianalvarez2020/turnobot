@@ -32,8 +32,10 @@ Estas rutas operan a nivel de PLATAFORMA (superadmin), no son tenant-scoped.
 # ============================================================
 # VISTA: Panel superadmin
 
+import datetime as dt
 import logging
 import secrets
+import uuid
 from urllib.parse import quote
 
 from flask import abort, jsonify, redirect, render_template, request, session
@@ -69,8 +71,11 @@ from database.database import (
 )
 from database.pg_pool import init_metrics_admin_pg_pool
 from extensions import valid_csrf_token
+from services import billing as billing_service
+from services import commercial_plans as plans_service
 from services import platform as platform_service
 from services import platform_management
+from services import subscriptions as subscriptions_service
 from services import visual_identity as visual_identity_service
 from services.ai_config import (
     AIConfigError,
@@ -306,6 +311,7 @@ def superadmin_negocios_detalle(business_id):
     message = request.args.get("message", "")
     error = request.args.get("error", "")
     public_business_url = public_url(f"/b/{business['slug']}")
+    billing_ctx = _business_billing_context(business_id)
     return render_template(
         _SUPERADMIN_TEMPLATE,
         superadmin=user,
@@ -323,7 +329,60 @@ def superadmin_negocios_detalle(business_id):
         message=message,
         error=error,
         public_business_url=public_business_url,
+        **billing_ctx,
     )
+
+
+def _format_summary_amounts(summary):
+    keys = (
+        "total_charged_cents",
+        "money_received_cents",
+        "applied_to_charges_cents",
+        "written_off_cents",
+        "outstanding_cents",
+        "overdue_cents",
+        "not_due_cents",
+        "credit_cents",
+        "voided_charges_cents",
+        "voided_payments_cents",
+    )
+    enriched = dict(summary)
+    for key in keys:
+        enriched[f"{key.replace('_cents', '')}_formatted"] = plans_service.format_cents_ars(
+            int(summary.get(key) or 0)
+        )
+    return enriched
+
+
+def _business_billing_context(business_id):
+    summary = _format_summary_amounts(billing_service.get_business_billing_summary(business_id))
+    active_subscription = subscriptions_service.get_active_subscription(business_id)
+    eligibility = (
+        billing_service.get_charge_eligibility(active_subscription["id"])
+        if active_subscription
+        else None
+    )
+    charges = billing_service.list_charges({"business_id": business_id})
+    open_charges = [
+        charge
+        for charge in charges
+        if charge["outstanding_cents"] > 0 and charge["status"] != "void"
+    ]
+    payments = billing_service.list_payments({"business_id": business_id, "limit": 1})
+    default_due_at = (dt.datetime.now(dt.UTC) + dt.timedelta(days=7)).strftime("%Y-%m-%dT%H:%M")
+    return {
+        "billing_summary": summary,
+        "billing_subscription": active_subscription,
+        "billing_eligibility": eligibility,
+        "billing_charges": charges,
+        "billing_open_charges": open_charges,
+        "billing_last_payment": payments[0] if payments else None,
+        "billing_payment_methods": billing_service.PAYMENT_METHOD_LABELS,
+        "waived_reason_labels": billing_service.WAIVED_REASON_LABELS,
+        "billing_form_idempotency_key": uuid.uuid4().hex,
+        "billing_default_due_at": default_due_at,
+        "format_cents": plans_service.format_cents_ars,
+    }
 
 
 def superadmin_negocios_aprobar(business_id):

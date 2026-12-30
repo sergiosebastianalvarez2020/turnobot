@@ -531,7 +531,9 @@ def test_optional_retry_after_metadata_preserves_http_classification(monkeypatch
         )
     finally:
         single_attempt.reset(token)
-    assert answer is None and attempts == 1 and error.category == "quota"
+    assert answer is None
+    assert attempts == 1
+    assert error.category == "quota"
     assert error.retry_after == (60 if headers else None)
     client.post.assert_called_once()
 
@@ -546,5 +548,7 @@ def test_opaque_response_is_rejected_without_relaxing_credential_checks(monkeypa
     monkeypatch.setattr(router, "_instantiate_provider", lambda _: provider)
     with SimulatedAIProviders(provider_record("groq", 1), api_key="synthetic-decrypted-key"):
         answer, attempts, error = router.generate([], None, business_id=1)
-    assert answer is None and attempts == 1 and error.category == "invalid_response"
+    assert answer is None
+    assert attempts == 1
+    assert error.category == "invalid_response"
     assert provider.generate.call_args.kwargs["api_key"] == "synthetic-decrypted-key"

@@ -121,22 +121,16 @@ def save_config(document: dict[str, Any]) -> None:
         )
 
 
-def save_model(
-    provider: str, model: str, document: dict[str, Any], credential_id: int | None = None
-) -> None:
-    document = {
-        "enabled": False,
-        "authorized": False,
-        "approved": False,
-        "tools": False,
-        **document,
-    }
+def _validate_model_identity(provider: str, model: str) -> None:
     if (
         provider not in policy.INITIAL_PRIORITY
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}", model)
         or "://" in model
     ):
         raise ValueError("Proveedor o identificador de modelo inválido")
+
+
+def _validate_model_options(document: dict[str, Any]) -> None:
     allowed = {
         "enabled",
         "authorized",
@@ -153,26 +147,28 @@ def save_model(
     }
     if set(document) - allowed:
         raise ValueError("Opción de modelo desconocida")
-    for field in ["enabled", "authorized", "approved", "tools"]:
+    for field in ("enabled", "authorized", "approved", "tools"):
         if field in document and type(document[field]) is not bool:
             raise ValueError("Estado inválido")
-    for field in ["priority", "rpm", "tpm", "rpd", "input_price", "output_price"]:
-        if field in document:
-            v = document[field]
-            if (
-                isinstance(v, bool)
-                or not isinstance(v, (int, float))
-                or not math.isfinite(v)
-                or v < 0
-                or v > 1e12
-            ):
-                raise ValueError("Límite inválido")
+    for field in ("priority", "rpm", "tpm", "rpd", "input_price", "output_price"):
+        if field not in document:
+            continue
+        value = document[field]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+            or value > 1e12
+        ):
+            raise ValueError("Límite inválido")
     ZoneInfo(document.get("timezone", "UTC"))
-    if (
-        not isinstance(document.get("quota_group", ""), str)
-        or len(document.get("quota_group", "")) > 64
-    ):
+    quota_group = document.get("quota_group", "")
+    if not isinstance(quota_group, str) or len(quota_group) > 64:
         raise ValueError("Grupo de cuota inválido")
+
+
+def _persist_model(provider: str, model: str, document: dict[str, Any], credential_id: int | None):
     with store.transaction() as db:
         if (
             credential_id is not None
@@ -194,6 +190,21 @@ def save_model(
             "INSERT INTO ai_router_models(id,provider,credential_id,model,document) VALUES (?,?,?,?,?) ON CONFLICT(provider,model) DO UPDATE SET credential_id=excluded.credential_id,document=excluded.document",
             (identifier, provider, credential_id, model, json.dumps(document)),
         )
+
+
+def save_model(
+    provider: str, model: str, document: dict[str, Any], credential_id: int | None = None
+) -> None:
+    document = {
+        "enabled": False,
+        "authorized": False,
+        "approved": False,
+        "tools": False,
+        **document,
+    }
+    _validate_model_identity(provider, model)
+    _validate_model_options(document)
+    _persist_model(provider, model, document, credential_id)
 
 
 def _recommendation(cfg: dict[str, Any], selection: dict[str, Any]) -> str:
@@ -281,33 +292,51 @@ def _provider_snapshot(
     }
 
 
+def _canonical_provider_model(provider: str, model: str) -> str:
+    if provider == "gemini" and model == "gemini-3.5-flash":
+        return "gemini-3.5-flash-lite"
+    return model
+
+
+def _disable_provider_rows(providers: list[dict[str, Any]], provider: str) -> None:
+    for existing in providers:
+        if existing["provider"] == provider:
+            existing["state"]["status"] = "DISABLED"
+            existing["tone"] = "DISABLED"
+
+
+def _append_configured_provider(
+    providers: list[dict[str, Any]], provider: str, model: str, active: bool
+) -> None:
+    if any(item["provider"] == provider and item["model"] == model for item in providers):
+        return
+    status = "NO_DATA" if active else "DISABLED"
+    providers.append(
+        {
+            "provider": provider,
+            "model": model,
+            "scope": "",
+            "score": 50.0,
+            "metrics": asdict(policy.Metrics()),
+            "state": {"status": status, "until": 0},
+            "requests": 0,
+            "tokens": 0,
+            "cost": 0.0,
+            "last_error": "",
+            "quota_remaining": None,
+            "tone": status,
+        }
+    )
+
+
 def _configured_provider_rows(db: Any, providers: list[dict[str, Any]]) -> None:
-    for source in db.execute("SELECT provider,model,active FROM platform_ai_providers").fetchall():
-        name = source[1]
-        if source[0] == "gemini" and name == "gemini-3.5-flash":
-            name = "gemini-3.5-flash-lite"
-        for existing in providers:
-            if existing["provider"] == source[0] and not source[2]:
-                existing["state"]["status"] = "DISABLED"
-                existing["tone"] = "DISABLED"
-        if not any(p["provider"] == source[0] and p["model"] == name for p in providers):
-            status = "NO_DATA" if source[2] else "DISABLED"
-            providers.append(
-                {
-                    "provider": source[0],
-                    "model": name,
-                    "scope": "",
-                    "score": 50.0,
-                    "metrics": asdict(policy.Metrics()),
-                    "state": {"status": status, "until": 0},
-                    "requests": 0,
-                    "tokens": 0,
-                    "cost": 0.0,
-                    "last_error": "",
-                    "quota_remaining": None,
-                    "tone": status,
-                }
-            )
+    configured = db.execute("SELECT provider,model,active FROM platform_ai_providers").fetchall()
+    for source in configured:
+        provider, raw_model, active = source[0], source[1], source[2]
+        model = _canonical_provider_model(provider, raw_model)
+        if not active:
+            _disable_provider_rows(providers, provider)
+        _append_configured_provider(providers, provider, model, active)
 
 
 def _aggregate_rollups(rollups: list[dict[str, Any]]) -> dict[str, Any]:

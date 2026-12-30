@@ -15,10 +15,7 @@ from services import ai_adaptive_store as store
 logger = logging.getLogger(__name__)
 
 
-def process_one() -> bool:
-    """Durable claim; no SMTP inside the database transaction or public request."""
-    now = time.time()
-    store.maintain(now)
+def _claim_alert(now: float):
     with store.transaction() as db:
         # SMTP can accept before a process dies: do not blindly redeliver expired leases.
         db.execute(
@@ -30,7 +27,7 @@ def process_one() -> bool:
             (now,),
         ).fetchone()
         if row is None:
-            return False
+            return None
         task = dict(row)
         db.execute(
             "UPDATE ai_router_alerts SET status='processing',attempts=attempts+1,lease_until=? WHERE id=?",
@@ -43,11 +40,12 @@ def process_one() -> bool:
         ).fetchone()
         selection = store.state(db, "selection")
         runtime = store.state(db, task["scope"])
+    latest_values = (latest[0], latest[1]) if latest else None
+    return task, cfg, latest_values, selection, runtime
+
+
+def _alert_text(task, cfg, latest, selection, runtime, now: float) -> tuple[str, str, str]:
     level = task["severity"]
-    if level not in cfg["alerts"]:
-        with store.transaction() as db:
-            db.execute("UPDATE ai_router_alerts SET status='cancelled' WHERE id=?", (task["id"],))
-        return True
     # Everything below is selected metadata, never exception text or conversation content.
     moment = datetime.fromtimestamp(now, ZoneInfo("America/Argentina/Buenos_Aires")).strftime(
         "%d/%m/%Y %H:%M %Z"
@@ -65,7 +63,7 @@ def process_one() -> bool:
         "tool_runtime": "Fallos internos recurrentes al ejecutar herramientas",
     }
     reason = reason_labels.get(task["reason"], "Incidencia interna del asistente")
-    provider, model = (latest[0], latest[1]) if latest else ("Servicio general", "Todos")
+    provider, model = latest if latest else ("Servicio general", "Todos")
     alternative = (
         selection.get("provider", "Ninguno")
         if task["reason"] != "all_unavailable" or level == "RECUPERACION"
@@ -92,11 +90,55 @@ def process_one() -> bool:
         f"Proveedor alternativo: {alternative}\nIntervención manual: {'requerida' if intervention else 'no requerida inicialmente'}\n"
         f"Próxima comprobación: {check}\nIncidente: {task['incident_id']}\nPanel: {panel} (requiere autenticación)\n"
     )
+    return level, text, cfg["alert_email"]
+
+
+def _finish_delivery(task, level: str, sent: bool) -> None:
+    with store.transaction() as db:
+        attempts = task["attempts"] + 1
+        status = "sent" if sent else "failed" if attempts >= 5 else "queued"
+        db.execute(
+            "UPDATE ai_router_alerts SET status=?,available=?,lease_until=0 WHERE id=? AND status='processing'",
+            (status, time.time() + min(3600, 60 * 2**attempts), task["id"]),
+        )
+        if not sent or level == "RECUPERACION":
+            return
+        # Resolve/delivery can race. Queue recovery only after successful delivery.
+        current = db.execute(
+            "SELECT resolved FROM ai_router_incidents WHERE id=?", (task["incident_id"],)
+        ).fetchone()
+        if current and current[0] is not None:
+            import uuid
+
+            db.execute(
+                "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
+                (uuid.uuid4().hex, task["incident_id"], "RECUPERACION", time.time()),
+            )
+
+
+def _cancel_disabled_alert(task_id: str) -> None:
+    with store.transaction() as db:
+        db.execute("UPDATE ai_router_alerts SET status='cancelled' WHERE id=?", (task_id,))
+
+
+def process_one() -> bool:
+    """Durable claim; no SMTP inside the database transaction or public request."""
+    now = time.time()
+    store.maintain(now)
+    snapshot = _claim_alert(now)
+    if snapshot is None:
+        return False
+    task, cfg, latest, selection, runtime = snapshot
+    level = task["severity"]
+    if level not in cfg["alerts"]:
+        _cancel_disabled_alert(task["id"])
+        return True
+    _, text, recipient = _alert_text(task, cfg, latest, selection, runtime, now)
     from services.notifications import _send_email
 
     try:
         sent, _reason = _send_email(
-            cfg["alert_email"],
+            recipient,
             f"[TurnoBot] {level} — Estado del servicio de IA",
             "<pre>" + escape(text) + "</pre>",
             text,
@@ -105,23 +147,5 @@ def process_one() -> bool:
     except Exception:
         logger.warning("ai_alert_delivery_failed")
         sent = False
-    with store.transaction() as db:
-        attempts = task["attempts"] + 1
-        status = "sent" if sent else "failed" if attempts >= 5 else "queued"
-        db.execute(
-            "UPDATE ai_router_alerts SET status=?,available=?,lease_until=0 WHERE id=? AND status='processing'",
-            (status, time.time() + min(3600, 60 * 2**attempts), task["id"]),
-        )
-        if sent and level != "RECUPERACION":
-            # Resolve/delivery can race. Queue recovery only after successful delivery.
-            current = db.execute(
-                "SELECT resolved FROM ai_router_incidents WHERE id=?", (task["incident_id"],)
-            ).fetchone()
-            if current and current[0] is not None:
-                import uuid
-
-                db.execute(
-                    "INSERT INTO ai_router_alerts(id,incident_id,severity,available) VALUES (?,?,?,?) ON CONFLICT(incident_id,severity) DO NOTHING",
-                    (uuid.uuid4().hex, task["incident_id"], "RECUPERACION", time.time()),
-                )
+    _finish_delivery(task, level, sent)
     return True

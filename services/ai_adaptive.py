@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -22,139 +23,173 @@ from services.ai_providers.base import ProviderError, classify_provider_error
 from services.ai_request_budget import request_budget, single_attempt, within_budget
 
 logger = logging.getLogger(__name__)
+GEMINI_FLASH_MODEL = "gemini-3.5-flash"
+GEMINI_FLASH_LITE_MODEL = "gemini-3.5-flash-lite"
+
+
+def _tool_contract(config: Any) -> tuple[set[str], dict[str, dict[str, Any]]]:
+    declared: set[str] = set()
+    schemas: dict[str, dict[str, Any]] = {}
+    for tool in getattr(config, "tools", []) or []:
+        for declaration in getattr(tool, "function_declarations", []) or []:
+            declared.add(declaration.name)
+            schemas[declaration.name] = getattr(declaration, "parameters_json_schema", None) or {}
+    return declared, schemas
+
+
+def _valid_function_call(call: Any, declared: set[str], schemas: dict[str, dict[str, Any]]) -> bool:
+    if call.name not in declared or not isinstance(call.args, dict):
+        return False
+    required = schemas[call.name].get("required", [])
+    # The local executor rejects mutations without the management token. This is
+    # a business rejection, not malformed provider output or a circuit failure.
+    local_authorization = (
+        {"management_token"} if call.name in {"cancelar_turno", "reprogramar_turno"} else set()
+    )
+    return not any(key not in call.args and key not in local_authorization for key in required)
+
+
+def _valid_response_parts(
+    parts: list[Any], declared: set[str], schemas: dict[str, dict[str, Any]]
+) -> bool:
+    found = False
+    for part in parts:
+        if getattr(part, "thought", False) is True:
+            continue
+        call = getattr(part, "function_call", None)
+        if call is not None:
+            if not _valid_function_call(call, declared, schemas):
+                return False
+            found = True
+            continue
+        if isinstance(getattr(part, "text", None), str) and part.text.strip():
+            found = True
+    return found
 
 
 def valid_response(response: Any, config: Any) -> bool:
     """Validate transport-independent text/tool protocol, never business outcomes."""
-    declared = {
-        d.name
-        for t in getattr(config, "tools", []) or []
-        for d in getattr(t, "function_declarations", []) or []
-    }
-    schemas = {
-        d.name: getattr(d, "parameters_json_schema", None) or {}
-        for t in getattr(config, "tools", []) or []
-        for d in getattr(t, "function_declarations", []) or []
-    }
+    declared, schemas = _tool_contract(config)
     try:
         candidates = response.candidates or []
         if not candidates:
             return isinstance(getattr(response, "text", None), str) and bool(response.text.strip())
         parts = candidates[0].content.parts or []
-        found = False
-        for part in parts:
-            if getattr(part, "thought", False) is True:
-                continue
-            call = getattr(part, "function_call", None)
-            if call is not None:
-                if call.name not in declared or not isinstance(call.args, dict):
-                    return False
-                required = schemas[call.name].get("required", [])
-                # Missing authorization is resolved by the local executor, which
-                # refuses mutations without the token. It is a business rejection,
-                # not a malformed provider protocol or a reason to open a circuit.
-                local_authorization = (
-                    {"management_token"}
-                    if call.name in {"cancelar_turno", "reprogramar_turno"}
-                    else set()
-                )
-                if any(key not in call.args and key not in local_authorization for key in required):
-                    return False
-                found = True
-            elif isinstance(getattr(part, "text", None), str) and part.text.strip():
-                found = True
-        return found
+        return _valid_response_parts(parts, declared, schemas)
     except (AttributeError, TypeError, ValueError):
         return False
+
+
+def _requires_default_migration(items: list[dict[str, Any]]) -> bool:
+    priorities = {item["provider"]: item["priority"] for item in items}
+    models = {item["provider"]: item.get("model") for item in items}
+    return (
+        priorities.get("gemini") == 1
+        and priorities.get("groq") == 2
+        and models.get("gemini") in (None, "", GEMINI_FLASH_MODEL)
+        and models.get("groq") == "openai/gpt-oss-120b"
+    )
+
+
+def _set_default_model(item: dict[str, Any]) -> None:
+    provider = item["provider"]
+    if not item.get("model") and provider != "gemini":
+        defaults = {
+            "groq": "openai/gpt-oss-120b",
+            "openrouter": "openrouter/free",
+            "cerebras": "llama3.1-8b",
+        }
+        item["model"] = os.getenv(provider.upper() + "_MODEL", defaults.get(provider, ""))
+    if provider == "gemini" and not item.get("model"):
+        item["model"] = os.getenv("AI_MODEL", GEMINI_FLASH_LITE_MODEL)
+    if provider == "gemini" and item.get("model") == GEMINI_FLASH_MODEL:
+        item["model"] = GEMINI_FLASH_LITE_MODEL
+
+
+def _apply_entry_options(item: dict[str, Any], migrate: bool) -> None:
+    provider = item["provider"]
+    item["options"] = {
+        "priority": INITIAL_PRIORITY.get(provider, 999)
+        if migrate or item.get("legacy")
+        else item["priority"],
+        "tools": True,
+        "authorized": True,
+        "enabled": True,
+    }
+    if provider == "gemini" and item.get("model") == GEMINI_FLASH_LITE_MODEL:
+        item["options"].update(rpm=15, tpm=250000, rpd=500)
+
+
+def _configured_entry(item: dict[str, Any], migrate: bool) -> None:
+    _set_default_model(item)
+    _apply_entry_options(item, migrate)
+
+
+def _saved_model_variant(row: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **base,
+        "model": row["model"],
+        "options": {
+            **{
+                key: value
+                for key, value in base["options"].items()
+                if key not in {"rpm", "rpd", "tpm"}
+            },
+            **MODEL_LIMITS.get(effective_model(row["model"]), {}),
+            **json.loads(row["document"]),
+        },
+    }
+
+
+def _merge_saved_models(result: list[dict[str, Any]], models: list[dict[str, Any]]) -> None:
+    for row in models:
+        base = next(
+            (
+                item
+                for item in result
+                if item["provider"] == row["provider"]
+                and (row["credential_id"] is None or item.get("id") == row["credential_id"])
+            ),
+            None,
+        )
+        if base is None:
+            continue
+        matching = next(
+            (
+                item
+                for item in result
+                if item["provider"] == row["provider"] and item["model"] == row["model"]
+            ),
+            None,
+        )
+        variant = _saved_model_variant(row, base)
+        if matching:
+            result.remove(matching)
+        result.append(variant)
+
+
+def _is_routable(item: dict[str, Any]) -> bool:
+    options = item["options"]
+    if not options.get("enabled") or not options.get("authorized"):
+        return False
+    active_model = effective_model(item["model"] or "")
+    return active_model not in INACTIVE_MODELS or options.get("approved", False)
 
 
 def entries(router: Any) -> list[dict[str, Any]]:
     # Provider enablement/rotation must propagate across workers, not only the UI process.
     router.clear_cache()
     result = router._build_provider_list()
-    priorities = {p["provider"]: p["priority"] for p in result}
-    configured_models = {p["provider"]: p.get("model") for p in result}
-    migrate = (
-        priorities.get("gemini") == 1
-        and priorities.get("groq") == 2
-        and configured_models.get("gemini") in (None, "", "gemini-3.5-flash")
-        and configured_models.get("groq") == "openai/gpt-oss-120b"
-    )
+    migrate = _requires_default_migration(result)
     for item in result:
-        if not item.get("model") and item["provider"] != "gemini":
-            defaults = {
-                "groq": "openai/gpt-oss-120b",
-                "openrouter": "openrouter/free",
-                "cerebras": "llama3.1-8b",
-            }
-            item["model"] = os.getenv(
-                item["provider"].upper() + "_MODEL", defaults.get(item["provider"], "")
-            )
-        # Only the obsolete shipped default is transitioned; custom model IDs survive.
-        if item["provider"] == "gemini" and not item.get("model"):
-            item["model"] = os.getenv("AI_MODEL", "gemini-3.5-flash-lite")
-        if item["provider"] == "gemini" and item.get("model") == "gemini-3.5-flash":
-            item["model"] = "gemini-3.5-flash-lite"
-        item["options"] = {
-            "priority": INITIAL_PRIORITY.get(item["provider"], 999)
-            if migrate or item.get("legacy")
-            else item["priority"],
-            "tools": True,
-            "authorized": True,
-            "enabled": True,
-        }
-        if item["provider"] == "gemini":
-            item["options"].update(rpm=15, tpm=250000, rpd=500) if item[
-                "model"
-            ] == "gemini-3.5-flash-lite" else None
+        _configured_entry(item, migrate)
     db = get_connection()
     try:
         models = [dict(r) for r in db.execute("SELECT * FROM ai_router_models").fetchall()]
     finally:
         db.close()
-    import json
-
-    for row in models:
-        base = next(
-            (
-                p
-                for p in result
-                if p["provider"] == row["provider"]
-                and (row["credential_id"] is None or p.get("id") == row["credential_id"])
-            ),
-            None,
-        )
-        if base:
-            matching = next(
-                (
-                    p
-                    for p in result
-                    if p["provider"] == row["provider"] and p["model"] == row["model"]
-                ),
-                None,
-            )
-            variant = {
-                **base,
-                "model": row["model"],
-                "options": {
-                    **{k: v for k, v in base["options"].items() if k not in {"rpm", "rpd", "tpm"}},
-                    **MODEL_LIMITS.get(effective_model(row["model"]), {}),
-                    **json.loads(row["document"]),
-                },
-            }
-            if matching:
-                result.remove(matching)
-            result.append(variant)
-    return [
-        p
-        for p in result
-        if p["options"].get("enabled")
-        and p["options"].get("authorized")
-        and (
-            effective_model(p["model"] or "") not in INACTIVE_MODELS
-            or p["options"].get("approved", False)
-        )
-    ]
+    _merge_saved_models(result, models)
+    return [item for item in result if _is_routable(item)]
 
 
 def ranking(
@@ -240,15 +275,12 @@ def selection_reason(
 ) -> str:
     if attempts:
         return "fallback"
-    reason = (
-        "reevaluation"
-        if entry.get("reevaluation")
-        else (
-            "cold_start"
-            if entry["metrics"]["count"] < cfg["minimum_samples"]
-            else cfg["mode"] + "_score"
-        )
-    )
+    if entry.get("reevaluation"):
+        reason = "reevaluation"
+    elif entry["metrics"]["count"] < cfg["minimum_samples"]:
+        reason = "cold_start"
+    else:
+        reason = cfg["mode"] + "_score"
     return "switch_" + reason if incumbent and entry["scope"] != incumbent else reason
 
 

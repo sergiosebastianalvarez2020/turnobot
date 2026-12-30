@@ -1,0 +1,289 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Cargo #{{ charge.id }} - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<div class="sa-page-head">
+    <div>
+        <h1 class="sa-h1">Cargo #{{ charge.id }}</h1>
+        <p class="sa-subtitle">
+            {{ charge.business_name }} (/b/{{ charge.business_slug }}) &middot; {{ charge.charge_type_label }}
+            &middot; <span class="sa-pill sa-pill-{{ charge.status }}">{{ charge.status_label }}</span>
+            {% if charge.is_overdue %}<span class="sa-pill sa-pill-void">Vencido</span>{% endif %}
+        </p>
+    </div>
+    <div class="sa-actions">
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_negocios_detalle', business_id=charge.business_id) }}">Ver comercio</a>
+        <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=charge.business_id) }}">Cobros del comercio</a>
+    </div>
+</div>
+
+<section class="sa-card" aria-labelledby="resumen-cargo-heading">
+    <h2 class="sa-card-title" id="resumen-cargo-heading">Resumen del cargo</h2>
+    <dl class="sa-detail-grid">
+        <div><dt>Importe original</dt><dd>{{ charge.amount_formatted }}</dd></div>
+        <div><dt>Imputado</dt><dd>{{ charge.paid_applied_formatted }}</dd></div>
+        <div><dt>Condonado</dt><dd>{{ charge.written_off_formatted }}</dd></div>
+        <div><dt>Saldo pendiente</dt><dd>{{ charge.outstanding_formatted }}</dd></div>
+        <div><dt>Vencimiento (Argentina)</dt><dd>{{ format_datetime(charge.due_at) if charge.due_at else 'Sin vencimiento' }}</dd></div>
+        <div><dt>Estado de vencimiento</dt><dd>{{ charge.overdue_label }}</dd></div>
+        <div><dt>Tipo de cargo</dt><dd>{{ charge.charge_type_label }}</dd></div>
+        <div><dt>Estado</dt><dd>{{ charge.status_label }}</dd></div>
+        <div><dt>Periodo (Argentina)</dt><dd>{% if charge.period_start %}{{ format_datetime(charge.period_start, date_only=true) }} &rarr; {{ format_datetime(charge.period_end, date_only=true) }}{% else %}Sin periodo{% endif %}</dd></div>
+        <div><dt>Servicio desde</dt><dd>{{ format_datetime(charge.service_started_at, date_only=true) if charge.service_started_at else 'No aplica' }}</dd></div>
+        <div><dt>Creado</dt><dd>{{ format_datetime(charge.created_at) if charge.created_at else 'Sin registro' }}</dd></div>
+        <div><dt>Creado por</dt><dd>{{ charge.created_by_email or 'Sin registro' }}</dd></div>
+        <div><dt>Motivo</dt><dd>{{ charge.reason or 'Sin motivo' }}</dd></div>
+        <div><dt>Suscripci&oacute;n</dt><dd>{% if charge.subscription %}<a href="{{ url_for('superadmin_subscription_detail', subscription_id=charge.subscription.id) }}">#{{ charge.subscription.id }} &middot; {{ charge.subscription.plan_name_snapshot }}</a>{% else %}Sin suscripci&oacute;n{% endif %}</dd></div>
+        {% if charge.status == 'void' %}
+        <div><dt>Anulado</dt><dd>{{ format_datetime(charge.voided_at) if charge.voided_at else 'Sin registro' }}</dd></div>
+        <div><dt>Motivo de anulaci&oacute;n</dt><dd>{{ charge.void_reason or 'Sin motivo' }}</dd></div>
+        {% endif %}
+    </dl>
+</section>
+
+<section class="sa-card" aria-labelledby="snapshot-heading">
+    <h2 class="sa-card-title" id="snapshot-heading">Snapshot contractual</h2>
+    <dl class="sa-detail-grid">
+        <div><dt>Plan / versi&oacute;n</dt><dd>{{ charge.plan_code_snapshot or 'No aplica' }} &middot; {{ charge.plan_name_snapshot or 'Sin plan' }} v{{ charge.version_number_snapshot if charge.version_number_snapshot is not none else '-' }}</dd></div>
+        <div><dt>Periodicidad</dt><dd>{{ charge.billing_period or 'No aplica' }}</dd></div>
+        <div><dt>Evento contractual</dt><dd>{{ charge.source_subscription_event_id if charge.source_subscription_event_id else 'No aplica' }}</dd></div>
+        <div><dt>Moneda</dt><dd>{{ charge.currency }}</dd></div>
+    </dl>
+    {% if charge.source_snapshot %}
+    <details class="sa-details">
+        <summary>Ver snapshot de origen</summary>
+        <div class="sa-details-body">
+            <dl class="sa-detail-grid">
+                {% for key, value in charge.source_snapshot.items() %}
+                <div><dt>{{ key }}</dt><dd>{{ value }}</dd></div>
+                {% endfor %}
+            </dl>
+        </div>
+    </details>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="acciones-cargo-heading">
+    <h2 class="sa-card-title" id="acciones-cargo-heading">Acciones sobre el cargo</h2>
+    {% if charge.status in ('pending', 'partial') and charge.outstanding_cents > 0 %}
+    <form method="POST" action="{{ url_for('superadmin_billing_extend_due', charge_id=charge.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-vencimiento">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field">
+            <label for="charge-new-due">Nuevo vencimiento</label>
+            <input type="datetime-local" id="charge-new-due" name="new_due_at" value="{{ billing_datetime_local(charge.due_at) if charge.due_at else default_due_at }}" required>
+        </div>
+        <div class="sa-field">
+            <label for="charge-due-reason">Motivo de la pr&oacute;rroga</label>
+            <input type="text" id="charge-due-reason" name="reason" required minlength="3" maxlength="300">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-secondary">Actualizar vencimiento</button>
+        </div>
+    </form>
+    {% endif %}
+
+    {% if charge.status in ('pending', 'partial') and charge.outstanding_cents > 0 %}
+    <form method="POST" action="{{ url_for('superadmin_billing_write_off', charge_id=charge.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-condonacion">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field">
+            <label for="charge-writeoff-amount">Importe a condonar (ARS)</label>
+            <input type="text" id="charge-writeoff-amount" name="amount_ars" inputmode="decimal" required placeholder="Ej: 1500.00">
+        </div>
+        <div class="sa-field">
+            <label for="charge-writeoff-reason">Motivo de la condonaci&oacute;n</label>
+            <input type="text" id="charge-writeoff-reason" name="reason" required minlength="3" maxlength="300">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-secondary">Condonar saldo</button>
+        </div>
+    </form>
+    {% endif %}
+
+    {% if charge.status not in ('void', 'paid', 'settled', 'written_off') or (charge.allocations|length == 0 and charge.adjustments|length == 0) %}
+    <form method="POST" action="{{ url_for('superadmin_billing_void_charge', charge_id=charge.id) }}" class="sa-grid sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-anulacion">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <div class="sa-field sa-field-wide">
+            <label for="charge-void-reason">Motivo de la anulaci&oacute;n</label>
+            <input type="text" id="charge-void-reason" name="reason" required minlength="3" maxlength="300">
+        </div>
+        <div class="sa-actions sa-actions-end">
+            <button type="submit" class="sa-btn sa-btn-danger">Anular cargo</button>
+        </div>
+    </form>
+    <p class="sa-note">Solo puede anularse un cargo sin pagos ni condonaciones. Si tiene un pago pendiente asignado, primero rechace o retire el pago.</p>
+    {% endif %}
+
+    {% if charge.status != 'void' and charge.outstanding_cents > 0 %}
+    <form method="POST" action="{{ url_for('superadmin_billing_register_confirm_payment') }}" class="sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="business_id" value="{{ charge.business_id }}">
+        <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-pago-cargo">
+        <input type="hidden" name="next" value="{{ request.full_path }}">
+        <fieldset class="sa-fieldset">
+            <legend>Registrar pago asignado a este cargo</legend>
+            <div class="sa-grid">
+                <div class="sa-field">
+                    <label for="charge-pay-amount">Importe ARS</label>
+                    <input type="text" id="charge-pay-amount" name="amount_ars" inputmode="decimal" required placeholder="Ej: 10000.00">
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-method">M&eacute;todo</label>
+                    <select id="charge-pay-method" name="method" required>
+                        <option value="">Seleccionar m&eacute;todo</option>
+                        {% for key, label in payment_methods.items() %}
+                        <option value="{{ key }}">{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-charge">Cargo a imputar</label>
+                    <select id="charge-pay-charge" name="charge_id">
+                        <option value="{{ charge.id }}" selected>#{{ charge.id }} &middot; saldo {{ charge.outstanding_formatted }}</option>
+                        {% for c in open_charges if c.id != charge.id %}
+                        <option value="{{ c.id }}">#{{ c.id }} &middot; {{ c.charge_type_label }} &middot; saldo {{ c.outstanding_formatted }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-allocation">Importe a imputar (opcional)</label>
+                    <input type="text" id="charge-pay-allocation" name="allocation_amount" inputmode="decimal" placeholder="Se imputa el m&iacute;nimo entre pago y saldo">
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-paid-at">Fecha y hora del pago (opcional)</label>
+                    <input type="datetime-local" id="charge-pay-paid-at" name="paid_at">
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-reference">Referencia externa (opcional)</label>
+                    <input type="text" id="charge-pay-reference" name="external_reference" maxlength="120">
+                </div>
+                <div class="sa-field">
+                    <label for="charge-pay-notes">Notas internas (opcional)</label>
+                    <input type="text" id="charge-pay-notes" name="notes" maxlength="500">
+                </div>
+            </div>
+            <label class="sa-check">
+                <input type="checkbox" name="duplicate_acknowledged" value="1">
+                <span>Reconozco que el pago puede coincidir con otro registro y deseo continuar</span>
+            </label>
+            <div class="sa-field">
+                <label for="charge-pay-dup-reason">Motivo del reconocimiento (obligatorio si marca la casilla)</label>
+                <input type="text" id="charge-pay-dup-reason" name="duplicate_ack_reason" maxlength="300" minlength="3">
+            </div>
+        </fieldset>
+        <div class="sa-actions">
+            <button type="submit" class="sa-btn sa-btn-primary">Registrar y confirmar</button>
+            <button type="submit" class="sa-btn sa-btn-secondary" formaction="{{ url_for('superadmin_billing_register_payment') }}">Guardar como pendiente</button>
+        </div>
+    </form>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="asignaciones-heading">
+    <h2 class="sa-card-title" id="asignaciones-heading">Asignaciones de pagos ({{ charge.allocations|length }})</h2>
+    {% if charge.allocations %}
+    <div class="sa-table-wrap" role="region" aria-label="Tabla de pagos asignados al cargo; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Pagos asignados al cargo #{{ charge.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Pago</th>
+                    <th scope="col">M&eacute;todo</th>
+                    <th scope="col">Fecha del pago</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Estado del pago</th>
+                    <th scope="col">Referencia</th>
+                    <th scope="col">Registrado</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for a in charge.allocations %}
+                <tr>
+                    <td><a href="{{ url_for('superadmin_billing_payment_detail', payment_id=a.payment_id) }}">#{{ a.payment_id }}</a></td>
+                    <td>{{ payment_methods.get(a.payment_method, a.payment_method) }}</td>
+                    <td>{{ format_datetime(a.payment_paid_at) if a.payment_paid_at else '-' }}</td>
+                    <td>{{ a.amount_formatted }}</td>
+                    <td><span class="sa-pill sa-pill-{{ a.payment_status }}">{{ payment_statuses.get(a.payment_status, a.payment_status) }}</span></td>
+                    <td>{{ a.payment_reference or '-' }}</td>
+                    <td>{{ a.created_at or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">Sin pagos asignados.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="ajustes-heading">
+    <h2 class="sa-card-title" id="ajustes-heading">Ajustes y condonaciones ({{ charge.adjustments|length }})</h2>
+    {% if charge.adjustments %}
+    <div class="sa-table-wrap" role="region" aria-label="Historial del cargo; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Condonaciones del cargo #{{ charge.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Tipo</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Actor</th>
+                    <th scope="col">Fecha</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for adj in charge.adjustments %}
+                <tr>
+                    <td>{{ 'Condonaci&oacute;n'|safe if adj.kind == 'write_off' else adj.kind }}</td>
+                    <td>{{ adj.amount_formatted }}</td>
+                    <td>{{ adj.reason }}</td>
+                    <td>{{ adj.actor_email or '-' }}</td>
+                    <td>{{ adj.created_at or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">Sin ajustes registrados.</p>
+    {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="eventos-cargo-heading">
+    <h2 class="sa-card-title" id="eventos-cargo-heading">Historial de eventos ({{ charge.events|length }})</h2>
+    {% if charge.events %}
+    <div class="sa-table-wrap" role="region" aria-label="Historial de eventos del cargo; desplazamiento horizontal disponible" tabindex="0">
+        <table class="sa-table">
+            <caption class="sa-sr-only">Eventos financieros del cargo #{{ charge.id }}</caption>
+            <thead>
+                <tr>
+                    <th scope="col">Evento</th>
+                    <th scope="col">Ocurrido</th>
+                    <th scope="col">Importe</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Actor</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for e in charge.events %}
+                <tr>
+                    <td>{{ e.event_type_label }}</td>
+                    <td>{{ e.occurred_at or '-' }}</td>
+                    <td>{{ e.amount_formatted or '-' }}</td>
+                    <td>{{ e.reason or '-' }}</td>
+                    <td>{{ e.actor_email or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="sa-muted">Sin eventos registrados.</p>
+    {% endif %}
+    <p class="sa-actions"><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_billing', business_id=charge.business_id) }}">Volver a cobros del comercio</a></p>
+</section>
+{% endblock %}
