@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from collections import defaultdict
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -81,16 +82,17 @@ def _rules(conn: Any, business_id: int) -> tuple[ExceptionRule, ...]:
     rows = conn.execute(
         "SELECT * FROM billing_notice_rules WHERE business_id = ?", (business_id,)
     ).fetchall()
-    return tuple(
-        ExceptionRule(
-            starts_at=_parse(r["starts_at"]),
-            ends_at=_parse(r["ends_at"]) if r["ends_at"] else None,
-            charge_id=r["charge_id"],
-            protect_suspension=bool(r["protect_suspension"]),
-            suppress_notices=bool(r["suppress_notices"]),
-            extended_due_at=_parse(r["extended_due_at"]) if r["extended_due_at"] else None,
-        )
-        for r in rows
+    return tuple(_rule_from_row(row) for row in rows)
+
+
+def _rule_from_row(row: Any) -> ExceptionRule:
+    return ExceptionRule(
+        starts_at=_parse(row["starts_at"]),
+        ends_at=_parse(row["ends_at"]) if row["ends_at"] else None,
+        charge_id=row["charge_id"],
+        protect_suspension=bool(row["protect_suspension"]),
+        suppress_notices=bool(row["suppress_notices"]),
+        extended_due_at=_parse(row["extended_due_at"]) if row["extended_due_at"] else None,
     )
 
 
@@ -267,12 +269,15 @@ def plan_panel_notices(business_id: int, now: datetime) -> int:
 
 
 def _financial_label(
-    conn: Any, business_id: int, decision: Decision, summary: dict[str, Any], now: datetime
+    active_hold: bool,
+    policy: NoticePolicy,
+    decision: Decision,
+    summary: dict[str, Any],
+    now: datetime,
 ) -> str:
-    hold = conn.execute(HOLD_LOOKUP_SQL, (business_id,)).fetchone()
-    if hold and hold["active"]:
+    if active_hold:
         return "Suspendido"
-    grace = timedelta(days=_policy(conn).grace_days)
+    grace = timedelta(days=policy.grace_days)
     due_dates = {n.due_at for n in decision.notices if n.due_at <= now}
     if any(now >= due + grace for due in due_dates):
         return "Moroso"
@@ -281,6 +286,155 @@ def _financial_label(
     if summary["overdue_cents"]:
         return "En gracia"
     return "Por vencer" if summary["outstanding_cents"] else "Sin cargos pendientes"
+
+
+def _panel_grouped_rows(conn: Any, sql: str, ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    placeholders = ", ".join("?" for _ in ids)
+    rows = conn.execute(sql.format(ids=placeholders), tuple(ids)).fetchall()
+    grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[int(row["business_id"])].append(dict(row))
+    return grouped
+
+
+def _panel_financial_rows(conn: Any, ids: list[int]) -> dict[str, Any]:
+    charges = _panel_grouped_rows(
+        conn,
+        "SELECT business_id, id, amount_cents, status, due_at FROM billing_charges "
+        "WHERE business_id IN ({ids}) ORDER BY id ASC",
+        ids,
+    )
+    allocations = _panel_grouped_rows(
+        conn,
+        "SELECT a.business_id, a.charge_id, SUM(a.amount_cents) AS applied_cents "
+        "FROM billing_payment_allocations a JOIN billing_payments p ON p.id = a.payment_id "
+        "AND p.business_id = a.business_id WHERE a.business_id IN ({ids}) "
+        "AND p.status = 'confirmed' GROUP BY a.business_id, a.charge_id",
+        ids,
+    )
+    adjustments = _panel_grouped_rows(
+        conn,
+        "SELECT business_id, charge_id, SUM(amount_cents) AS written_cents "
+        "FROM billing_charge_adjustments WHERE business_id IN ({ids}) "
+        "GROUP BY business_id, charge_id",
+        ids,
+    )
+    payments = _panel_grouped_rows(
+        conn,
+        "SELECT p.business_id, p.id, p.amount_cents, p.status, p.confirmed_at, "
+        "COALESCE(SUM(a.amount_cents), 0) AS allocated_cents "
+        "FROM billing_payments p LEFT JOIN billing_payment_allocations a "
+        "ON a.business_id = p.business_id AND a.payment_id = p.id "
+        "WHERE p.business_id IN ({ids}) "
+        "GROUP BY p.business_id, p.id, p.amount_cents, p.status, p.confirmed_at "
+        "ORDER BY p.id ASC",
+        ids,
+    )
+    subscriptions = _panel_grouped_rows(
+        conn,
+        "SELECT business_id, id, plan_code_snapshot, plan_name_snapshot, plan_version_id, "
+        "commercial_status, operational_status FROM ("
+        "SELECT business_id, id, plan_code_snapshot, plan_name_snapshot, plan_version_id, "
+        "commercial_status, operational_status, "
+        "ROW_NUMBER() OVER (PARTITION BY business_id ORDER BY id DESC) AS ordinal "
+        "FROM business_subscriptions WHERE business_id IN ({ids}) "
+        "AND commercial_status != 'canceled') latest WHERE ordinal = 1",
+        ids,
+    )
+    holds = _panel_grouped_rows(
+        conn,
+        "SELECT business_id, active, origin FROM billing_financial_holds "
+        "WHERE business_id IN ({ids})",
+        ids,
+    )
+    rules = _panel_grouped_rows(
+        conn, "SELECT * FROM billing_notice_rules WHERE business_id IN ({ids})", ids
+    )
+    return {
+        "charges": charges,
+        "allocations": allocations,
+        "adjustments": adjustments,
+        "payments": payments,
+        "subscriptions": subscriptions,
+        "holds": holds,
+        "rules": rules,
+    }
+
+
+def _panel_business_row(
+    business: Any, data: dict[str, Any], policy: NoticePolicy, now: datetime
+) -> dict[str, Any]:
+    business_id = int(business["id"])
+    charges = data["charges"].get(business_id, [])
+    payments = data["payments"].get(business_id, [])
+    applied = {
+        int(row["charge_id"]): int(row["applied_cents"] or 0)
+        for row in data["allocations"].get(business_id, [])
+    }
+    written = {
+        int(row["charge_id"]): int(row["written_cents"] or 0)
+        for row in data["adjustments"].get(business_id, [])
+    }
+    totals = billing._aggregate_current_charges(charges, applied, written, now)
+    sub_rows = data["subscriptions"].get(business_id, [])
+    sub = sub_rows[0] if sub_rows else None
+    snapshot = {
+        "subscription_id": int(sub["id"]) if sub else None,
+        "plan_code": sub["plan_code_snapshot"] if sub else None,
+        "plan_name": sub["plan_name_snapshot"] if sub else None,
+        "plan_version_id": sub["plan_version_id"] if sub else None,
+        "commercial_status": sub["commercial_status"] if sub else None,
+    }
+    summary = billing._summary_from_current_rows(
+        business_id,
+        now,
+        now,
+        snapshot,
+        (totals, charges),
+        (billing._aggregate_current_payments(payments), payments),
+    )
+    obligations = tuple(
+        Obligation(
+            int(charge["id"]),
+            _parse(charge["due_at"]),
+            max(
+                0,
+                int(charge["amount_cents"])
+                - applied.get(int(charge["id"]), 0)
+                - written.get(int(charge["id"]), 0),
+            ),
+        )
+        for charge in charges
+        if charge["status"] != "void"
+        and int(charge["amount_cents"])
+        > applied.get(int(charge["id"]), 0) + written.get(int(charge["id"]), 0)
+    )
+    hold_rows = data["holds"].get(business_id, [])
+    hold = hold_rows[0] if hold_rows else None
+    decision = evaluate(
+        obligations,
+        tuple(_rule_from_row(rule) for rule in data["rules"].get(business_id, [])),
+        policy,
+        now,
+        financial_data_complete=bool(summary["ledger_complete"]),
+        pending_payment=bool(summary["counts"]["payments_pending"]),
+        financial_suspension=bool(hold and hold["active"]),
+        administrative_restriction=bool(
+            sub and sub["operational_status"] in ("restricted", "suspended")
+        ),
+    )
+    if decision.reactivate and hold and hold["origin"] == "manual":
+        decision = Decision(decision.notices, decision.suspend, False, "manual_hold")
+    return {
+        "id": business_id,
+        "name": business["name"],
+        "summary": summary,
+        "operational_status": sub["operational_status"] if sub else None,
+        "decision": decision,
+        "financial_label": _financial_label(
+            bool(hold and hold["active"]), policy, decision, summary, now
+        ),
+    }
 
 
 def panel_data(now: datetime, page: int = 1) -> dict[str, Any]:
@@ -294,27 +448,12 @@ def panel_data(now: datetime, page: int = 1) -> dict[str, Any]:
             "ORDER BY b.id LIMIT ? OFFSET ?",
             (51, (max(1, page) - 1) * 50),
         ).fetchall()
-        rows = []
-        for business in businesses[:50]:
-            business_id = int(business["id"])
-            summary = billing._current_summary(conn, business_id, now, now)
-            decision = _decision(conn, business_id, now)
-            sub = conn.execute(
-                "SELECT operational_status FROM business_subscriptions "
-                "WHERE business_id = ? AND commercial_status != 'canceled' ORDER BY id DESC LIMIT 1",
-                (business_id,),
-            ).fetchone()
-            rows.append(
-                {
-                    "id": business_id,
-                    "name": business["name"],
-                    "summary": summary,
-                    "operational_status": sub["operational_status"] if sub else None,
-                    "decision": decision,
-                    "financial_label": _financial_label(conn, business_id, decision, summary, now),
-                }
-            )
-        return {"rows": rows, "has_next": len(businesses) > 50, "policy": _policy(conn)}
+        policy = _policy(conn)
+        page_businesses = businesses[:50]
+        ids = [int(business["id"]) for business in page_businesses]
+        data = _panel_financial_rows(conn, ids) if ids else {}
+        rows = [_panel_business_row(business, data, policy, now) for business in page_businesses]
+        return {"rows": rows, "has_next": len(businesses) > 50, "policy": policy}
     finally:
         conn.close()
 

@@ -280,6 +280,64 @@ def _migration_version(name):
     return int(name.split("_")[0])
 
 
+def _sqlite_migration_statements(sql):
+    """Split a script without splitting semicolons inside trigger bodies."""
+    pending = ""
+    for character in sql:
+        pending += character
+        if sqlite3.complete_statement(pending):
+            if pending.strip():
+                yield pending
+            pending = ""
+    if pending.strip() and not pending.lstrip().startswith("--"):
+        raise ValueError("Migración SQLite incompleta")
+
+
+def _migration_control(statement):
+    leading = statement.lstrip()
+    while leading.startswith("--"):
+        leading = leading.partition("\n")[2].lstrip()
+    leading = re.sub(r"^/\*.*?\*/\s*", "", leading, flags=re.S)
+    normalized = leading.strip().rstrip(";").strip().upper()
+    if re.fullmatch(r"(?:BEGIN(?:\s+(?:IMMEDIATE|EXCLUSIVE|DEFERRED))?|COMMIT|END)", normalized):
+        return "transaction"
+    if re.fullmatch(r"PRAGMA\s+FOREIGN_KEYS\s*=\s*(?:ON|OFF|0|1)", normalized):
+        return "foreign_keys_off" if normalized.endswith(("OFF", "0")) else "foreign_keys_on"
+    if re.match(r"^(?:ROLLBACK|SAVEPOINT|RELEASE|ATTACH|DETACH)\b", normalized):
+        raise ValueError("Control transaccional no permitido en una migración SQLite")
+    return None
+
+
+def _apply_sqlite_migration(connection, sql, version, name):
+    statements = [
+        (statement, _migration_control(statement))
+        for statement in _sqlite_migration_statements(sql)
+    ]
+    foreign_keys = connection.execute("PRAGMA foreign_keys").fetchone()[0]
+    if any(kind == "foreign_keys_off" for _, kind in statements):
+        connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        # Another process may have committed this version while we waited for the write lock.
+        if version <= _get_current_version(connection):
+            connection.rollback()
+            return False
+        for statement, kind in statements:
+            if kind is None:
+                connection.execute(statement)
+        _set_version(connection, version)
+        connection.execute(
+            "INSERT INTO migration_log (version, name) VALUES (?, ?)", (version, name)
+        )
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.execute(f"PRAGMA foreign_keys = {'ON' if foreign_keys else 'OFF'}")
+
+
 def _ensure_migration_tables(connection):
     """Crea las tablas de control de versiones y auditoría si no existen."""
     connection.execute("""
@@ -318,8 +376,8 @@ def apply_migrations():
     Aplica migraciones pendientes en orden.
 
     Lee archivos .sql de migrations/ ordenados por nombre.
-    Cada archivo se ejecuta con executescript (auto-commit), como es necesario
-    porque algunos archivos contienen sus propios BEGIN/COMMIT.
+    Cada archivo, incluidos los que contienen BEGIN/COMMIT propios, se aplica
+    en una única transacción junto con su versión y auditoría.
 
     La versión registrada (schema_version) y la fila de auditoría (migration_log)
     se actualizan juntas y quedan en el mismo commit, de modo que un fallo no
@@ -333,8 +391,6 @@ def apply_migrations():
     try:
         _ensure_migration_tables(connection)
 
-        current_version = _get_current_version(connection)
-
         all_entries = os.listdir(str(MIGRATIONS_DIR))
         migration_files = sorted(
             MIGRATIONS_DIR / name
@@ -345,19 +401,21 @@ def apply_migrations():
         # Reconciliación: las migraciones ya aplicadas (versión <= actual) que
         # no tengan fila en el registro se registran retroactivamente. Así una
         # base preexistente queda completamente auditable desde el primer inicio.
-        for migration_file in migration_files:
-            version = _migration_version(migration_file.stem)
-            if version <= current_version:
-                exists = connection.execute(
-                    "SELECT 1 FROM migration_log WHERE version = ?", (version,)
-                ).fetchone()
-                if not exists:
-                    logger.info("Registrando migración ya aplicada %s...", migration_file.name)
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            current_version = _get_current_version(connection)
+            for migration_file in migration_files:
+                version = _migration_version(migration_file.stem)
+                if version <= current_version:
                     connection.execute(
-                        "INSERT INTO migration_log (version, name) VALUES (?, ?)",
+                        "INSERT INTO migration_log (version, name) VALUES (?, ?) "
+                        "ON CONFLICT(version) DO NOTHING",
                         (version, migration_file.name),
                     )
-        connection.commit()
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
 
         for migration_file in migration_files:
             version = _migration_version(migration_file.stem)
@@ -369,14 +427,8 @@ def apply_migrations():
             logger.info("Aplicando migración %s...", migration_file.name)
 
             try:
-                connection.executescript(sql)
-                _set_version(connection, version)
-                connection.execute(
-                    "INSERT INTO migration_log (version, name) VALUES (?, ?)",
-                    (version, migration_file.name),
-                )
-                connection.commit()
-                logger.info("Migración %s aplicada.", migration_file.name)
+                if _apply_sqlite_migration(connection, sql, version, migration_file.name):
+                    logger.info("Migración %s aplicada.", migration_file.name)
             except Exception as e:
                 connection.rollback()
                 logger.exception("ERROR en migración %s: %s", migration_file.name, e)
