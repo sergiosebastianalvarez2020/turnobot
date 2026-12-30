@@ -60,4 +60,30 @@
         </div>
     </form>
 </section>
+<section class="sa-card" aria-labelledby="instrucciones-heading">
+    <h2 class="sa-card-title" id="instrucciones-heading">Medios e instrucciones de pago</h2>
+    <p>Este texto se publica para todos los comercios con acceso a Mi suscripción. Vaciá el texto de un medio para retirarlo.</p>
+    {% for method, label in payment_methods.items() %}
+    <form method="post" action="{{ url_for('superadmin_billing_payment_instructions') }}" class="sa-form-block">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="method" value="{{ method }}">
+        <label for="instructions-{{ method }}">{{ label }}</label>
+        <textarea id="instructions-{{ method }}" name="instructions" maxlength="2000" rows="3">{{ payment_instructions.get(method, '') }}</textarea>
+        <button class="sa-btn sa-btn-primary" type="submit">Guardar {{ label }}</button>
+    </form>
+    {% endfor %}
+</section>
+<section class="sa-card" aria-labelledby="solicitudes-heading">
+    <h2 class="sa-card-title" id="solicitudes-heading">Solicitudes comerciales pendientes</h2>
+    {% for item in commercial_requests %}
+    <article class="sa-form-block">
+        <h3>{{ request_labels[item.request_kind] }} · {{ item.business_name }} (#{{ item.business_id }})</h3>
+        <p>{{ item.details or 'Sin detalle adicional.' }}</p>
+        <form method="post" action="{{ url_for('superadmin_billing_request_review', request_id=item.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="sa-btn sa-btn-secondary" type="submit">Marcar como revisada</button>
+        </form>
+    </article>
+    {% else %}<p>No hay solicitudes pendientes.</p>{% endfor %}
+</section>
 {% endblock %}

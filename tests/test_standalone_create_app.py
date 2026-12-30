@@ -143,6 +143,8 @@ for endpoint, args in (
     ("terms", {}),
     ("admin", {}),
     ("admin_slug", {"slug": "mi-negocio"}),
+    ("admin_subscription_portal", {}),
+    ("admin_subscription_portal_slug", {"slug": "mi-negocio"}),
 ):
     if endpoint in endpoints:
         with flask_app.test_request_context():
@@ -303,8 +305,8 @@ class StandaloneCreateAppTests(unittest.TestCase):
         # Identidad con el mapa de la fachada y con el contrato histórico
         self.assertEqual(payload["rules"], self._expectations["rules"])
         self.assertEqual(payload["endpoints"], self._expectations["endpoints"])
-        self.assertEqual(payload["rules"], 308)
-        self.assertEqual(payload["endpoints"], 269)
+        self.assertEqual(payload["rules"], 316)
+        self.assertEqual(payload["endpoints"], 277)
         # Fingerprint completo del conjunto de rutas
         self.assertTrue(payload["has_rule_fingerprint"])
 
@@ -319,6 +321,10 @@ class StandaloneCreateAppTests(unittest.TestCase):
         self.assertEqual(canonical["terms"], "/terminos")
         self.assertEqual(canonical["admin"], "/admin")
         self.assertEqual(canonical["admin_slug"], "/b/mi-negocio/admin")
+        self.assertEqual(canonical["admin_subscription_portal"], "/admin/suscripcion")
+        self.assertEqual(
+            canonical["admin_subscription_portal_slug"], "/b/mi-negocio/admin/suscripcion"
+        )
 
     def test_standalone_registers_expected_business_domain_routes(self):
         payload = self._run_probe()

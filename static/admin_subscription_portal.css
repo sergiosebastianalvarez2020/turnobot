@@ -1,0 +1,272 @@
+.subscription-portal {
+    margin: 0;
+    min-width: 0;
+    background: #f4f6f9;
+    color: #17212f;
+}
+
+.subscription-page {
+    box-sizing: border-box;
+    width: min(100%, 1040px);
+    margin: 0 auto;
+    padding: 20px clamp(16px, 4vw, 48px) 56px;
+}
+
+.subscription-topbar,
+.section-heading,
+.request-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.subscription-topbar {
+    min-height: 44px;
+    margin-bottom: 36px;
+}
+
+.subscription-back,
+.support-link,
+.request-actions a {
+    color: #173f7a;
+    font-weight: 700;
+    text-underline-offset: 3px;
+}
+
+.subscription-business {
+    color: #334155;
+    font-size: 0.95rem;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.subscription-intro {
+    margin-bottom: 24px;
+}
+
+.subscription-eyebrow {
+    margin: 0 0 6px;
+    color: #475569;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+}
+
+.subscription-intro h1,
+.subscription-card h2,
+.subscription-card h3 {
+    margin-top: 0;
+    color: #17212f;
+}
+
+.subscription-intro h1 {
+    margin-bottom: 8px;
+    font-size: clamp(1.8rem, 4vw, 2.4rem);
+    line-height: 1.15;
+}
+
+.subscription-intro > p:last-child,
+.subscription-card > p,
+.empty-contract p {
+    max-width: 70ch;
+    color: #435166;
+    line-height: 1.55;
+}
+
+.subscription-card {
+    min-width: 0;
+    margin-top: 16px;
+    padding: clamp(18px, 3vw, 28px);
+    border: 1px solid #d8e0ea;
+    border-radius: 16px;
+    background: #fff;
+    box-shadow: 0 5px 18px rgb(23 33 47 / 5%);
+}
+
+.section-heading {
+    align-items: flex-start;
+}
+
+.section-heading h2,
+.subscription-card h2 {
+    margin-bottom: 0;
+    font-size: clamp(1.2rem, 2.8vw, 1.5rem);
+}
+
+.subscription-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 5px 12px;
+    border: 1px solid #64748b;
+    border-radius: 999px;
+    background: #f1f5f9;
+    color: #263548;
+    font-size: 0.88rem;
+    font-weight: 700;
+}
+
+.status-active { border-color: #167447; background: #e8f6ee; color: #145c39; }
+.status-trialing { border-color: #1d5c91; background: #eaf4fc; color: #174b76; }
+.status-past_due,
+.status-expired { border-color: #93520a; background: #fff5e5; color: #70400a; }
+.status-canceled { border-color: #596579; background: #eef1f5; color: #364152; }
+
+.plan-name {
+    margin: 22px 0 14px;
+    font-size: clamp(1.35rem, 3vw, 1.75rem);
+    overflow-wrap: anywhere;
+}
+
+.contract-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 0;
+}
+
+.contract-facts > div {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid #e0e6ed;
+    border-radius: 12px;
+    background: #f8fafc;
+}
+
+.contract-facts dt {
+    margin-bottom: 5px;
+    color: #475569;
+    font-size: 0.86rem;
+    font-weight: 600;
+}
+
+.contract-facts dd {
+    margin: 0;
+    color: #17212f;
+    font-size: 1.05rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.contract-facts dd span {
+    color: #475569;
+    font-size: 0.9rem;
+    font-weight: 500;
+}
+
+.included-features {
+    margin-top: 24px;
+}
+
+.included-features h3 {
+    margin-bottom: 10px;
+    font-size: 1.05rem;
+}
+
+.included-features ul {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px 24px;
+    margin: 0;
+    padding-left: 22px;
+    color: #263548;
+}
+
+.availability-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: 18px;
+    padding: 15px;
+    border: 1px solid #9bb6d4;
+    border-radius: 12px;
+    background: #f0f6fc;
+}
+
+.availability-note p {
+    margin: 0;
+    color: #263f5e;
+    line-height: 1.55;
+}
+
+.availability-icon {
+    display: grid;
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    place-items: center;
+    border-radius: 50%;
+    background: #174b76;
+    color: #fff;
+    font-size: 0.9rem;
+    font-weight: 800;
+}
+
+.receipt-note,
+.request-disclaimer {
+    margin-bottom: 0;
+    color: #475569;
+    font-size: 0.92rem;
+}
+
+.support-link {
+    display: inline-block;
+    margin-top: 6px;
+}
+
+.request-actions {
+    justify-content: flex-start;
+    margin-top: 20px;
+}
+
+.request-actions a {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 14px;
+    border: 1px solid #52749c;
+    border-radius: 10px;
+    background: #fff;
+    text-align: center;
+    text-decoration: none;
+}
+
+.request-actions a:hover,
+.request-actions a:focus-visible {
+    background: #edf4fb;
+    text-decoration: underline;
+}
+
+.subscription-portal a:focus-visible {
+    outline: 3px solid #174b76;
+    outline-offset: 3px;
+}
+
+@media (max-width: 560px) {
+    .subscription-topbar { margin-bottom: 24px; }
+    .contract-facts,
+    .included-features ul { grid-template-columns: minmax(0, 1fr); }
+    .section-heading { align-items: center; }
+    .request-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .request-actions a { width: 100%; box-sizing: border-box; }
+}
+.payment-instructions {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.subscription-request {
+    display: grid;
+    gap: .6rem;
+    max-width: 36rem;
+}
+
+.subscription-request :is(select, textarea, button) {
+    max-width: 100%;
+    padding: .6rem;
+    font: inherit;
+}

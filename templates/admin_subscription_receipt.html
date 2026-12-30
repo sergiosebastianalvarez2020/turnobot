@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="es">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Constancia de pago</title></head>
+<body>
+<main>
+  <h1>Constancia interna de pago</h1>
+  <p>{{ receipt.snapshot.legend }}</p>
+  <dl>
+    <dt>Comercio</dt><dd>{{ receipt.snapshot.business.name }}</dd>
+    <dt>Constancia</dt><dd>{{ receipt.receipt_code }}</dd>
+    <dt>Estado</dt><dd>{{ receipt.state_label }}</dd>
+    <dt>Importe en centavos</dt><dd>{{ receipt.snapshot.payment.amount_cents }} {{ receipt.snapshot.payment.currency }}</dd>
+    <dt>Fecha de pago</dt><dd>{{ receipt.snapshot.payment.paid_at }}</dd>
+    <dt>Medio</dt><dd>{{ receipt.snapshot.payment.method_label }}</dd>
+  </dl>
+</main>
+</body>
+</html>
