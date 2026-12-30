@@ -11,6 +11,7 @@ from extensions import valid_csrf_token
 from routes.admin import _check_route_slug, _require_admin_membership
 from routes.auth import get_current_business_id
 from services import billing as billing_svc
+from services import billing_notices
 from services import billing_portal as billing_portal_svc
 from services import commercial_plans as plans_svc
 from services import subscription_portal as portal_service
@@ -182,6 +183,7 @@ def business_subscription_portal(slug: str | None = None):
             **({"slug": business_slug} if business_slug and business_id != 1 else {}),
         ),
         billing_details_available=True,
+        financial_notices=billing_notices.portal_notices(int(business_id), dt.datetime.now(dt.UTC)),
         support_email=SUPPORT_EMAIL,
     )
 

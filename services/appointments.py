@@ -21,6 +21,8 @@ from database.database import (
     get_weekly_schedule_scoped,
 )
 from email_validation import is_valid_email
+from services.booking_eligibility import booking_allowed
+from services.booking_eligibility import lock_business as lock_billing_business
 from services.calendar_availability import calendar_availability
 
 logger = logging.getLogger(__name__)
@@ -1370,6 +1372,7 @@ def create_appointment(
 
         # Iniciar transacción atómica
         connection.execute(_BEGIN_IMMEDIATE)
+        lock_billing_business(connection, business_id)
         # ORDEN GLOBAL DE LOCKS: contacto -> calendario. Todas las escrituras de
         # turnos los toman en este orden, así que no puede formarse un ciclo.
         if enforce_contact_limit:
@@ -1393,6 +1396,10 @@ def create_appointment(
             replay_result = _idempotent_replay_result(connection, business_id, idempotency_key)
             if replay_result is not None:
                 return replay_result
+
+            if not booking_allowed(connection, business_id):
+                connection.rollback()
+                return {"success": False, "appointment_id": None, "reason": "booking_unavailable"}
 
             # ------------------------------------------------
             # CUPO DE RESERVAS ACTIVAS POR CONTACTO (ENFORCEMENT)
@@ -2126,6 +2133,7 @@ def reschedule_appointment(
     try:
         # Iniciar transacción atómica
         connection.execute(_BEGIN_IMMEDIATE)
+        lock_billing_business(connection, business_id)
         if token_hash is None:
             from services.identity.authorization import management_hash
 
@@ -2225,6 +2233,10 @@ def reschedule_appointment(
                     "reason": "rescheduled",
                     "resource_id": appointment["resource_id"],
                 }
+
+            if not booking_allowed(connection, business_id):
+                connection.rollback()
+                return {"success": False, "reason": "booking_unavailable"}
 
             # Conservar la duración histórica del turno (no la del servicio
             # actual). Un cambio posterior de duración del servicio no altera
@@ -2347,6 +2359,7 @@ def reschedule_appointment_admin(
 
     try:
         connection.execute(_BEGIN_IMMEDIATE)
+        lock_billing_business(connection, business_id)
 
         try:
             # ------------------------------------------------
@@ -2390,6 +2403,10 @@ def reschedule_appointment_admin(
             if appointment is None:
                 connection.execute("ROLLBACK")
                 return {"success": False, "reason": "not_found"}
+
+            if not booking_allowed(connection, business_id):
+                connection.rollback()
+                return {"success": False, "reason": "booking_unavailable"}
 
             historical_resource_id = appointment["resource_id"]
             target_resource_id, resource_error = _resolve_target_resource(

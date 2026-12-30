@@ -314,6 +314,10 @@ _WIZARD_REASON_ERRORS = {
     "invalid_date": ("invalid_date", "La fecha seleccionada no es válida."),
     "invalid_time": ("invalid_time", "El horario seleccionado no es válido."),
     "occupied": ("occupied", "Ese horario ya está ocupado."),
+    "booking_unavailable": (
+        "booking_unavailable",
+        "No se pueden gestionar nuevas reservas en este momento.",
+    ),
     "past_time": ("past_time", "Ese horario ya pasó."),
     "invalid_service": ("invalid_service", "El servicio seleccionado no está disponible."),
     "invalid_resource": (

@@ -1662,6 +1662,7 @@ def format_reservation_error(arguments, result):
 
     reason = result.get("reason")
     messages_by_reason = {
+        "booking_unavailable": "No se pueden gestionar reservas en este momento.",
         "occupied": "Ese horario ya está ocupado. Elegí otro horario disponible.",
         "past_date": "No podés reservar un turno para una fecha que ya pasó.",
         "past_time": "Ese horario ya pasó. Elegí otro horario disponible.",
