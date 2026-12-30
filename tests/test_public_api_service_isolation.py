@@ -1606,6 +1606,28 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
     def _manage_url(self, appointment_id):
         return f"/b/business-a/turno/{self._token(appointment_id)}?id={appointment_id}"
 
+    def _manage_post(self, url, *, data):
+        self.client.get(url)
+        with self.client.session_transaction() as session:
+            token = session["csrf_token"]
+        return self.client.post(url, data={**data, "csrf_token": token})
+
+    def test_manage_turno_rejects_missing_and_invalid_csrf(self):
+        appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
+        url = self._manage_url(appointment_id)
+        self.client.get(url)
+        for token in (None, "incorrecto", "á"):
+            data = {"action": "cancelar", "id": appointment_id}
+            if token is not None:
+                data["csrf_token"] = token
+            self.assertEqual(self.client.post(url, data=data).status_code, 403)
+        self.assertEqual(
+            self._query("SELECT status FROM appointments WHERE id = %s", (appointment_id,))[0][
+                "status"
+            ],
+            "confirmed",
+        )
+
     def test_manage_turno_get_renderiza_turno(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
         response = self.client.get(self._manage_url(appointment_id))
@@ -1616,7 +1638,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
 
     def test_manage_turno_post_cancela_el_turno(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
-        response = self.client.post(
+        response = self._manage_post(
             self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
         )
         self.assertEqual(response.status_code, 200)
@@ -1630,10 +1652,10 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
 
     def test_manage_turno_post_cancelar_dos_veces_reporta_error(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
-        self.client.post(
+        self._manage_post(
             self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
         )
-        second = self.client.post(
+        second = self._manage_post(
             self._manage_url(appointment_id), data={"action": "cancelar", "id": appointment_id}
         )
         self.assertEqual(second.status_code, 200)
@@ -1641,7 +1663,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
 
     def test_manage_turno_post_reprograma_el_turno(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
-        response = self.client.post(
+        response = self._manage_post(
             self._manage_url(appointment_id),
             data={
                 "action": "reprogramar",
@@ -1663,7 +1685,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
 
     def test_manage_turno_post_canje_sin_fidelizacion_informa_error(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
-        response = self.client.post(
+        response = self._manage_post(
             self._manage_url(appointment_id), data={"action": "canjear", "id": appointment_id}
         )
         self.assertEqual(response.status_code, 200)
@@ -1671,7 +1693,7 @@ class TestPublicApiServiceIsolation(unittest.TestCase, PostgreSQLTestCase):
 
     def test_manage_turno_post_accion_desconocida_no_falla(self):
         appointment_id = self._insert_confirmed_appointment("Cliente A", "111111111", 1)
-        response = self.client.post(
+        response = self._manage_post(
             self._manage_url(appointment_id), data={"action": "otra", "id": appointment_id}
         )
         self.assertEqual(response.status_code, 200)

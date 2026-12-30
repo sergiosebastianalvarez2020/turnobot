@@ -43,6 +43,7 @@ from database.database import (
     get_resource_scoped,
     get_resources_scoped,
 )
+from extensions import valid_csrf_token
 from routes.booking_abuse import enforce_public_booking_abuse_checks
 from services import loyalty, visual_identity
 from services.appointments import (
@@ -1149,6 +1150,8 @@ def public_manage_turno(slug, token):
     message = None
 
     if request.method == "POST":
+        if not valid_csrf_token(request.form.get("csrf_token")):
+            abort(403)
         message, error, appointment = _handle_manage_action(
             appointment_id, appointment, business_id, token
         )

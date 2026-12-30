@@ -115,4 +115,12 @@ def valid_csrf_token(value):
     Returns:
         bool: True si el token es válido, False en caso contrario
     """
-    return bool(value) and secrets.compare_digest(value, session.get("csrf_token", ""))
+    expected = session.get("csrf_token")
+    return (
+        isinstance(value, str)
+        and isinstance(expected, str)
+        and bool(value)
+        and value.isascii()
+        and expected.isascii()
+        and secrets.compare_digest(value, expected)
+    )
