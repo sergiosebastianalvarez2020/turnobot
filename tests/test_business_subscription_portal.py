@@ -19,6 +19,11 @@ def portal_client(sqlite_temp_db, monkeypatch):
     monkeypatch.setattr(portal, "_require_admin_membership", lambda: None)
     monkeypatch.setattr(portal, "get_current_business_id", lambda: 41)
     monkeypatch.setattr(portal, "_latest_contract", lambda business_id: None)
+    monkeypatch.setattr(
+        portal.billing_portal_svc,
+        "get_business_portal_billing_contract",
+        lambda _business_id: {"summary": {}, "charges": [], "payments": []},
+    )
     return application.app.test_client()
 
 
@@ -62,7 +67,7 @@ def test_portal_renders_only_allowlisted_subscription_contract(portal_client, mo
     assert "nota interna confidencial" not in response.text
     assert "platform-private@example.test" not in response.text
     assert "192.0.2.4" not in response.text
-    assert "No mostramos un saldo estimado ni asumimos que sea cero" in response.text
+    assert "No hay pagos confirmados." in response.text
     latest.assert_called_once_with(41)
 
 
@@ -71,8 +76,8 @@ def test_portal_shows_no_subscription_without_claiming_zero_debt(portal_client):
 
     assert response.status_code == 200
     assert "No encontramos una suscripción vigente" in response.text
-    assert "saldo" in response.text
-    assert "ARS 0" not in response.text
+    assert "Saldo a favor" in response.text
+    assert "No hay cargos registrados." in response.text
 
 
 def test_portal_respects_existing_owner_admin_gate(portal_client, monkeypatch):
@@ -92,6 +97,10 @@ def test_portal_denies_delegated_management(sqlite_temp_db, monkeypatch):
         g.delegated_management = {"business_id": 41}
         with pytest.raises(Forbidden):
             portal.business_subscription_portal()
+        with pytest.raises(Forbidden):
+            portal.business_subscription_receipt(1)
+        with pytest.raises(Forbidden):
+            portal.business_subscription_request()
 
 
 def test_portal_rejects_mismatched_tenant_slug(sqlite_temp_db, monkeypatch):

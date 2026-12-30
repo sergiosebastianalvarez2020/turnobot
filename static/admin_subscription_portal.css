@@ -254,3 +254,19 @@
     .request-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
     .request-actions a { width: 100%; box-sizing: border-box; }
 }
+.payment-instructions {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.subscription-request {
+    display: grid;
+    gap: .6rem;
+    max-width: 36rem;
+}
+
+.subscription-request :is(select, textarea, button) {
+    max-width: 100%;
+    padding: .6rem;
+    font: inherit;
+}

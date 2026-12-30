@@ -101,6 +101,22 @@
                 <p>El detalle de vencimientos, deuda, pagos parciales, saldos a favor e historial todavía no está disponible en este portal. No mostramos un saldo estimado ni asumimos que sea cero.</p>
             </div>
             <p class="receipt-note">Las constancias internas de pago estarán disponibles cuando se integre la gestión de cobros manuales.</p>
+            {% else %}
+            <dl class="contract-facts">
+                <div><dt>Deuda pendiente</dt><dd>{{ billing_summary.outstanding_formatted }}</dd></div>
+                <div><dt>Deuda vencida</dt><dd>{{ billing_summary.overdue_formatted }}</dd></div>
+                <div><dt>Saldo a favor</dt><dd>{{ billing_summary.credit_formatted }}</dd></div>
+                <div><dt>Próximo vencimiento</dt><dd>{{ billing_summary.next_due_at or 'Sin vencimientos' }}</dd></div>
+            </dl>
+            <h3>Cargos</h3>
+            {% for charge in billing_charges %}
+            <article><strong>{{ charge.charge_type_label }}</strong> · {{ charge.status_label }} · {{ charge.amount_formatted }} · pendiente {{ charge.outstanding_formatted }} · vencimiento {{ charge.due_at }}</article>
+            {% else %}<p>No hay cargos registrados.</p>{% endfor %}
+            <h3>Pagos confirmados</h3>
+            {% for payment in billing_payments %}
+            <article><strong>{{ payment.amount_formatted }}</strong> · {{ payment.method_label }} · {{ payment.paid_at }} · aplicado {{ payment.allocated_formatted }} · saldo {{ payment.credit_formatted }}
+            {% if payment.receipt %}<a href="{{ admin_prefix }}/admin/suscripcion/constancias/{{ payment.id }}">Descargar constancia</a>{% endif %}</article>
+            {% else %}<p>No hay pagos confirmados.</p>{% endfor %}
             {% endif %}
         </section>
 
@@ -109,7 +125,13 @@
                 <p class="subscription-eyebrow">Ayuda</p>
                 <h2 id="payment-title">Medios de pago y soporte</h2>
             </div>
-            <p>Las instrucciones de pago se mostrarán acá cuando el equipo de TurnoBot las configure para tu comercio.</p>
+            <dl class="contract-facts">
+            {% for method, instructions in payment_instructions.items() %}
+                <div><dt>{{ payment_methods[method] }}</dt><dd class="payment-instructions">{{ instructions }}</dd></div>
+            {% else %}
+                <div><dt>Instrucciones</dt><dd>Todavía no hay medios de pago publicados.</dd></div>
+            {% endfor %}
+            </dl>
             <a class="support-link" href="mailto:{{ support_email }}">Contactar soporte de TurnoBot</a>
         </section>
 
@@ -117,11 +139,25 @@
             <p class="subscription-eyebrow">Sin cambios automáticos</p>
             <h2 id="request-title">¿Necesitás hacer un cambio?</h2>
             <p>Podés solicitar una revisión de plan, renovación o cancelación. El equipo confirmará cualquier cambio antes de aplicarlo.</p>
-            <div class="request-actions" aria-label="Solicitudes de suscripción">
-                <a href="mailto:{{ support_email }}?subject=Consulta%20sobre%20mi%20plan">Consultar cambio de plan</a>
-                <a href="mailto:{{ support_email }}?subject=Consulta%20sobre%20renovaci%C3%B3n">Consultar renovación</a>
-                <a href="mailto:{{ support_email }}?subject=Solicitud%20de%20cancelaci%C3%B3n">Solicitar cancelación</a>
-            </div>
+            {% if request_result == 'enviada' %}<p role="status">Solicitud enviada a TurnoBot.</p>
+            {% elif request_result == 'pendiente' %}<p role="status">Ya hay una solicitud de ese tipo pendiente.</p>
+            {% elif request_result == 'invalida' %}<p role="alert">Revisá el tipo de solicitud y el detalle (hasta 1000 caracteres).</p>{% endif %}
+            <form method="post" action="{{ request_url }}" class="subscription-request">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <label for="request-kind">Tipo de solicitud</label>
+                <select id="request-kind" name="kind" required>
+                {% for key, label in request_labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+                </select>
+                <label for="request-details">Detalle (opcional)</label>
+                <textarea id="request-details" name="details" maxlength="1000" rows="3"></textarea>
+                <button type="submit">Enviar solicitud</button>
+            </form>
+            <h3>Mis solicitudes</h3>
+            <ul>
+            {% for item in commercial_requests %}
+                <li>{{ request_labels[item.request_kind] }} · {{ 'Revisada' if item.reviewed_at else 'Pendiente de revisión' }}</li>
+            {% else %}<li>Todavía no hay solicitudes.</li>{% endfor %}
+            </ul>
             <p class="request-disclaimer">Enviar una consulta no modifica el plan, no registra un pago ni cancela la suscripción.</p>
         </section>
     </main>

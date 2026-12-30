@@ -41,6 +41,8 @@ EXPECTED_TABLES = {
     "billing_payment_receipts",
     "billing_operations",
     "billing_events",
+    "billing_payment_instructions",
+    "subscription_commercial_requests",
     "businesses",
     "business_visual_identity",
     "commercial_business_conditions",

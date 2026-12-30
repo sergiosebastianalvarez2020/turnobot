@@ -19,6 +19,11 @@ def test_subscription_portal_is_responsive_and_accessible(sqlite_temp_db, monkey
     monkeypatch.setattr(portal, "_require_admin_membership", lambda: None)
     monkeypatch.setattr(portal, "get_current_business_id", lambda: 41)
     monkeypatch.setattr(
+        portal.billing_portal_svc,
+        "get_business_portal_billing_contract",
+        lambda _business_id: {"summary": {}, "charges": [], "payments": []},
+    )
+    monkeypatch.setattr(
         portal,
         "_latest_contract",
         lambda _business_id: {
@@ -41,6 +46,7 @@ def test_subscription_portal_is_responsive_and_accessible(sqlite_temp_db, monkey
         page.goto(base + "/admin/suscripcion", wait_until="domcontentloaded")
         expect(page.get_by_role("heading", name="Mi suscripción")).to_be_visible()
         expect(page.get_by_role("heading", name="Plan Estudio")).to_be_visible()
+        expect(page.get_by_label("Tipo de solicitud")).to_be_visible()
         expect(page.get_by_role("link", name="Contactar soporte de TurnoBot")).to_be_visible()
         page.wait_for_function(
             "() => [...document.styleSheets].some(sheet => sheet.href?.includes('admin_subscription_portal.css'))"

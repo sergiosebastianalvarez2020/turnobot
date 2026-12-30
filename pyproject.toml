@@ -103,6 +103,8 @@ files = [
     "tests/test_business_onboarding.py",
     "services/billing.py",
     "services/billing_portal.py",
+    "services/subscription_portal.py",
+    "routes/business_subscription_portal.py",
     "routes/superadmin_billing.py",
     "tests/test_manual_billing.py",
     "tests/test_superadmin_billing_routes.py",

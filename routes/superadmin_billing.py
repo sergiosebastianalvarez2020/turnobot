@@ -17,6 +17,7 @@ from routes.superadmin import _superadmin_gate
 from services import billing
 from services import commercial_plans as plans_svc
 from services import platform as platform_service
+from services import subscription_portal as portal_service
 from services import subscriptions as subs_svc
 
 
@@ -353,7 +354,37 @@ def billing_settings_view():
         return denied
     ctx = _common_ctx("billing")
     ctx.update({"settings": billing.get_billing_settings()})
+    ctx.update(
+        payment_instructions=portal_service.payment_instructions(),
+        commercial_requests=portal_service.list_requests(),
+        request_labels=portal_service.REQUEST_LABELS,
+    )
     return render_template("superadmin_billing_settings.html", **ctx)
+
+
+def billing_payment_instructions_update():
+    denied = _superadmin_gate()
+    if denied:
+        return denied
+    _csrf()
+    destination = url_for("superadmin_billing_settings")
+    try:
+        portal_service.save_payment_instructions(
+            request.form.get("method", ""), request.form.get("instructions", ""), _actor()
+        )
+    except billing.BillingValidationError as exc:
+        return _redirect_url(destination, error=str(exc))
+    return _redirect_url(destination, message="Instrucciones de pago actualizadas.")
+
+
+def billing_commercial_request_review(request_id: int):
+    denied = _superadmin_gate()
+    if denied:
+        return denied
+    _csrf()
+    if not portal_service.review_request(request_id, _actor()):
+        abort(404)
+    return _redirect_url(url_for("superadmin_billing_settings"), message="Solicitud revisada.")
 
 
 def billing_settings_update():
@@ -771,6 +802,18 @@ def billing_receipt_short(payment_id: int):
 def register(app) -> None:
     """Registra las rutas de cobros manuales del superadmin."""
     routes = (
+        (
+            "/superadmin/cobros/configuracion/medios",
+            "superadmin_billing_payment_instructions",
+            billing_payment_instructions_update,
+            ["POST"],
+        ),
+        (
+            "/superadmin/cobros/solicitudes/<int:request_id>/revisar",
+            "superadmin_billing_request_review",
+            billing_commercial_request_review,
+            ["POST"],
+        ),
         ("/superadmin/cobros", "superadmin_billing", billing_panel, ["GET"]),
         (
             "/superadmin/cobros/configuracion",

@@ -7,8 +7,10 @@ import datetime as dt
 import pytest
 
 import app as application
+import application.tenant as tenant
 from database import database as db
 from routes import business_subscription_portal as portal
+from routes import customer_identity
 from services import commercial_plans as plans_svc
 from services import subscriptions as subs_svc
 from tests_pg._helpers import make_pg_proxy
@@ -21,7 +23,11 @@ AT_TIME = dt.datetime(2027, 1, 10, 12, 0, tzinfo=dt.UTC)
 
 @pytest.fixture
 def subscription_portal_pg(pg_pool, pg_seed, monkeypatch):
-    monkeypatch.setattr(db, "get_connection", lambda: make_pg_proxy(pg_pool))
+    def connect():
+        return make_pg_proxy(pg_pool)
+
+    for module in (db, application, tenant, customer_identity):
+        monkeypatch.setattr(module, "get_connection", connect)
     monkeypatch.setattr(db, "get_backend", lambda: "postgresql")
     monkeypatch.setattr(portal, "_require_admin_membership", lambda: None)
     monkeypatch.setattr(portal, "get_current_business_id", lambda: pg_seed["business_id"])
