@@ -18,6 +18,7 @@ from services import subscription_portal as portal_service
 from services import subscriptions as subs_svc
 
 SUPPORT_EMAIL = "turnobot.sistema@gmail.com"
+DEFAULT_BUSINESS_NAME = "Mi comercio"
 
 _FEATURE_LABELS = {
     "max_resources": "Recursos o profesionales",
@@ -142,7 +143,9 @@ def business_subscription_portal(slug: str | None = None):
 
     business = getattr(g, "current_business", None)
     business_name = (
-        business.get("name", "Mi comercio") if isinstance(business, dict) else "Mi comercio"
+        business.get("name", DEFAULT_BUSINESS_NAME)
+        if isinstance(business, dict)
+        else DEFAULT_BUSINESS_NAME
     )
     business_slug = business.get("slug") if isinstance(business, dict) else None
     admin_prefix = f"/b/{business_slug}" if business_id != 1 and business_slug else ""

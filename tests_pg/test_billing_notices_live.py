@@ -23,7 +23,8 @@ def test_pg_notice_and_hold_serialization(billing_pg):  # noqa: F811
         counts = list(
             pool.map(lambda _: billing_notices.plan_panel_notices(business, now), range(4))
         )
-    assert sum(counts) > 0 and counts.count(0) == 3
+    assert sum(counts) > 0
+    assert counts.count(0) == 3
 
     def hold(_index: int):
         return billing_notices.transition_hold(

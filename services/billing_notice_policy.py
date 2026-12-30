@@ -5,6 +5,7 @@ from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 ARGENTINA = ZoneInfo("America/Argentina/Buenos_Aires")
+INVALID_POLICY = "Política inválida"
 
 
 @dataclass(frozen=True)
@@ -17,11 +18,11 @@ class NoticePolicy:
 
     def __post_init__(self) -> None:
         if not 0 <= self.grace_days <= 365 or self.version < 1:
-            raise ValueError("Política inválida")
+            raise ValueError(INVALID_POLICY)
         if not self.offsets or len(set(self.offsets)) != len(self.offsets):
-            raise ValueError("Política inválida")
+            raise ValueError(INVALID_POLICY)
         if any(abs(offset) > 365 for offset in self.offsets):
-            raise ValueError("Política inválida")
+            raise ValueError(INVALID_POLICY)
 
 
 @dataclass(frozen=True)
