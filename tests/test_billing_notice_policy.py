@@ -39,10 +39,12 @@ def test_schedule_and_safe_defaults():
     result = decision(now)
     assert [n.offset for n in result.notices] == [-5, 0, 3, 7]
     assert result.notices[0].scheduled_at == datetime(2027, 1, 26, 12, tzinfo=UTC)
-    assert not result.suspend and not result.reactivate
+    assert not result.suspend
+    assert not result.reactivate
     assert decision(now, complete=False).reason == "financial_data_unknown"
+    _exception_input0 = datetime(2027, 1, 1)
     with pytest.raises(ValueError):
-        decision(datetime(2027, 1, 1))
+        decision(_exception_input0)
     with pytest.raises(ValueError):
         NoticePolicy(grace_days=-1)
     with pytest.raises(ValueError):
@@ -64,7 +66,8 @@ def test_grace_protection_and_reactivation():
     assert not decision(limit, policy=policy, suspended=True, amount=0, pending=True).reactivate
     rule = ExceptionRule(due, suppress_notices=True)
     protected = decision(limit, policy=policy, rules=(rule,))
-    assert not protected.suspend and not protected.notices
+    assert not protected.suspend
+    assert not protected.notices
     extension = ExceptionRule(due, charge_id=1, extended_due_at=limit)
     assert not decision(limit, policy=policy, rules=(extension,)).suspend
     expired = ExceptionRule(due, ends_at=limit, charge_id=1)
@@ -85,18 +88,21 @@ def test_notice_planning_rules_and_concurrency(management):  # noqa: F811
         counts = list(
             pool.map(lambda _: billing_notices.plan_panel_notices(business, now), range(4))
         )
-    assert sum(counts) > 0 and counts.count(0) == 3
+    assert sum(counts) > 0
+    assert counts.count(0) == 3
     rule = ExceptionRule(T0, charge_id=charge, extended_due_at=now + timedelta(days=2))
     key = _key()
     rule_id = billing_notices.add_rule(business, rule, ACTOR, "Prórroga aprobada", key)
     assert billing_notices.add_rule(business, rule, ACTOR, "Prórroga aprobada", key) == rule_id
     with pytest.raises(ValueError):
         billing_notices.add_rule(business, rule, ACTOR, "Otro motivo", key)
+    _exception_input0 = _key()
     with pytest.raises(ValueError):
-        billing_notices.add_rule(other, rule, ACTOR, "Cargo ajeno", _key())
+        billing_notices.add_rule(other, rule, ACTOR, "Cargo ajeno", _exception_input0)
     billing_notices.update_policy(NoticePolicy(version=2), ACTOR, "Revisión")
+    _exception_input0 = NoticePolicy(version=2)
     with pytest.raises(ValueError):
-        billing_notices.update_policy(NoticePolicy(version=2), ACTOR, "Revisión")
+        billing_notices.update_policy(_exception_input0, ACTOR, "Revisión")
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -105,6 +111,7 @@ def test_holds_revalidate_and_replay(management):  # noqa: F811
     _, sub = _paid_subscription(business, "hold-plan")
     billing.issue_charges_for_current_period(sub["id"], ACTOR, _key(), at_time=T0)
     now = T0 + timedelta(days=10)
+    _exception_input0 = _key()
     with pytest.raises(ValueError):
         billing_notices.transition_hold(
             business,
@@ -112,7 +119,7 @@ def test_holds_revalidate_and_replay(management):  # noqa: F811
             automatic=True,
             actor={},
             reason="Automática",
-            operation_key=_key(),
+            operation_key=_exception_input0,
             now=now,
         )
     key = _key()
@@ -169,8 +176,11 @@ def test_contact_and_delivery_without_external_sends(management, monkeypatch):  
     billing_notices.save_contact(
         business, "billing@example.test", "", "", "es_AR", ACTOR, "Verificado", key
     )
+    _exception_input0 = _key()
     with pytest.raises(ValueError):
-        billing_notices.save_contact(business, "bad", "", "", "es_AR", ACTOR, "Verificado", _key())
+        billing_notices.save_contact(
+            business, "bad", "", "", "es_AR", ACTOR, "Verificado", _exception_input0
+        )
     now = T0 + timedelta(days=3, hours=3)
     assert delivery.plan_deliveries(business, now) > 0
     assert delivery.plan_deliveries(business, now) == 0
@@ -233,8 +243,9 @@ def test_pending_payment_and_invalid_rules_protect_business(management):  # noqa
     for index, rule in enumerate(invalid_rules):
         with pytest.raises(ValueError):
             billing_notices.add_rule(business, rule, ACTOR, "Prueba", f"invalid-{index}")
+    _exception_input0 = NoticePolicy(version=3)
     with pytest.raises(ValueError):
-        billing_notices.update_policy(NoticePolicy(version=3), {}, "")
+        billing_notices.update_policy(_exception_input0, {}, "")
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)

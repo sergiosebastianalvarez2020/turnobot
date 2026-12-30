@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -19,6 +19,13 @@ from services.billing_notice_policy import (
     Obligation,
     evaluate,
 )
+
+EVENT_LOOKUP_SQL = (
+    "SELECT id, request_json FROM billing_notice_events WHERE business_id = ? AND operation_key = ?"
+)
+OPERATION_KEY_CONFLICT = "La clave ya identifica otra operación"
+HOLD_LOOKUP_SQL = "SELECT active FROM billing_financial_holds WHERE business_id = ?"
+LOCAL_DATE_FORMAT = "%d/%m/%Y"
 
 
 def get_connection() -> Any:
@@ -128,14 +135,10 @@ def add_rule(
         ensure_ascii=False,
     )
     with billing._write_tx(business_id) as conn:
-        prior = conn.execute(
-            "SELECT id, request_json FROM billing_notice_events "
-            "WHERE business_id = ? AND operation_key = ?",
-            (business_id, operation_key),
-        ).fetchone()
+        prior = conn.execute(EVENT_LOOKUP_SQL, (business_id, operation_key)).fetchone()
         if prior:
             if prior["request_json"] != request_data:
-                raise ValueError("La clave ya identifica otra operación")
+                raise ValueError(OPERATION_KEY_CONFLICT)
             return str(prior["id"])
         _validate_rule_charge(conn, business_id, rule.charge_id, extension)
         rule_id = uuid4().hex
@@ -196,7 +199,7 @@ def _decision(conn: Any, business_id: int, now: datetime, *, preview: bool = Fal
     ).fetchone()
     policy = _policy(conn)
     if preview:
-        policy = replace(policy, suspend_automatically=True, reactivate_automatically=True)
+        policy = NoticePolicy(policy.offsets, policy.grace_days, True, True, policy.version)
     decision = evaluate(
         obligations,
         _rules(conn, business_id),
@@ -210,7 +213,7 @@ def _decision(conn: Any, business_id: int, now: datetime, *, preview: bool = Fal
         ),
     )
     if decision.reactivate and hold and hold["origin"] == "manual":
-        return replace(decision, reactivate=False, reason="manual_hold")
+        return Decision(decision.notices, decision.suspend, False, "manual_hold")
     return decision
 
 
@@ -266,9 +269,7 @@ def plan_panel_notices(business_id: int, now: datetime) -> int:
 def _financial_label(
     conn: Any, business_id: int, decision: Decision, summary: dict[str, Any], now: datetime
 ) -> str:
-    hold = conn.execute(
-        "SELECT active FROM billing_financial_holds WHERE business_id = ?", (business_id,)
-    ).fetchone()
+    hold = conn.execute(HOLD_LOOKUP_SQL, (business_id,)).fetchone()
     if hold and hold["active"]:
         return "Suspendido"
     grace = timedelta(days=_policy(conn).grace_days)
@@ -357,9 +358,7 @@ def portal_notices(business_id: int, now: datetime) -> dict[str, Any]:
     try:
         decision = _decision(conn, business_id, now)
         policy = _policy(conn)
-        hold = conn.execute(
-            "SELECT active FROM billing_financial_holds WHERE business_id = ?", (business_id,)
-        ).fetchone()
+        hold = conn.execute(HOLD_LOOKUP_SQL, (business_id,)).fetchone()
         valid = {
             (n.charge_id, _stamp(n.due_at), n.offset)
             for n in decision.notices
@@ -373,10 +372,10 @@ def portal_notices(business_id: int, now: datetime) -> dict[str, Any]:
         ).fetchall()
         notices = [
             {
-                "due_at": _parse(r["due_at"]).astimezone(ARGENTINA).strftime("%d/%m/%Y"),
+                "due_at": _parse(r["due_at"]).astimezone(ARGENTINA).strftime(LOCAL_DATE_FORMAT),
                 "scheduled_at": _parse(r["scheduled_at"])
                 .astimezone(ARGENTINA)
-                .strftime("%d/%m/%Y"),
+                .strftime(LOCAL_DATE_FORMAT),
                 "offset_days": r["offset_days"],
             }
             for r in rows
@@ -384,7 +383,7 @@ def portal_notices(business_id: int, now: datetime) -> dict[str, Any]:
         ]
         deadlines = sorted(
             {
-                _parse(_stamp(n.due_at)).astimezone(ARGENTINA).strftime("%d/%m/%Y")
+                _parse(_stamp(n.due_at)).astimezone(ARGENTINA).strftime(LOCAL_DATE_FORMAT)
                 for n in decision.notices
             }
         )
@@ -412,7 +411,7 @@ def save_contact(
     email, phone, template, language = (s.strip() for s in (email, phone, template, language))
     if email and not is_valid_email(email):
         raise ValueError("Correo inválido")
-    if phone and (not re.fullmatch(r"\+[1-9][0-9]{7,14}", phone) or not template):
+    if phone and (not re.fullmatch(r"\+[1-9]\d{7,14}", phone, flags=re.ASCII) or not template):
         raise ValueError("WhatsApp requiere teléfono internacional y plantilla aprobada")
     if template and not re.fullmatch(r"[a-z0-9_]{1,512}", template):
         raise ValueError("Plantilla inválida")
@@ -426,14 +425,10 @@ def save_contact(
         ).encode()
     ).hexdigest()
     with billing._write_tx(business_id) as conn:
-        prior = conn.execute(
-            "SELECT id, request_json FROM billing_notice_events "
-            "WHERE business_id = ? AND operation_key = ?",
-            (business_id, operation_key),
-        ).fetchone()
+        prior = conn.execute(EVENT_LOOKUP_SQL, (business_id, operation_key)).fetchone()
         if prior:
             if prior["request_json"] != data:
-                raise ValueError("La clave ya identifica otra operación")
+                raise ValueError(OPERATION_KEY_CONFLICT)
             return str(prior["id"])
         stamp = _stamp(datetime.now(UTC))
         conn.execute(
@@ -477,19 +472,13 @@ def transition_hold(
             conn.execute(
                 "SELECT pg_advisory_xact_lock_shared(?::bigint)", (billing._PLATFORM_LOCK_KEY,)
             )
-        prior = conn.execute(
-            "SELECT id, request_json FROM billing_notice_events "
-            "WHERE business_id = ? AND operation_key = ?",
-            (business_id, operation_key),
-        ).fetchone()
+        prior = conn.execute(EVENT_LOOKUP_SQL, (business_id, operation_key)).fetchone()
         if prior:
             if prior["request_json"] != request_data:
-                raise ValueError("La clave ya identifica otra operación")
+                raise ValueError(OPERATION_KEY_CONFLICT)
             return str(prior["id"])
         decision = _decision(conn, business_id, now)
-        hold = conn.execute(
-            "SELECT active FROM billing_financial_holds WHERE business_id = ?", (business_id,)
-        ).fetchone()
+        hold = conn.execute(HOLD_LOOKUP_SQL, (business_id,)).fetchone()
         if bool(hold and hold["active"]) == suspend:
             raise ValueError("El estado financiero ya coincide")
         _validate_transition(conn, decision, business_id, suspend, automatic, now)
@@ -529,23 +518,6 @@ def _validate_transition(
             raise ValueError("La política no autoriza la transición automática")
         return
     if suspend:
-        policy = replace(_policy(conn), suspend_automatically=True)
-        summary = billing._current_summary(conn, business_id, now, now)
-        charges = billing._charge_list_query(conn, {"business_id": business_id}, as_of=now)
-        obligations = tuple(
-            Obligation(int(c["id"]), _parse(c["due_at"]), int(c["outstanding_cents"]))
-            for c in charges
-            if c["outstanding_cents"] > 0
-        )
-        preview = evaluate(
-            obligations,
-            _rules(conn, business_id),
-            policy,
-            now,
-            financial_data_complete=bool(summary["ledger_complete"]),
-            pending_payment=bool(summary["counts"]["payments_pending"]),
-            financial_suspension=False,
-            administrative_restriction=decision.reason == "administrative_restriction",
-        )
+        preview = _decision(conn, business_id, now, preview=True)
         if not preview.suspend:
             raise ValueError("La deuda o las protecciones vigentes impiden suspender")

@@ -148,7 +148,7 @@ def _aggregate_summaries(businesses: list[Any]) -> dict[str, Any]:
         "voided_charges_cents",
         "voided_payments_cents",
     )
-    totals = {key: 0 for key in keys}
+    totals = dict.fromkeys(keys, 0)
     next_due: str | None = None
     generated_at: str | None = None
     as_of: str | None = None
@@ -185,17 +185,7 @@ def _load_payment_or_404(payment_id: int) -> dict[str, Any]:
     return payment
 
 
-def _parse_payment_form() -> dict[str, Any]:
-    amount_raw = request.form.get("amount_ars")
-    if amount_raw in (None, ""):
-        amount_raw = request.form.get("amount")
-    amount_cents = billing.parse_ars_to_cents(amount_raw, label="Importe del pago")
-    paid_at_input = str(request.form.get("paid_at") or "").strip()
-    paid_at = (
-        billing.parse_local_datetime(paid_at_input, "Fecha del pago")
-        if paid_at_input
-        else dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
-    )
+def _payment_form_allocations(amount_cents: int) -> list[dict[str, int]]:
     allocations: list[dict[str, int]] = []
     charge_id = _optional_int(request.form.get("charge_id"))
     if charge_id is not None:
@@ -209,13 +199,27 @@ def _parse_payment_form() -> dict[str, Any]:
             allocation_cents = min(amount_cents, int(charge["outstanding_cents"]))
         if allocation_cents > 0:
             allocations.append({"charge_id": charge_id, "amount_cents": allocation_cents})
+    return allocations
+
+
+def _parse_payment_form() -> dict[str, Any]:
+    amount_raw = request.form.get("amount_ars")
+    if amount_raw in (None, ""):
+        amount_raw = request.form.get("amount")
+    amount_cents = billing.parse_ars_to_cents(amount_raw, label="Importe del pago")
+    paid_at_input = str(request.form.get("paid_at") or "").strip()
+    paid_at = (
+        billing.parse_local_datetime(paid_at_input, "Fecha del pago")
+        if paid_at_input
+        else dt.datetime.now(dt.UTC).replace(microsecond=0).isoformat()
+    )
     return {
         "amount_cents": amount_cents,
         "paid_at": paid_at,
         "method": str(request.form.get("method") or "").strip(),
         "external_reference": str(request.form.get("external_reference") or ""),
         "notes": str(request.form.get("notes") or ""),
-        "allocations": allocations,
+        "allocations": _payment_form_allocations(amount_cents),
         "duplicate_acknowledged": _checkbox("duplicate_acknowledged"),
         "duplicate_ack_reason": str(request.form.get("duplicate_ack_reason") or ""),
     }
