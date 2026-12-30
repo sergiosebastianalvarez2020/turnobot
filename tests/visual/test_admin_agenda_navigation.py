@@ -59,9 +59,11 @@ def _assert_nav_geometry(page: Page, width: int) -> None:
     for box in boxes:
         assert box is not None
         assert box["height"] >= 44
-        assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
+        assert box["x"] >= 0
+        assert box["x"] + box["width"] <= width + 1
     for current, next_item in zip(boxes, boxes[1:]):
-        assert current is not None and next_item is not None
+        assert current is not None
+        assert next_item is not None
         assert current["x"] + current["width"] <= next_item["x"] + 1
     assert _has_horizontal_overflow(page) is False
 
@@ -318,7 +320,9 @@ def test_google_calendar_mode_resource_states_and_report_form(
                 label = page.locator(f"label[for='{field}']")
                 expect(label).to_be_visible()
                 box = control.bounding_box()
-                assert box and box["width"] > 0 and box["x"] + box["width"] <= 360
+                assert box is not None
+                assert box["width"] > 0
+                assert box["x"] + box["width"] <= 360
             expect(report_form.get_by_role("button", name="Guardar reportes")).to_be_visible()
             switch_style = report_form.locator("#report-enabled").evaluate(
                 "element => ({width:parseFloat(getComputedStyle(element).width), radius:getComputedStyle(element).borderRadius})"

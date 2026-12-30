@@ -195,6 +195,37 @@ def process_one_inbox_event(
         return True
 
 
+def _create_flow_appointment(business_id, sender_bsuid, sender_phone, data, flow_session):
+    from services.legal_acceptance import optional_terms_acceptance
+
+    terms_acceptance, terms_error = optional_terms_acceptance(
+        data,
+        subject_type="customer",
+        subject_id=str(sender_phone or sender_bsuid or "unknown"),
+        channel="whatsapp_flow",
+    )
+    if terms_error is not None:
+        return None
+    result = create_appointment(
+        customer_name=str(data.get("customer_name") or "Cliente WhatsApp").strip(),
+        phone=sender_phone,
+        service=str(data.get("service") or ""),
+        appointment_date=str(data.get("date") or ""),
+        appointment_time=str(data.get("time") or ""),
+        business_id=business_id,
+        email=data.get("email"),
+        resource_id=data.get("resource_id"),
+        idempotency_key=flow_session["idempotency_key"],
+        external_customer_id=sender_bsuid,
+        terms_acceptance=terms_acceptance,
+    )
+    if not result.get("success"):
+        return None
+    appointment_id = int(result["appointment_id"])
+    mark_flow_session_completed(flow_session["id"], appointment_id)
+    return appointment_id
+
+
 def _handle_nfm_reply(
     *,
     business_id: int,
@@ -216,33 +247,11 @@ def _handle_nfm_reply(
 
     appointment_id = session.get("appointment_id")
     if appointment_id is None:
-        from services.legal_acceptance import optional_terms_acceptance
-
-        terms_acceptance, terms_error = optional_terms_acceptance(
-            data,
-            subject_type="customer",
-            subject_id=str(sender_phone or sender_bsuid or "unknown"),
-            channel="whatsapp_flow",
+        appointment_id = _create_flow_appointment(
+            business_id, sender_bsuid, sender_phone, data, session
         )
-        if terms_error is not None:
+        if appointment_id is None:
             return
-        result = create_appointment(
-            customer_name=str(data.get("customer_name") or "Cliente WhatsApp").strip(),
-            phone=sender_phone,
-            service=str(data.get("service") or ""),
-            appointment_date=str(data.get("date") or ""),
-            appointment_time=str(data.get("time") or ""),
-            business_id=business_id,
-            email=data.get("email"),
-            resource_id=data.get("resource_id"),
-            idempotency_key=session["idempotency_key"],
-            external_customer_id=sender_bsuid,
-            terms_acceptance=terms_acceptance,
-        )
-        if not result.get("success"):
-            return
-        appointment_id = int(result["appointment_id"])
-        mark_flow_session_completed(session["id"], appointment_id)
 
     confirm_text = (
         f"Turno confirmado (#{appointment_id}) para "

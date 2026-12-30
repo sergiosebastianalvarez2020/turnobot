@@ -72,6 +72,32 @@ def stop():
     return redirect(url_for("superadmin_negocios_detalle", business_id=delegation["business_id"]))
 
 
+def _current_delegation():
+    user, platform_token = _platform_current_user()
+    delegation = platform_delegation.current(user, platform_token, session.get("delegated_token"))
+    if delegation is None:
+        session.pop("delegated_token", None)
+        abort(403)
+    return user, delegation
+
+
+def _deny_platform_admin_access() -> None:
+    user, delegation = _current_delegation()
+    if user is not None:
+        platform_delegation.record(
+            user, delegation["business_id"], "delegation_denied", request.endpoint or ""
+        )
+    abort(403)
+
+
+def _delegated_business_matches(delegation: dict) -> bool:
+    business = getattr(g, "current_business", None)
+    if business is None or business["id"] != delegation["business_id"]:
+        return False
+    view_args = request.view_args
+    return view_args is not None and view_args.get("slug") == delegation["slug"]
+
+
 def enforce():
     if not session.get("delegated_token"):
         return None
@@ -80,36 +106,17 @@ def enforce():
     if request.path == "/superadmin" or request.path.startswith("/superadmin/"):
         if request.endpoint in {"superadmin_delegate_stop", "superadmin_logout"}:
             return None
-        user, platform_token = _platform_current_user()
-        delegation = platform_delegation.current(
-            user, platform_token, session.get("delegated_token")
-        )
-        if delegation is not None and user is not None:
-            platform_delegation.record(
-                user, delegation["business_id"], "delegation_denied", request.endpoint or ""
-            )
-        abort(403)
+        _deny_platform_admin_access()
     if request.path == "/admin" or request.path.startswith("/admin/"):
         abort(403)
     if not request.path.startswith("/b/") or "/admin" not in request.path:
         return None
-    user, platform_token = _platform_current_user()
-    delegation = platform_delegation.current(user, platform_token, session.get("delegated_token"))
-    if delegation is None:
-        session.pop("delegated_token", None)
-        abort(403)
+    user, delegation = _current_delegation()
     g.delegated_management = delegation
     g.delegated_platform_user = user
     endpoint = request.endpoint or ""
-    business = getattr(g, "current_business", None)
     allowed = request.method in ALLOWED_ENDPOINTS.get(endpoint, ())
-    matching = business is not None and business["id"] == delegation["business_id"]
-    matching = (
-        matching
-        and request.view_args is not None
-        and request.view_args.get("slug") == delegation["slug"]
-    )
-    if not matching or not allowed:
+    if not _delegated_business_matches(delegation) or not allowed:
         platform_delegation.record(user, delegation["business_id"], "delegation_denied", endpoint)
         abort(403)
     if request.method == "POST":

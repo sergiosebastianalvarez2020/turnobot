@@ -17,7 +17,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, NotRequired, TypedDict, Unpack
 
 from database import database as db
 from services import commercial_plans as plans_svc
@@ -333,29 +333,29 @@ def _load_valid_condition(
     return cond
 
 
-def _record_event(
-    conn: Any,
-    *,
-    subscription_id: int,
-    business_id: int,
-    event_type: str,
-    idempotency_key: str,
-    from_commercial_status: str,
-    to_commercial_status: str,
-    from_operational_status: str,
-    to_operational_status: str,
-    plan_version_id: int,
-    effective_price_cents: int,
-    effective_setup_fee_cents: int,
-    billing_period: str,
-    features_snapshot_json: str,
-    applied_rules_json: str,
-    period_start: str | None,
-    period_end: str | None,
-    reason: str,
-    actor: dict[str, Any],
-    metadata: dict[str, Any] | None = None,
-) -> None:
+class _SubscriptionEventData(TypedDict):
+    subscription_id: int
+    business_id: int
+    event_type: str
+    idempotency_key: str
+    from_commercial_status: str
+    to_commercial_status: str
+    from_operational_status: str
+    to_operational_status: str
+    plan_version_id: int
+    effective_price_cents: int
+    effective_setup_fee_cents: int
+    billing_period: str
+    features_snapshot_json: str
+    applied_rules_json: str
+    period_start: str | None
+    period_end: str | None
+    reason: str
+    actor: dict[str, Any]
+    metadata: NotRequired[dict[str, Any] | None]
+
+
+def _record_event(conn: Any, **event: Unpack[_SubscriptionEventData]) -> None:
     conn.execute(
         """
         INSERT INTO subscription_events (
@@ -369,27 +369,27 @@ def _record_event(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            subscription_id,
-            business_id,
-            event_type,
-            idempotency_key,
-            from_commercial_status,
-            to_commercial_status,
-            from_operational_status,
-            to_operational_status,
-            plan_version_id,
+            event["subscription_id"],
+            event["business_id"],
+            event["event_type"],
+            event["idempotency_key"],
+            event["from_commercial_status"],
+            event["to_commercial_status"],
+            event["from_operational_status"],
+            event["to_operational_status"],
+            event["plan_version_id"],
             CURRENCY_ARS,
-            effective_price_cents,
-            effective_setup_fee_cents,
-            billing_period,
-            features_snapshot_json,
-            applied_rules_json,
-            period_start,
-            period_end,
-            reason,
-            json.dumps(metadata or {}, sort_keys=True),
-            actor.get("id"),
-            actor.get("email", ""),
+            event["effective_price_cents"],
+            event["effective_setup_fee_cents"],
+            event["billing_period"],
+            event["features_snapshot_json"],
+            event["applied_rules_json"],
+            event["period_start"],
+            event["period_end"],
+            event["reason"],
+            json.dumps(event.get("metadata") or {}, sort_keys=True),
+            event["actor"].get("id"),
+            event["actor"].get("email", ""),
         ),
     )
 

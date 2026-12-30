@@ -149,7 +149,7 @@ def _local_scheduling_reply(
         return handle_local_turn(business_id, business["slug"], message, visitor_token)
     except Exception as exc:
         # A storage or parsing failure must never send an active local flow to IA.
-        logger.error("Local conversation unavailable: %s", type(exc).__name__)
+        logger.exception("Local conversation unavailable: %s", type(exc).__name__, exc_info=False)
         from services.conversation_flow import LocalReply
 
         return LocalReply(
@@ -170,7 +170,122 @@ def _complete_local_scheduling(business_id: int, operation: str) -> None:
         finish_local_flow(business_id, visitor_token, operation)
     except Exception as exc:
         # A completed reservation is not rolled back by a memory-cleanup failure.
-        logger.error("Local conversation cleanup unavailable: %s", type(exc).__name__)
+        logger.exception(
+            "Local conversation cleanup unavailable: %s", type(exc).__name__, exc_info=False
+        )
+
+
+def _private_identity_chat_response(business_id, message):
+    from services.identity.chat import reply as identity_reply
+
+    private_reply = identity_reply(business_id, message)
+    if private_reply is None:
+        return None
+    current = getattr(g, "current_business", None) or {}
+    booking_action = None
+    if current.get("slug"):
+        booking_action = {
+            "kind": "manage",
+            "label": "Mis turnos",
+            "url": "/b/" + current["slug"] + "/cliente",
+        }
+    payload = {"success": True, "response": private_reply}
+    if booking_action:
+        payload["booking_action"] = booking_action
+    return jsonify(payload)
+
+
+def _update_anonymous_chat_token(business_key, visitor_tokens, token):
+    if business_key and token:
+        visitor_tokens[business_key] = token
+        session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
+
+
+def _local_chat_response(business_id, business_key, visitor_token, visitor_tokens, message):
+    local = _local_scheduling_reply(business_id, message, visitor_token)
+    if local is None:
+        return None
+    _update_anonymous_chat_token(business_key, visitor_tokens, local.visitor_token)
+    payload = {"success": True, "response": local.text}
+    if local.action:
+        payload["booking_action"] = local.action
+    return jsonify(payload)
+
+
+def _ai_chat_response(
+    data,
+    business_id,
+    business_key,
+    visitor_token,
+    visitor_tokens,
+    message,
+    conversation,
+    phone,
+    name,
+    email,
+):
+    from app import ask_ai
+
+    response, _, public_token = ask_ai(
+        message,
+        conversation,
+        business_id=business_id,
+        customer_phone=phone,
+        customer_name=name,
+        customer_email=email,
+        public_token=visitor_token,
+        idempotency_key=data.get("idempotency_key"),
+    )
+    _update_anonymous_chat_token(business_key, visitor_tokens, public_token)
+    payload = {"success": True, "response": response}
+    from services.ai_router import router as provider_router
+
+    current = getattr(g, "current_business", None) or {}
+    if response == provider_router.contingency_message() and current.get("slug"):
+        from urllib.parse import quote
+
+        payload["booking_action"] = {
+            "kind": "book",
+            "label": "Abrir reserva web",
+            "url": "/b/" + quote(current["slug"], safe="") + "/reservar",
+        }
+    return jsonify(payload)
+
+
+def _process_chat_message(data, message, conversation, business_id):
+    from app import is_chat_phone_request_allowed
+    from services.identity.chat import authenticated, redact_for_provider
+
+    customer_phone, customer_name, customer_email = _chat_customer_identity(data)
+    if customer_phone and not is_chat_phone_request_allowed(customer_phone, business_id):
+        return _chat_rate_limited_response()
+    business_key = str(business_id) if business_id is not None else None
+    visitor_tokens = _anonymous_chat_tokens()
+    visitor_token = visitor_tokens.get(business_key) if business_key else None
+    private_response = _private_identity_chat_response(business_id, message)
+    if private_response is not None:
+        return private_response
+    if authenticated(business_id):
+        message = redact_for_provider(business_id, message)
+        customer_phone = customer_name = customer_email = ""
+        conversation = []
+    local_response = _local_chat_response(
+        business_id, business_key, visitor_token, visitor_tokens, message
+    )
+    if local_response is not None:
+        return local_response
+    return _ai_chat_response(
+        data,
+        business_id,
+        business_key,
+        visitor_token,
+        visitor_tokens,
+        message,
+        conversation,
+        customer_phone,
+        customer_name,
+        customer_email,
+    )
 
 
 def chat():
@@ -178,10 +293,8 @@ def chat():
         MAX_HISTORY_CONTENT_LENGTH,
         MAX_HISTORY_MESSAGES,
         MAX_MESSAGE_LENGTH,
-        ask_ai,
         get_client_ip,
         get_current_business_id,
-        is_chat_phone_request_allowed,
         is_chat_request_allowed,
         json_object,
     )
@@ -204,81 +317,8 @@ def chat():
             return error
         message, conversation = parsed
 
-        customer_phone, customer_name, customer_email = _chat_customer_identity(data)
         business_id = get_current_business_id()
-        business_key = str(business_id) if business_id is not None else None
-        visitor_tokens = _anonymous_chat_tokens()
-        visitor_token = visitor_tokens.get(business_key) if business_key else None
-
-        if customer_phone and not is_chat_phone_request_allowed(
-            customer_phone, get_current_business_id()
-        ):
-            return _chat_rate_limited_response()
-
-        from services.identity.chat import redact_for_provider
-        from services.identity.chat import reply as identity_reply
-
-        private_reply = identity_reply(
-            business_id, (getattr(g, "current_business", None) or {}).get("slug", ""), message
-        )
-        if private_reply is not None:
-            return jsonify(
-                {
-                    "success": True,
-                    "response": private_reply,
-                    "booking_action": {
-                        "kind": "manage",
-                        "label": "Mis turnos",
-                        "url": "/b/" + g.current_business["slug"] + "/cliente",
-                    },
-                }
-            )
-        from services.identity.chat import authenticated
-
-        if authenticated(business_id):
-            message = redact_for_provider(business_id, message)
-            customer_phone = customer_name = customer_email = ""
-            conversation = []
-        local = _local_scheduling_reply(business_id, message, visitor_token)
-        if local is not None:
-            if business_key and local.visitor_token:
-                visitor_tokens[business_key] = local.visitor_token
-                session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
-            payload = {"success": True, "response": local.text}
-            if local.action:
-                payload["booking_action"] = local.action
-            return jsonify(payload)
-
-        response, _, public_token = ask_ai(
-            message,
-            conversation,
-            business_id=business_id,
-            customer_phone=customer_phone,
-            customer_name=customer_name,
-            customer_email=customer_email,
-            public_token=visitor_token,
-            idempotency_key=data.get("idempotency_key"),
-        )
-
-        if business_key and public_token:
-            visitor_tokens[business_key] = public_token
-            session[_ANONYMOUS_CHAT_TOKENS_KEY] = visitor_tokens
-
-        payload = {"success": True, "response": response}
-        from services.ai_router import router as provider_router
-
-        if response == provider_router.contingency_message():
-            current = getattr(g, "current_business", None) or {}
-            if current.get("slug"):
-                from urllib.parse import quote
-
-                payload["booking_action"] = {
-                    "kind": "book",
-                    "label": "Abrir reserva web",
-                    "url": "/b/" + quote(current["slug"], safe="") + "/reservar",
-                }
-
-        return jsonify(payload)
+        return _process_chat_message(data, message, conversation, business_id)
 
     except Exception:
         logger.exception("Error procesando /chat")

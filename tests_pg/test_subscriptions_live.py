@@ -77,7 +77,8 @@ def test_pg_create_trial_cancel_contract_b_repeat_a(subscriptions_pg):
     assert len(b_after["events"]) == len(b_before["events"])
 
     contract = subs.get_billing_contract(biz)
-    assert contract is not None and contract["plan_code"] == "pg-sub-b"
+    assert contract is not None
+    assert contract["plan_code"] == "pg-sub-b"
     assert contract["billable_now"] is True
 
 
@@ -107,4 +108,5 @@ def test_pg_concurrent_create_and_idempotency(subscriptions_pg):
     replay = subs.renew_subscription(sub_id, ACTOR, at_time=T0, idempotency_key="pg-renew-1")
     again = subs.renew_subscription(sub_id, ACTOR, at_time=T0, idempotency_key="pg-renew-1")
     assert again["idempotent_replay"] is True
-    assert again["renewal_count"] == replay["renewal_count"] == 1
+    assert again["renewal_count"] == 1
+    assert replay["renewal_count"] == 1

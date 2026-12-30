@@ -13,6 +13,7 @@ from services.identity import config
 SESSION_COOKIE = "tb_customer_session"
 DEVICE_COOKIE = "tb_customer_device"
 CSRF_COOKIE = "tb_customer_csrf"
+_TOUCH_CUSTOMER_SQL = "UPDATE customers SET updated_at=updated_at WHERE id=?"
 
 
 def now() -> datetime:
@@ -100,7 +101,7 @@ def issue(
     cfg = config.lock(conn)
     if not cfg["enabled"]:
         raise ValueError("Sesiones persistentes no habilitadas")
-    conn.execute("UPDATE customers SET updated_at=updated_at WHERE id=?", (customer_id,))
+    conn.execute(_TOUCH_CUSTOMER_SQL, (customer_id,))
     row = conn.execute(
         "SELECT id FROM customers WHERE id=? AND status='verified' AND anonymized_at IS NULL AND merged_into_id IS NULL",
         (customer_id,),
@@ -202,7 +203,7 @@ def rotate(conn: Any, token: str, device: str, csrf: str) -> Credentials:
         "SELECT customer_id FROM customer_sessions WHERE token_hash=?", (digest(token),)
     ).fetchone()
     if owner:
-        conn.execute("UPDATE customers SET updated_at=updated_at WHERE id=?", (owner[0],))
+        conn.execute(_TOUCH_CUSTOMER_SQL, (owner[0],))
     principal = resolve(conn, token, device)
     if principal is None or not check_csrf(conn, principal, csrf):
         raise ValueError("Sesión inválida")
@@ -239,7 +240,7 @@ def revoke_token(conn: Any, token: str) -> None:
 
 
 def revoke_device(conn: Any, customer_id: int, device_id: int) -> None:
-    conn.execute("UPDATE customers SET updated_at=updated_at WHERE id=?", (customer_id,))
+    conn.execute(_TOUCH_CUSTOMER_SQL, (customer_id,))
     conn.execute(
         "UPDATE trusted_devices SET revoked_at=? WHERE id=? AND customer_id=?",
         (stamp(now()), device_id, customer_id),
@@ -252,7 +253,7 @@ def revoke_device(conn: Any, customer_id: int, device_id: int) -> None:
 
 
 def revoke_all(conn: Any, customer_id: int, *, except_device: int | None = None) -> None:
-    conn.execute("UPDATE customers SET updated_at=updated_at WHERE id=?", (customer_id,))
+    conn.execute(_TOUCH_CUSTOMER_SQL, (customer_id,))
     for row in conn.execute(
         "SELECT id FROM trusted_devices WHERE customer_id=? AND revoked_at IS NULL", (customer_id,)
     ).fetchall():

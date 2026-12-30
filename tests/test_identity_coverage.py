@@ -76,6 +76,21 @@ def _verify_channel(conn: sqlite3.Connection, channel_id: int) -> None:
     verify_channel(conn, channel_id, verification_method="whatsapp")
 
 
+def test_booking_rejects_unproven_authenticated_customer_id(db):
+    from services.identity.authorization import AuthorizationError, booking_customer
+
+    business_id = _new_business(db, "Identity proof", "identity-proof")
+    _enable_identity(db, business_id)
+    with pytest.raises(AuthorizationError, match="identity_mismatch"):
+        booking_customer(
+            db,
+            business_id,
+            "+5491123456789",
+            otp_customer_id=None,
+            authenticated_customer_id=999999,
+        )
+
+
 @pytest.fixture
 def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
