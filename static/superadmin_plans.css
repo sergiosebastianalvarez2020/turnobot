@@ -97,6 +97,56 @@ body {
 .sa-pill-archived, .sa-pill-inactive { background: #7F1D1D; color: #FEE2E2; }
 .sa-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sa-muted { color: #B8CCE8; font-size: 13px; }
+.sa-card { min-width: 0; overflow-wrap: anywhere; }
+.sa-page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 18px; }
+.sa-page-head .sa-subtitle { margin-bottom: 0; }
+.sa-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 12px; }
+.sa-kpi { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 14px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px; background: #10244A; }
+.sa-kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #C7D8F0; font-weight: 700; }
+.sa-kpi-value { font-size: 20px; overflow-wrap: anywhere; }
+.sa-kpi-value-small { font-size: 14px; }
+.sa-kpi-note { font-size: 12px; color: #FECACA; }
+.sa-kpi-danger { border-color: #FCA5A5; background: #3B1515; }
+.sa-note { color: #C7D8F0; font-size: 13px; margin: 10px 0; }
+.sa-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 0; }
+.sa-detail-grid dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #C7D8F0; font-weight: 700; }
+.sa-detail-grid dd { margin: 3px 0 0; overflow-wrap: anywhere; font-size: 14px; }
+.sa-subheading { font-size: 15px; margin: 18px 0 8px; color: #FFFFFF; }
+.sa-fieldset { border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; padding: 14px; margin: 14px 0 0; min-width: 0; display: grid; gap: 10px; }
+.sa-fieldset legend { padding: 0 6px; font-weight: 700; font-size: 13px; color: #EAF4FF; }
+.sa-form-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.12); display: grid; gap: 12px; }
+.sa-field-wide { grid-column: 1 / -1; }
+.sa-actions-end { justify-content: flex-end; }
+.sa-btn { min-height: 44px; }
+.sa-btn-small { padding: 8px 12px; font-size: 12px; }
+.sa-field input, .sa-field select, .sa-field textarea { min-height: 44px; }
+.sa-link { display: inline-flex; align-items: center; min-height: 44px; }
+.sa-check { min-height: 44px; align-items: flex-start; }
+.sa-check input { width: 20px; height: 20px; min-height: 20px; flex: 0 0 auto; margin-top: 1px; }
+.sa-action-stack { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.sa-details-list { display: grid; gap: 10px; }
+.sa-details { border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 10px 12px; background: rgba(255, 255, 255, 0.03); min-width: 0; }
+.sa-details summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; }
+.sa-details-body { display: grid; gap: 12px; padding-top: 10px; }
+.sa-details-body form + form { border-top: 1px solid rgba(255, 255, 255, 0.10); padding-top: 12px; }
+.sa-sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.sa-pill-pending { background: #713F12; color: #FEF9C3; }
+.sa-pill-partial { background: #1E3A8A; color: #DBEAFE; }
+.sa-pill-paid, .sa-pill-confirmed, .sa-pill-eligible, .sa-pill-charged { background: #14532D; color: #DCFCE7; }
+.sa-pill-written_off, .sa-pill-settled { background: #374151; color: #F3F4F6; }
+.sa-pill-void, .sa-pill-rejected, .sa-pill-voided, .sa-pill-not_eligible { background: #7F1D1D; color: #FEE2E2; }
+.sa-btn:focus-visible, .sa-link:focus-visible, .sa-check input:focus-visible, .sa-details summary:focus-visible, .sa-table a:focus-visible { outline: 3px solid #93C5FD; outline-offset: 2px; }
+@media (max-width: 640px) {
+  .sa-page-head { flex-direction: column; align-items: stretch; }
+  .sa-actions { align-items: stretch; }
+  .sa-actions .sa-btn { flex: 1 1 auto; }
+  .sa-actions-end { justify-content: flex-start; }
+}
 @media (max-width: 480px) {
   .sa-topbar, .sa-nav, .sa-container { padding-left: 14px; padding-right: 14px; }
+  .sa-kpi-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+  .sa-card { padding: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }

@@ -250,6 +250,7 @@
         <a class="menu-link {{ 'active' if (section or 'businesses') == 'ia' else '' }}" href="/superadmin/ia">Inteligencia Artificial</a>
         <a class="menu-link" href="/superadmin/planes">Planes y precios</a>
         <a class="menu-link" href="/superadmin/suscripciones">Suscripciones</a>
+        <a class="menu-link {{ 'active' if section == 'billing' else '' }}" href="{{ url_for('superadmin_billing') }}">Cobros</a>
         <a class="menu-link" href="/superadmin/ia/monitoreo">Monitoreo y rendimiento IA</a>
         </div>
     </nav>
