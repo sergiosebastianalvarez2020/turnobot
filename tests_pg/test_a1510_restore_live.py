@@ -19,12 +19,33 @@ from tests_pg._helpers import (
 pytestmark = pytest.mark.pg_live
 
 
+def _tool_major(command: list[str]) -> int:
+    result = subprocess.run(
+        [*command, "--version"], check=True, capture_output=True, text=True, timeout=20
+    )
+    return int(result.stdout.strip().split()[-1].split(".")[0])
+
+
 def test_populated_financial_backup_restores_in_isolated_database(pg_enabled, tmp_path):
     container = os.getenv("TURNOBOT_TEST_PG_CONTAINER")
     dump = shutil.which("pg_dump")
     restore = shutil.which("pg_restore")
-    if not container and (not dump or not restore):
-        pytest.skip("Se requieren pg_dump y pg_restore para el simulacro")
+    if container:
+        dump_command = ["docker", "exec", container, "pg_dump"]
+        restore_command = ["docker", "exec", container, "pg_restore"]
+    else:
+        assert dump and restore, "Se requieren pg_dump y pg_restore para el simulacro"
+        dump_command = [dump]
+        restore_command = [restore]
+    with psycopg.connect(pg_enabled) as connection:
+        server_major = connection.info.server_version // 10000
+    dump_major = _tool_major(dump_command)
+    restore_major = _tool_major(restore_command)
+    assert (dump_major, restore_major) == (server_major, server_major), (
+        f"Herramientas PostgreSQL {dump_major}/{restore_major} incompatibles "
+        f"con el servidor {server_major}"
+    )
+    print(f"backup tools: pg_dump {dump_major}, pg_restore {restore_major}; server {server_major}")
     source_name = new_db_name()
     target_name = new_db_name()
     create_test_database(pg_enabled, source_name)
@@ -61,27 +82,13 @@ def test_populated_financial_backup_restores_in_isolated_database(pg_enabled, tm
             if container:
                 archive = f"/tmp/a1510_{uuid4().hex}.dump"
                 subprocess.run(
-                    [
-                        "docker",
-                        "exec",
-                        container,
-                        "pg_dump",
-                        "-U",
-                        "postgres",
-                        "-Fc",
-                        "-f",
-                        archive,
-                        source_name,
-                    ],
+                    [*dump_command, "-U", "postgres", "-Fc", "-f", archive, source_name],
                     check=True,
                     timeout=120,
                 )
                 subprocess.run(
                     [
-                        "docker",
-                        "exec",
-                        container,
-                        "pg_restore",
+                        *restore_command,
                         "--exit-on-error",
                         "--no-owner",
                         "-U",
@@ -95,9 +102,11 @@ def test_populated_financial_backup_restores_in_isolated_database(pg_enabled, tm
                 )
             else:
                 archive = tmp_path / "a1510_populated.dump"
-                subprocess.run([dump, "-Fc", "-f", str(archive), source], check=True, timeout=120)
                 subprocess.run(
-                    [restore, "--exit-on-error", "--no-owner", "-d", target, str(archive)],
+                    [*dump_command, "-Fc", "-f", str(archive), source], check=True, timeout=120
+                )
+                subprocess.run(
+                    [*restore_command, "--exit-on-error", "--no-owner", "-d", target, str(archive)],
                     check=True,
                     timeout=120,
                 )

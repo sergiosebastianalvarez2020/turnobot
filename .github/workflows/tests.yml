@@ -119,6 +119,7 @@ jobs:
         id: tests_pg
         env:
           TURNOBOT_PG_URL: postgresql://postgres:${{ env.POSTGRES_PASSWORD }}@localhost:5432/postgres
+          TURNOBOT_TEST_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -o pipefail
           python -m pytest tests_pg -v --tb=short -p no:cacheprovider --no-cov 2>&1 | tee /tmp/tests_pg_output.txt
