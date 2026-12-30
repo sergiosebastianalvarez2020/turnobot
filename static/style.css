@@ -1347,3 +1347,6 @@ body::after {
         scroll-behavior: auto !important;
     }
 }
+.welcome-cta { display: inline-flex; align-items: center; min-height: 44px; margin-top: 1rem; padding: .65rem 1rem; border-radius: .75rem; background: var(--button-bg); color: var(--button-text); font-weight: 700; text-decoration: none; }
+.welcome-cta:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+.app-footer nav { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; margin-bottom: .75rem; }

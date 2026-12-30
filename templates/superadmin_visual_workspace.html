@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Editor visual · {{ business.name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_visual_workspace.css') }}">
+</head>
+<body>
+<main class="workspace">
+  <nav class="top-links" aria-label="Navegación">
+    <a href="{{ url_for('delegated_template_library', slug=slug) if delegated else url_for('superadmin_template_library', business_id=business.id) }}">Plantillas</a>
+    <a href="{{ url_for('admin_slug', slug=slug) if delegated else url_for('superadmin_negocios_detalle', business_id=business.id) }}">{{ 'Volver al comercio' if delegated else 'Ficha del comercio' }}</a>
+  </nav>
+  {% if delegated %}<aside class="delegated-banner"><strong>Modo gestión asistida · {{ business.name }}</strong><form method="post" action="{{ url_for('superadmin_delegate_stop') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Volver al superadministrador</button></form></aside>{% endif %}
+  <header><p class="eyebrow">TurnoBot · Personalización</p><h1>Editor visual de {{ business.name }}</h1><p>Guardá un borrador, revisá la vista previa y publicá cuando esté listo.</p></header>
+  {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+  {% if message %}<p class="notice success" role="status">{{ message }}</p>{% endif %}
+  <div class="status-row"><span class="badge">{{ 'Borrador pendiente' if state.draft else 'Sin cambios pendientes' }}</span><span>{{ state.versions|length }} versiones publicadas</span></div>
+  {% set prefix = 'delegated_' if delegated else 'superadmin_' %}
+  <form id="visual-form" method="post" action="{{ url_for(prefix ~ 'visual_draft_save', slug=slug, business_id=business.id) }}" class="editor-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <section class="card"><h2>Identidad visual</h2><p>Colores, tipografía e imágenes del comercio.</p>
+      {% set labels = {'theme_preset':'Tema base','primary_color':'Color principal','secondary_color':'Color secundario','page_background_color':'Fondo','page_text_color':'Texto','button_bg_color':'Botones','button_text_color':'Texto de botones','font_family':'Tipografía','logo_url':'Logo','favicon_url':'Favicon','cover_image_url':'Portada','header_bg_image_url':'Imagen de encabezado','header_overlay_opacity':'Opacidad del encabezado'} %}
+      {% for key in visual_keys %}<label for="visual-{{ key }}">{{ labels.get(key,key) }}{% if key in state.locked %} · Bloqueado{% endif %}</label>
+        {% if key == 'theme_preset' %}<select id="visual-{{ key }}" name="{{ key }}">{% for preset in presets %}<option value="{{ preset.theme_preset }}" {% if visual[key] == preset.theme_preset %}selected{% endif %}>{{ preset.theme_preset|capitalize }}</option>{% endfor %}</select>
+        {% else %}<input id="visual-{{ key }}" name="{{ key }}" value="{{ visual.get(key,'') }}" {% if key == 'header_overlay_opacity' %}type="number" min="0" max="1" step="0.05"{% else %}type="text"{% endif %}>{% endif %}
+      {% endfor %}
+      <p class="hint">Usá el cargador de imágenes del panel existente para validar archivos; aquí podés reutilizar las rutas multimedia ya autorizadas.</p>
+      {% if delegated %}<a href="{{ url_for('admin_slug', slug=slug) }}">Abrir cargador de logo, portada y favicon</a>{% else %}<p class="hint">Para cargar archivos, ingresá primero al modo «Gestionar comercio» desde la ficha.</p>{% endif %}
+    </section>
+    <section class="card"><h2>Textos y contacto</h2><p>Los cambios se verán en la página pública después de publicar.</p>
+      {% set labels = {'business_name':'Nombre comercial público','business_description':'Descripción pública','welcome_label':'Etiqueta de bienvenida','welcome_title':'Título de bienvenida','welcome_description':'Texto de bienvenida','initial_message':'Mensaje inicial del chat','contact_email':'Email público','contact_phone':'Teléfono público','instagram_url':'Instagram HTTPS','facebook_url':'Facebook HTTPS','website_url':'Sitio web HTTPS','cta_label':'Texto del botón público','cta_url':'Enlace HTTPS del botón'} %}
+      {% for key, maximum in presentation_keys.items() %}<label for="presentation-{{ key }}">{{ labels.get(key,key) }}</label>
+        {% if key in ('business_description','welcome_description','initial_message') %}<textarea id="presentation-{{ key }}" name="{{ key }}" maxlength="{{ maximum }}" rows="3">{{ presentation.get(key,'') }}</textarea>
+        {% else %}<input id="presentation-{{ key }}" name="{{ key }}" maxlength="{{ maximum }}" value="{{ presentation.get(key,'') }}">{% endif %}
+      {% endfor %}
+    </section>
+    <div class="actions"><button class="primary" type="submit">Guardar borrador</button></div>
+  </form>
+  <section class="card preview-section" aria-label="Vista previa del borrador"><h2>Vista previa antes de publicar</h2>
+    {% if state.draft %}<div class="actions"><button type="button" data-device="desktop" aria-pressed="true">Escritorio</button><button type="button" data-device="mobile" aria-pressed="false">Celular</button></div>
+      <div class="preview-frame" id="preview-frame"><iframe title="Vista previa no interactiva" sandbox="allow-same-origin" src="{{ url_for(prefix ~ 'visual_preview', slug=slug, business_id=business.id) }}"></iframe></div>
+    {% else %}<p>Guardá un borrador para habilitar la vista previa.</p>{% endif %}
+  </section>
+  {% if state.draft %}<section class="card"><h2>Publicación</h2><p>La página pública conserva su versión actual hasta que confirmes.</p>
+    <div class="actions"><form method="post" action="{{ url_for(prefix ~ 'visual_publish', slug=slug, business_id=business.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label class="check"><input type="checkbox" name="confirm" required> Confirmo la publicación</label>{% if state.locked %}<label class="check"><input type="checkbox" name="override_locked"> Autorizar cambio de opciones bloqueadas (se audita)</label>{% endif %}<button class="primary" type="submit">Publicar cambios</button></form>
+    <form method="post" action="{{ url_for(prefix ~ 'visual_draft_discard', slug=slug, business_id=business.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Descartar borrador</button></form></div>
+  </section>{% endif %}
+  <section class="card"><h2>Versiones anteriores</h2><ul class="version-list">{% for version in state.versions %}<li><span>Versión {{ version.version }} · {{ version.published_at }}</span><form method="post" action="{{ url_for(prefix ~ 'visual_restore', slug=slug, business_id=business.id, version=version.version) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Restaurar como borrador</button></form></li>{% else %}<li>Todavía no hay versiones publicadas.</li>{% endfor %}</ul></section>
+</main>
+<script src="{{ url_for('static', filename='superadmin_visual_workspace.js') }}" defer></script>
+</body></html>

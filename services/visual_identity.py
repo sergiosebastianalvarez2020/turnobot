@@ -312,32 +312,7 @@ def _persist_identity(business_id, normalized, locked):
             connection.execute("BEGIN IMMEDIATE")
         acquire_business_write_lock(connection, business_id, _VISUAL_IDENTITY_LOCK_KEY)
 
-        config_json, locked_json = _serialize(normalized, locked)
-        connection.execute(
-            """
-            INSERT INTO business_visual_identity (business_id, config, locked_options)
-            VALUES (?, ?, ?)
-            ON CONFLICT (business_id) DO UPDATE SET
-                config = excluded.config,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (business_id, config_json, locked_json),
-        )
-        connection.execute(
-            """
-            UPDATE business_settings
-            SET primary_color = ?,
-                secondary_color = ?,
-                logo_url = ?
-            WHERE business_id = ?
-            """,
-            (
-                normalized.get("primary_color", ""),
-                normalized.get("secondary_color", ""),
-                normalized.get("logo_url", ""),
-                business_id,
-            ),
-        )
+        persist_identity_in_transaction(connection, business_id, normalized, locked)
         connection.commit()
     except Exception as exc:  # noqa: BLE001 — se traduce a razón de negocio
         try:
@@ -349,6 +324,37 @@ def _persist_identity(business_id, normalized, locked):
     finally:
         connection.close()
     return True
+
+
+def persist_identity_in_transaction(connection, business_id, normalized, locked):
+    """Escribe identidad y espejo legacy dentro de la transacción del llamador."""
+    config_json, locked_json = _serialize(normalized, locked)
+    connection.execute(
+        """
+            INSERT INTO business_visual_identity (business_id, config, locked_options)
+            VALUES (?, ?, ?)
+            ON CONFLICT (business_id) DO UPDATE SET
+                config = excluded.config,
+                updated_at = CURRENT_TIMESTAMP
+            RETURNING business_id
+            """,
+        (business_id, config_json, locked_json),
+    )
+    connection.execute(
+        """
+            UPDATE business_settings
+            SET primary_color = ?,
+                secondary_color = ?,
+                logo_url = ?
+            WHERE business_id = ?
+            """,
+        (
+            normalized.get("primary_color", ""),
+            normalized.get("secondary_color", ""),
+            normalized.get("logo_url", ""),
+            business_id,
+        ),
+    )
 
 
 def save_locked_options(business_id, locked_options):
@@ -404,6 +410,11 @@ def effective_public_settings(business_id, settings_row):
     identidad guardada, el branding legacy del settings_row manda.
     """
     merged = dict(settings_row) if settings_row else {}
+    from services.visual_editor import public_presentation
+
+    merged["public_presentation"] = (
+        public_presentation(business_id, get_connection) if business_id is not None else {}
+    )
     config, _locked = load_identity(business_id, settings_row=settings_row)
     merged["primary_color"] = config.get("primary_color", "")
     merged["secondary_color"] = config.get("secondary_color", "")

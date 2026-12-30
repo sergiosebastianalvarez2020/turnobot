@@ -59,6 +59,9 @@ def build_public_frontend_config(settings=None):
     visual_identity = _settings_get(settings, "visual_identity")
     if not isinstance(visual_identity, dict):
         visual_identity = {}
+    presentation = _settings_get(settings, "public_presentation")
+    if not isinstance(presentation, dict):
+        presentation = {}
 
     def value(key, default):
         return _settings_get(settings, key) or default
@@ -74,13 +77,16 @@ def build_public_frontend_config(settings=None):
     # para que la cascada de style.css no quede pegada al azul por defecto.
     palette = derive_palette(primary=primary, secondary=secondary, background=background, text=text)
     palette["font_family"] = font_family
+    palette["button_bg"] = normalize_hex(visual_identity.get("button_bg_color"), DEFAULT_PRIMARY)
+    palette["button_text"] = normalize_hex(visual_identity.get("button_text_color"), "#FFFFFF")
 
     return {
         "business": {
-            "name": value("business_name", "Mi negocio"),
+            "name": presentation.get("business_name") or value("business_name", "Mi negocio"),
             "type": value("business_type", "Negocio"),
             "initials": value("business_initials", ""),
-            "description": value("business_description", ""),
+            "description": presentation.get("business_description")
+            or value("business_description", ""),
             "timezone": value("timezone", "UTC"),
             "notifications_enabled": bool(value("notifications_enabled", 0)),
         },
@@ -94,10 +100,19 @@ def build_public_frontend_config(settings=None):
             "secondary_color": secondary,
         },
         "content": {
-            "welcome_label": "BIENVENIDO A {business_name}",
-            "welcome_title": "Tu próxima visita empieza acá.",
-            "welcome_description": "Soy el recepcionista virtual de {business_name}, {business_description}. Puedo ayudarte con servicios, horarios y turnos.",
-            "initial_message": "¡Hola! 👋\n\n¿En qué puedo ayudarte hoy?",
+            "welcome_label": presentation.get("welcome_label") or "BIENVENIDO A {business_name}",
+            "welcome_title": presentation.get("welcome_title") or "Tu próxima visita empieza acá.",
+            "welcome_description": presentation.get("welcome_description")
+            or "Soy el recepcionista virtual de {business_name}, {business_description}. Puedo ayudarte con servicios, horarios y turnos.",
+            "initial_message": presentation.get("initial_message")
+            or "¡Hola! 👋\n\n¿En qué puedo ayudarte hoy?",
+            "contact_email": presentation.get("contact_email", ""),
+            "contact_phone": presentation.get("contact_phone", ""),
+            "instagram_url": presentation.get("instagram_url", ""),
+            "facebook_url": presentation.get("facebook_url", ""),
+            "website_url": presentation.get("website_url", ""),
+            "cta_label": presentation.get("cta_label", ""),
+            "cta_url": presentation.get("cta_url", ""),
             "quick_actions": [
                 {
                     "label": "Servicios",

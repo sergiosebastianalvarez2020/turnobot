@@ -737,6 +737,10 @@ def _cleanup_replaced_identity_media(business_id, storage_field, previous_url, n
     """Elimina la imagen anterior; devuelve un aviso para el usuario si falla."""
     if not previous_url or previous_url == new_url:
         return ""
+    from services.visual_editor import media_referenced_by_version
+
+    if media_referenced_by_version(business_id, previous_url, get_connection):
+        return ""
     try:
         removed = delete_business_image(business_id, previous_url)
         if previous_url.startswith(f"/media/business_{business_id}/") and not removed:

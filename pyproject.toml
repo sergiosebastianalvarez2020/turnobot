@@ -75,6 +75,12 @@ python_version = "3.12"
 warn_unused_ignores = true
 explicit_package_bases = true
 files = [
+    "application/frontend.py",
+    "services/visual_editor.py",
+    "services/business_templates.py",
+    "routes/superadmin_visual_workspace.py",
+    "tests/test_visual_workspace.py",
+    "tests/visual/test_visual_workspace_browser.py",
     "services/platform_delegation.py",
     "routes/superadmin_delegation.py",
     "tests/test_platform_delegation.py",

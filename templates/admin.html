@@ -60,6 +60,8 @@
                 <a href="#compartir" class="nav-item">Enlace y QR</a>
                 <a href="#configuracion" class="nav-item">Configuración</a>
                 <a href="#identidad" class="nav-item">Identidad visual</a>
+                <a href="{{ url_for('delegated_visual_workspace', slug=delegated_business.slug) }}" class="nav-item">Editor visual avanzado</a>
+                <a href="{{ url_for('delegated_template_library', slug=delegated_business.slug) }}" class="nav-item">Plantillas</a>
                 <a href="#horarios" class="nav-item">Horarios</a>
                 <a href="#servicios" class="nav-item">Servicios</a>
                 <a href="#recursos" class="nav-item">Recursos</a>
