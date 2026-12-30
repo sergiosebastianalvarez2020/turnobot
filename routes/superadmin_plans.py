@@ -5,6 +5,7 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from flask import abort, redirect, render_template, request, url_for
+from werkzeug.exceptions import Forbidden
 
 from application.platform import _platform_current_user
 from application.requests import get_client_ip
@@ -17,7 +18,7 @@ from services import platform as platform_service
 def _actor() -> dict:
     user, _ = _platform_current_user()
     if user is None:
-        abort(403)
+        raise Forbidden()
     return {"id": user["id"], "email": user["email"], "ip": get_client_ip()}
 
 
@@ -190,6 +191,22 @@ def promotions_status(promo_id: int):
     )
 
 
+def _build_offer_simulation() -> dict | None:
+    sim_plan_id = str(request.args.get("sim_plan_id") or "").strip()
+    if not sim_plan_id.isdigit():
+        return None
+    sim_plan = plans_svc.get_plan_detail(int(sim_plan_id))
+    if not sim_plan or not sim_plan.get("current_version"):
+        return None
+    sim_promo_id = str(request.args.get("sim_promo_id") or "").strip()
+    sim_cond_id = str(request.args.get("sim_cond_id") or "").strip()
+    promo_obj = plans_svc.get_promotion(int(sim_promo_id)) if sim_promo_id.isdigit() else None
+    cond_obj = plans_svc.get_business_condition(int(sim_cond_id)) if sim_cond_id.isdigit() else None
+    return plans_svc.calculate_effective_offer(
+        sim_plan["current_version"], promotion=promo_obj, business_condition=cond_obj
+    )
+
+
 def conditions_index():
     denied = _superadmin_gate()
     if denied:
@@ -201,25 +218,6 @@ def conditions_index():
     businesses = platform_service.list_businesses_for_platform()
     promotions = plans_svc.list_promotions(status="active")
 
-    simulation = None
-    sim_plan_id = str(request.args.get("sim_plan_id") or "").strip()
-    if sim_plan_id.isdigit():
-        sim_plan = plans_svc.get_plan_detail(int(sim_plan_id))
-        if sim_plan and sim_plan.get("current_version"):
-            sim_promo_id = str(request.args.get("sim_promo_id") or "").strip()
-            sim_cond_id = str(request.args.get("sim_cond_id") or "").strip()
-            promo_obj = (
-                plans_svc.get_promotion(int(sim_promo_id)) if sim_promo_id.isdigit() else None
-            )
-            cond_obj = (
-                plans_svc.get_business_condition(int(sim_cond_id))
-                if sim_cond_id.isdigit()
-                else None
-            )
-            simulation = plans_svc.calculate_effective_offer(
-                sim_plan["current_version"], promotion=promo_obj, business_condition=cond_obj
-            )
-
     ctx = _common_ctx("conditions")
     ctx.update(
         {
@@ -228,7 +226,7 @@ def conditions_index():
             "businesses": businesses,
             "promotions": promotions,
             "filter_business_id": business_id,
-            "simulation": simulation,
+            "simulation": _build_offer_simulation(),
         }
     )
     return render_template("superadmin_plans_conditions.html", **ctx)

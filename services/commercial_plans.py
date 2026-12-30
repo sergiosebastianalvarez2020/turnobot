@@ -21,6 +21,8 @@ from database import database as db
 CURRENCY_ARS = "ARS"
 CODE_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _COMMERCIAL_LOCK_BASE = 4_000_000_000
+_LABEL_DESCRIPTION = "Descripción"
+_SELECT_PLAN_BY_ID_SQL = "SELECT * FROM commercial_plans WHERE id = ?"
 
 BILLING_PERIODS: dict[str, str] = {
     "monthly": "Mensual",
@@ -377,7 +379,7 @@ def create_plan(data: dict[str, Any], actor: dict[str, Any]) -> dict[str, Any]:
     """Crea un nuevo plan comercial con su versión inicial inmutable (v1)."""
     code = _validate_code(data.get("code"), "Código del plan")
     name = _clean_text(data.get("name"), 120, "Nombre del plan", required=True)
-    description = _clean_text(data.get("description"), 1000, "Descripción")
+    description = _clean_text(data.get("description"), 1000, _LABEL_DESCRIPTION)
     status = str(data.get("status") or "draft").strip()
     if status not in ("draft", "active"):
         raise CommercialError("Un plan nuevo solo puede crearse en estado borrador o activo.")
@@ -482,7 +484,7 @@ def update_plan_and_version(
 ) -> dict[str, Any]:
     """Actualiza metadatos del plan y crea una nueva versión inmutable si cambian precio o condiciones."""
     name = _clean_text(data.get("name"), 120, "Nombre del plan", required=True)
-    description = _clean_text(data.get("description"), 1000, "Descripción")
+    description = _clean_text(data.get("description"), 1000, _LABEL_DESCRIPTION)
     available_for_new = _parse_bool(data.get("available_for_new", False))
     display_order = _parse_int_range(
         data.get("display_order", 0), min_val=0, max_val=9999, label="Orden", default=0
@@ -496,9 +498,7 @@ def update_plan_and_version(
     change_reason = _clean_text(data.get("change_reason"), 300, "Motivo del cambio")
 
     with _commercial_write_tx(lock_id=1000 + int(plan_id)) as conn:
-        plan_row = conn.execute(
-            "SELECT * FROM commercial_plans WHERE id = ?", (plan_id,)
-        ).fetchone()
+        plan_row = conn.execute(_SELECT_PLAN_BY_ID_SQL, (plan_id,)).fetchone()
         if not plan_row:
             raise CommercialNotFoundError("Plan comercial no encontrado.")
         if plan_row["status"] == "archived":
@@ -596,7 +596,7 @@ def set_plan_status(
         raise CommercialError("Estado de plan inválido.")
     now_iso = _format_utc(_now_utc())
     with _commercial_write_tx(lock_id=1000 + int(plan_id)) as conn:
-        row = conn.execute("SELECT * FROM commercial_plans WHERE id = ?", (plan_id,)).fetchone()
+        row = conn.execute(_SELECT_PLAN_BY_ID_SQL, (plan_id,)).fetchone()
         if not row:
             raise CommercialNotFoundError("Plan comercial no encontrado.")
         archived_at = now_iso if new_status == "archived" else None
@@ -710,7 +710,7 @@ def list_plans(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 
 
 def _fetch_plan_detail(conn: Any, plan_id: int) -> dict[str, Any] | None:
-    plan_row = conn.execute("SELECT * FROM commercial_plans WHERE id = ?", (plan_id,)).fetchone()
+    plan_row = conn.execute(_SELECT_PLAN_BY_ID_SQL, (plan_id,)).fetchone()
     if not plan_row:
         return None
     versions = conn.execute(
@@ -764,7 +764,7 @@ def _validate_date_window(starts_raw: Any, ends_raw: Any) -> tuple[str, str | No
 def _validate_promotion_payload(data: dict[str, Any]) -> dict[str, Any]:
     code = _validate_code(data.get("code"), "Código de promoción")
     name = _clean_text(data.get("name"), 120, "Nombre de promoción", required=True)
-    description = _clean_text(data.get("description"), 500, "Descripción")
+    description = _clean_text(data.get("description"), 500, _LABEL_DESCRIPTION)
     discount_type = str(data.get("discount_type") or "").strip()
     if discount_type not in DISCOUNT_TYPES:
         raise CommercialError("Tipo de promoción inválido.")
