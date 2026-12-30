@@ -79,7 +79,8 @@ def test_directory_data_filters_and_pagination(management, monkeypatch):
     active, pending = management
     monkeypatch.setattr(platform_management, "PAGE_SIZE", 1)
     first = platform_management.directory(" A151 ", "", "name", 1)
-    assert first["count"] == 3 and first["pages"] == 3
+    assert first["count"] == 3
+    assert first["pages"] == 3
     assert first["businesses"][0]["id"] == active
     assert first["businesses"][0]["completed"] == 3
     assert first["indicators"]["invited"] == 1
@@ -88,7 +89,8 @@ def test_directory_data_filters_and_pagination(management, monkeypatch):
     assert first["indicators"]["pending"] >= 1
     assert first["indicators"]["incomplete"] >= 2
     invited = platform_management.directory("a151", "invited", "progress", 999)
-    assert invited["count"] == 1 and invited["page"] == 1
+    assert invited["count"] == 1
+    assert invited["page"] == 1
     assert invited["businesses"][0]["id"] == pending
     assert invited["businesses"][0]["completed"] == 1
     assert platform_management.directory("a151%", "", "bad-order", -1)["count"] == 0
@@ -106,14 +108,18 @@ def test_platform_gate_csrf_and_business_scope(management):
     csrf = platform_login(client)
     directory = client.get("/superadmin?q=a151&status=active")
     assert directory.status_code == 200
-    assert "A151 Alfa" in directory.text and "A151 Beta" not in directory.text
+    assert "A151 Alfa" in directory.text
+    assert "A151 Beta" not in directory.text
     detail = client.get(f"/superadmin/negocios/{active}?business_id={pending}")
     assert detail.status_code == 200
-    assert "Servicio Alfa" in detail.text and "Servicio privado Beta" not in detail.text
-    assert "a151 alfa" in detail.text and "a151 beta" not in detail.text
+    assert "Servicio Alfa" in detail.text
+    assert "Servicio privado Beta" not in detail.text
+    assert "a151 alfa" in detail.text
+    assert "a151 beta" not in detail.text
     assert "data:image/png;base64," in detail.text
     invite_page = client.get(f"/superadmin/negocios/{pending}").text
-    assert "Vencida" in invite_page and "Revocada" in invite_page
+    assert "Vencida" in invite_page
+    assert "Revocada" in invite_page
     assert "synthetic-secret-hash" not in invite_page
     assert client.get("/superadmin/negocios/999999").status_code == 404
     assert client.post(f"/superadmin/negocios/{active}/desactivar").status_code == 400

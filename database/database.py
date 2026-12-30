@@ -612,6 +612,26 @@ def _provision_onboarding_draft(connection, business_id, onboarding, actor):
         )
 
 
+def _validate_business_provisioning(name, email, password, slug):
+    clean_name = name.strip() if isinstance(name, str) else ""
+    clean_email = email.strip().lower() if isinstance(email, str) else ""
+    clean_password = password if isinstance(password, str) else None
+    if not 2 <= len(clean_name) <= 120:
+        raise BusinessProvisioningRejected("nombre de negocio inválido")
+    if not is_valid_email(clean_email):
+        raise BusinessProvisioningRejected("email inválido")
+    pending = clean_password is None
+    if clean_password is not None and len(clean_password) < 12:
+        raise BusinessProvisioningRejected("la contraseña debe tener al menos 12 caracteres")
+    if slug is not None:
+        clean_slug = (slug or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", clean_slug):
+            raise BusinessProvisioningRejected("slug inválido")
+        return clean_name, clean_email, clean_password, pending, clean_slug, None
+    base_slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower().strip()).strip("-") or "negocio"
+    return clean_name, clean_email, clean_password, pending, None, base_slug
+
+
 def create_business_with_owner(
     name, email, password=None, slug=None, terms_acceptance=None, onboarding=None, actor=None
 ):
@@ -628,23 +648,9 @@ def create_business_with_owner(
 
     Devuelve {"business_id", "slug", "user_id", "pending": bool}.
     """
-    name = name.strip() if isinstance(name, str) else ""
-    email = email.strip().lower() if isinstance(email, str) else ""
-    password = password if isinstance(password, str) else None
-    if not 2 <= len(name) <= 120:
-        raise BusinessProvisioningRejected("nombre de negocio inválido")
-    if not is_valid_email(email):
-        raise BusinessProvisioningRejected("email inválido")
-    pending = password is None
-    if not pending and len(password) < 12:
-        raise BusinessProvisioningRejected("la contraseña debe tener al menos 12 caracteres")
-
-    if slug is not None:
-        slug = (slug or "").strip().lower()
-        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug):
-            raise BusinessProvisioningRejected("slug inválido")
-    else:
-        base_slug = re.sub(r"[^a-z0-9]+", "-", name.lower().strip()).strip("-") or "negocio"
+    name, email, password, pending, slug, base_slug = _validate_business_provisioning(
+        name, email, password, slug
+    )
 
     connection = get_connection()
     try:

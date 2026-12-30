@@ -311,6 +311,33 @@ def _admin_usuarios_gate():
     return None
 
 
+def _admin_listing_state(business_id, delegated_mode):
+    status = request.args.get("status") or "confirmed"
+    if status not in {"confirmed", "cancelled", "completed", "no_show"}:
+        status = "confirmed"
+    appointment_date = request.args.get("fecha") or None
+    per_page = min(50, max(1, int(request.args.get("per_page", "25"))))
+    counts = {} if delegated_mode else get_appointment_counts(business_id)
+    total = counts.get(status, 0)
+    total_pages = max(1, (total + per_page - 1) // per_page)
+    page = max(1, min(int(request.args.get("page", "1")), total_pages))
+    return status, appointment_date, per_page, counts, total, total_pages, page
+
+
+def _admin_actor_permissions(business_id, delegated_mode):
+    actor_user_id = None if delegated_mode else session.get("user_id")
+    membership = (
+        get_membership_scoped(actor_user_id, business_id) if actor_user_id and business_id else None
+    )
+    is_owner = bool(membership and membership["role_name"] == "owner")
+    can_manage_memberships = bool(
+        actor_user_id
+        and business_id
+        and memberships.can_manage_memberships(actor_user_id, business_id)
+    )
+    return is_owner, can_manage_memberships
+
+
 def _render_admin():
     business_id = get_current_business_id()
     delegated_mode = getattr(g, "delegated_management", None) is not None
@@ -334,26 +361,17 @@ def _render_admin():
         }
     services = get_all_services_scoped(business_id)
     onboarding = product.get_onboarding_state(business_id, settings, services)
-    status = request.args.get("status") or "confirmed"
-    if status not in {"confirmed", "cancelled", "completed", "no_show"}:
-        status = "confirmed"
-    appointment_date = request.args.get("fecha") or None
-    per_page = min(50, max(1, int(request.args.get("per_page", "25"))))
-    counts = {} if delegated_mode else get_appointment_counts(business_id)
-    total_appointments_for_status = counts.get(status, 0)
-    total_pages = max(1, (total_appointments_for_status + per_page - 1) // per_page)
-    page = max(1, min(int(request.args.get("page", "1")), total_pages))
+    (
+        status,
+        appointment_date,
+        per_page,
+        counts,
+        total_appointments_for_status,
+        total_pages,
+        page,
+    ) = _admin_listing_state(business_id, delegated_mode)
     offset = (page - 1) * per_page
-    actor_user_id = None if delegated_mode else session.get("user_id")
-    membership = (
-        get_membership_scoped(actor_user_id, business_id) if actor_user_id and business_id else None
-    )
-    is_owner = bool(membership and membership["role_name"] == "owner")
-    can_manage_memberships = bool(
-        actor_user_id
-        and business_id
-        and memberships.can_manage_memberships(actor_user_id, business_id)
-    )
+    is_owner, can_manage_memberships = _admin_actor_permissions(business_id, delegated_mode)
     weekly_schedule = get_all_weekly_schedules_scoped(business_id) if business_id else []
     visual_config, visual_locked = visual_identity.load_identity(business_id)
     appointments_list = (

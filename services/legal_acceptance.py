@@ -75,6 +75,48 @@ def optional_terms_acceptance(
     )
 
 
+def _clean_acceptance_values(
+    subject_type,
+    subject_id,
+    business_id,
+    appointment_id,
+    channel,
+    terms_version,
+    privacy_version,
+    ip_address,
+    user_agent,
+):
+    if not isinstance(terms_version, str) or terms_version.strip() != TERMS_VERSION:
+        raise ValueError("La versión de los Términos y Condiciones no es la vigente.")
+    return (
+        subject_type,
+        (subject_id or "").strip()[:255] or "unknown",
+        business_id,
+        appointment_id,
+        terms_version,
+        privacy_version,
+        channel,
+        (ip_address or "").strip()[:64] or None,
+        (user_agent or "").strip()[:255] or None,
+    )
+
+
+def _insert_acceptance(connection, values):
+    cursor = connection.execute(
+        """INSERT INTO terms_acceptances
+           (subject_type, subject_id, business_id, appointment_id,
+            terms_version, privacy_version, channel, ip_address, user_agent)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id""",
+        values,
+    )
+    row = cursor.fetchone()
+    acceptance_id = row["id"] if row is not None else getattr(cursor, "lastrowid", None)
+    if acceptance_id is None:
+        raise RuntimeError("No se pudo registrar la aceptación de términos.")
+    return int(acceptance_id)
+
+
 def record_terms_acceptance(
     subject_type: str,
     subject_id: str,
@@ -94,40 +136,25 @@ def record_terms_acceptance(
     neither commits nor closes it, so the acceptance can roll back atomically
     with the business, invitation or appointment it belongs to.
     """
-    if not isinstance(terms_version, str) or terms_version.strip() != TERMS_VERSION:
-        raise ValueError("La versión de los Términos y Condiciones no es la vigente.")
-    clean_subject = (subject_id or "").strip()[:255] or "unknown"
-    clean_ip = (ip_address or "").strip()[:64] or None
-    clean_ua = (user_agent or "").strip()[:255] or None
+    values = _clean_acceptance_values(
+        subject_type,
+        subject_id,
+        business_id,
+        appointment_id,
+        channel,
+        terms_version,
+        privacy_version,
+        ip_address,
+        user_agent,
+    )
     owns_connection = connection is None
     if owns_connection:
         connection = database.get_connection()
     try:
-        cursor = connection.execute(
-            """INSERT INTO terms_acceptances
-               (subject_type, subject_id, business_id, appointment_id,
-                terms_version, privacy_version, channel, ip_address, user_agent)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               RETURNING id""",
-            (
-                subject_type,
-                clean_subject,
-                business_id,
-                appointment_id,
-                terms_version,
-                privacy_version,
-                channel,
-                clean_ip,
-                clean_ua,
-            ),
-        )
-        row = cursor.fetchone()
-        acceptance_id = row["id"] if row is not None else getattr(cursor, "lastrowid", None)
-        if acceptance_id is None:
-            raise RuntimeError("No se pudo registrar la aceptación de términos.")
+        acceptance_id = _insert_acceptance(connection, values)
         if owns_connection:
             connection.commit()
-        return int(acceptance_id)
+        return acceptance_id
     except Exception:
         if owns_connection:
             connection.rollback()

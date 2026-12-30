@@ -121,7 +121,8 @@ def test_create_trial_paid_promo_condition_and_frozen_snapshot(management):  # n
     replay = subs.create_subscription(
         active, plan["id"], ACTOR, at_time=T0, idempotency_key="k-trial"
     )
-    assert replay["id"] == trial["id"] and replay["idempotent_replay"] is True
+    assert replay["id"] == trial["id"]
+    assert replay["idempotent_replay"] is True
 
     # A later plan price version must not mutate the frozen snapshot.
     plans_svc.update_plan_and_version(
@@ -143,7 +144,8 @@ def test_create_trial_paid_promo_condition_and_frozen_snapshot(management):  # n
 
     # Billing contract for A-15.7 while trialing.
     contract = subs.get_billing_contract(active)
-    assert contract is not None and contract["subscription_id"] == trial["id"]
+    assert contract is not None
+    assert contract["subscription_id"] == trial["id"]
     assert contract["billable_now"] is False
     assert contract["next_charge_cents"] == 800000 + 200000
 
@@ -180,8 +182,10 @@ def test_paid_periods_and_business_condition_priority(management):  # noqa: F811
     assert sub["effective_setup_fee_cents"] == 0
     assert sub["current_period_end"] == "2027-04-30T10:00:00+00:00"
     contract = subs.get_subscription_billing_contract(sub["id"])
-    assert contract is not None and contract["setup_fee_applicable"] is False
-    assert contract["next_charge_cents"] == 700000 and contract["billable_now"] is True
+    assert contract is not None
+    assert contract["setup_fee_applicable"] is False
+    assert contract["next_charge_cents"] == 700000
+    assert contract["billable_now"] is True
 
     # Condition belongs to another business => rejected for pending.
     with pytest.raises(subs.SubscriptionError):
@@ -229,7 +233,8 @@ def test_cancel_contract_b_repeat_a_without_touching_b(management):  # noqa: F81
     b_after = subs.get_subscription(sub_b["id"])
     assert b_after["effective_price_cents"] == b_before["effective_price_cents"]
     assert b_after["commercial_status"] == b_before["commercial_status"]
-    assert len(b_after["events"]) == len(b_before["events"]) == 1
+    assert len(b_after["events"]) == len(b_before["events"])
+    assert len(b_after["events"]) == 1
 
     # Cancel B, then A can be contracted again; B history stays intact.
     subs.cancel_subscription(
@@ -238,7 +243,8 @@ def test_cancel_contract_b_repeat_a_without_touching_b(management):  # noqa: F81
     sub_a2 = subs.create_subscription(
         active, plan_a["id"], ACTOR, use_trial=False, at_time=T0, idempotency_key="k-a3"
     )
-    assert sub_a2["plan_code_snapshot"] == "plan-a" and sub_a2["id"] != sub_a["id"]
+    assert sub_a2["plan_code_snapshot"] == "plan-a"
+    assert sub_a2["id"] != sub_a["id"]
     b_hist = subs.get_subscription(sub_b["id"])
     assert b_hist["commercial_status"] == "canceled"
     assert b_hist["effective_price_cents"] == b_before["effective_price_cents"]
@@ -261,7 +267,8 @@ def test_renew_change_expire_reactivate_operational(management):  # noqa: F811
         at_time=dt.datetime(2027, 2, 10, tzinfo=dt.UTC),
         idempotency_key="k-renew-1",
     )
-    assert renewed["commercial_status"] == "active" and renewed["renewal_count"] == 1
+    assert renewed["commercial_status"] == "active"
+    assert renewed["renewal_count"] == 1
     assert renewed["current_period_start"] == "2027-02-28T10:00:00+00:00"
     assert renewed["current_period_end"] == "2027-03-31T10:00:00+00:00"
     replay = subs.renew_subscription(
@@ -270,7 +277,8 @@ def test_renew_change_expire_reactivate_operational(management):  # noqa: F811
         at_time=dt.datetime(2027, 2, 10, tzinfo=dt.UTC),
         idempotency_key="k-renew-1",
     )
-    assert replay["idempotent_replay"] is True and replay["renewal_count"] == 1
+    assert replay["idempotent_replay"] is True
+    assert replay["renewal_count"] == 1
 
     # Explicit plan change requires reason and snapshots the new plan.
     with pytest.raises(subs.SubscriptionError):
@@ -293,7 +301,8 @@ def test_renew_change_expire_reactivate_operational(management):  # noqa: F811
     op = subs.set_operational_status(
         sub["id"], "suspended", ACTOR, reason="Riesgo", idempotency_key="k-op-1"
     )
-    assert op["operational_status"] == "suspended" and op["commercial_status"] == "active"
+    assert op["operational_status"] == "suspended"
+    assert op["commercial_status"] == "active"
 
     # Expire -> past_due -> expired; renewals blocked while expired.
     past = subs.expire_subscription(
@@ -471,7 +480,8 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
         cookie["business_id"] = active
         cookie["role"] = "owner"
     denied = owner.get("/superadmin/suscripciones")
-    assert denied.status_code in (301, 302) and "/superadmin/login" in denied.location
+    assert denied.status_code in (301, 302)
+    assert "/superadmin/login" in denied.location
 
     client = application.app.test_client()
     _login(client)
@@ -514,7 +524,8 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
         },
         follow_redirects=False,
     )
-    assert created.status_code == 302 and "/suscripciones/" in created.location
+    assert created.status_code == 302
+    assert "/suscripciones/" in created.location
     sub_id = subs.list_business_subscriptions(active)[0]["id"]
     client.post(
         "/superadmin/suscripciones/crear",
@@ -530,7 +541,8 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
     assert len(subs.list_business_subscriptions(active)) == 1
 
     detail = client.get(f"/superadmin/suscripciones/{sub_id}")
-    assert detail.status_code == 200 and "Contrato para A-15.7" in detail.text
+    assert detail.status_code == 200
+    assert "Contrato para A-15.7" in detail.text
     assert client.get("/superadmin/suscripciones/999999").status_code == 404
 
     bad = client.post(
@@ -538,7 +550,8 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
         data={"csrf_token": csrf, "reason": "", "idempotency_key": uuid.uuid4().hex},
         follow_redirects=False,
     )
-    assert bad.status_code == 302 and "error=" in bad.location
+    assert bad.status_code == 302
+    assert "error=" in bad.location
     assert subs.get_subscription(sub_id)["commercial_status"] == "active"
 
     ok = client.post(
@@ -549,7 +562,8 @@ def test_routes_superadmin_gate_csrf_origin_and_flow(management):  # noqa: F811
     assert ok.status_code == 302
     assert subs.get_subscription(sub_id)["commercial_status"] == "canceled"
     actions = _audit_actions()
-    assert "subscription_created" in actions and "subscription_canceled" in actions
+    assert "subscription_created" in actions
+    assert "subscription_canceled" in actions
 
 
 def test_pure_helpers_date_parsing_and_unique():
@@ -569,9 +583,7 @@ def test_pure_helpers_date_parsing_and_unique():
     with pytest.raises(subs.SubscriptionError):
         subs._clean_text("toolongvalue", 3, "Campo")
     with pytest.raises(subs.SubscriptionError):
-        subs._clean_text("ok", 10, "Campo", required=False) if False else subs._clean_text(
-            "", 10, "Campo", required=True
-        )
+        subs._clean_text("", 10, "Campo", required=True)
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -660,12 +672,12 @@ def test_plan_and_condition_error_branches(management):  # noqa: F811
             idempotency_key="k-old-cond",
         )
 
-    with pytest.raises(subs.SubscriptionNotFoundError):
-        conn = db.get_connection()
-        try:
+    conn = db.get_connection()
+    try:
+        with pytest.raises(subs.SubscriptionNotFoundError):
             subs._fetch_subscription_row(conn, 999999)
-        finally:
-            conn.close()
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("db_connect", ["sqlite"], indirect=True)
@@ -705,7 +717,8 @@ def test_http_all_actions(management):  # noqa: F811
     assert subs.get_subscription(sub["id"])["plan_code_snapshot"] == "http-plan-b"
     # Invalid plan on change-plan redirects with error (no 500).
     resp = _post(f"{sub['id']}/cambiar-plan", new_plan_id="", reason="Upgrade")
-    assert resp.status_code == 302 and "error=" in resp.location
+    assert resp.status_code == 302
+    assert "error=" in resp.location
     # Missing subscription on an action -> 404.
     assert _post("999999/renovar", reason="Pago").status_code == 404
     # Create form without business/plan -> redirected error, no row created.
@@ -715,5 +728,6 @@ def test_http_all_actions(management):  # noqa: F811
         data={"csrf_token": csrf, "idempotency_key": uuid.uuid4().hex},
         follow_redirects=False,
     )
-    assert resp.status_code == 302 and "error=" in resp.location
+    assert resp.status_code == 302
+    assert "error=" in resp.location
     assert len(subs.list_business_subscriptions(active)) == before

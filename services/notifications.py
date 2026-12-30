@@ -265,16 +265,7 @@ def _send_email(to_addr, subject, html, text, *, sensitive=False):
 # ============================================================
 
 
-def _build_confirmation(appointment, business, management_url, management_code=""):
-    business_name = _esc(business.get("business_name") or _DEFAULT_BUSINESS_NAME)
-    name = _esc(appointment.get("customer_name") or "cliente")
-    service = _esc(appointment.get("service") or "")
-    date = _esc(appointment.get("appointment_date") or "")
-    if len(date) == 10 and date[4] == "-" and date[7] == "-":
-        date = f"{date[8:10]}/{date[5:7]}/{date[:4]}"
-    time = _fmt_hour(appointment.get("appointment_time"))
-    end = _fmt_hour(appointment.get("appointment_end"))
-
+def _confirmation_text(name, business_name, service, date, time, end, management_url, code):
     text = (
         f"Hola {name},\n\n"
         f"Tu turno en {business_name} fue confirmado.\n\n"
@@ -287,10 +278,13 @@ def _build_confirmation(appointment, business, management_url, management_code="
     text += "\n"
     if management_url:
         text += f"\n¿Necesitás cancelar o reprogramar? Gestioná tu turno acá:\n{management_url}\n"
-    if management_url and management_code:
-        text += f"\nCódigo de gestión: {management_code}\nGuardalo en privado.\n"
+    if management_url and code:
+        text += f"\nCódigo de gestión: {code}\nGuardalo en privado.\n"
     text += "\n¡Te esperamos!\n" + business_name
+    return text
 
+
+def _confirmation_html(name, business_name, service, date, time, end, management_url, code):
     rows = (
         f"<tr><td><strong>Servicio</strong></td><td>{service}</td></tr>"
         f"<tr><td><strong>Fecha</strong></td><td>{date}</td></tr>"
@@ -311,10 +305,26 @@ def _build_confirmation(appointment, business, management_url, management_code="
         f"<table>{rows}</table>{link_html}"
         f"<p>¡Te esperamos!</p>"
     )
-    if management_url and management_code:
-        html += (
-            f"<p>Código de gestión: <code>{_esc(management_code)}</code>. Guardalo en privado.</p>"
-        )
+    if management_url and code:
+        html += f"<p>Código de gestión: <code>{_esc(code)}</code>. Guardalo en privado.</p>"
+    return html
+
+
+def _build_confirmation(appointment, business, management_url, management_code=""):
+    business_name = _esc(business.get("business_name") or _DEFAULT_BUSINESS_NAME)
+    name = _esc(appointment.get("customer_name") or "cliente")
+    service = _esc(appointment.get("service") or "")
+    date = _esc(appointment.get("appointment_date") or "")
+    if len(date) == 10 and date[4] == "-" and date[7] == "-":
+        date = f"{date[8:10]}/{date[5:7]}/{date[:4]}"
+    time = _fmt_hour(appointment.get("appointment_time"))
+    end = _fmt_hour(appointment.get("appointment_end"))
+    text = _confirmation_text(
+        name, business_name, service, date, time, end, management_url, management_code
+    )
+    html = _confirmation_html(
+        name, business_name, service, date, time, end, management_url, management_code
+    )
     return text, html
 
 

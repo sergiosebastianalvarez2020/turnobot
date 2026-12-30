@@ -114,10 +114,12 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
         assert response.request.header_value("origin") == base
         matches_csrf = response.request.header_value("x-customer-csrf") == csrf.value
         assert matches_csrf, "The chat POST must send the session's bound CSRF nonce"
-        assert response.ok and response.json()["success"]
+        assert response.ok
+        assert response.json()["success"]
         reply = response.json()["response"]
         assert f"Turno {owned_id}: Consulta" in reply
-        assert "Turno ajeno" not in reply and "Otro comercio" not in reply
+        assert "Turno ajeno" not in reply
+        assert "Otro comercio" not in reply
         expect(page.locator("#chat")).to_contain_text(reply)
 
         for headers in (
@@ -150,7 +152,8 @@ def test_public_chat_and_inline_booking_send_bound_customer_csrf(
         reserved = pending_booking.value
         booking_csrf_matches = reserved.request.header_value("x-customer-csrf") == csrf.value
         assert booking_csrf_matches, "The inline reservation must send the bound CSRF nonce"
-        assert reserved.status == 201 and reserved.json()["success"]
+        assert reserved.status == 201
+        assert reserved.json()["success"]
         page.locator('.quick-action[data-message="Quiero consultar mis turnos"]').click()
         expect(page).to_have_url(base + "/b/identity/cliente")
         expect(page.locator("[data-customer-private]")).to_be_visible()
@@ -294,11 +297,9 @@ def test_identity_survives_browser_and_server_restart(identity_env, width, tmp_p
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         cookies = {cookie["name"]: cookie for cookie in context.cookies()}
         for name in ["tb_customer_session", "tb_customer_device"]:
-            assert (
-                cookies[name]["secure"]
-                and cookies[name]["httpOnly"]
-                and cookies[name]["expires"] > 0
-            )
+            assert cookies[name]["secure"]
+            assert cookies[name]["httpOnly"]
+            assert cookies[name]["expires"] > 0
         assert "tb_customer_session=" not in page.evaluate("document.cookie")
 
         # First booking consumes OTP in the same transaction as the appointment/legal record.

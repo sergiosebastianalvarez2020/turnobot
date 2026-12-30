@@ -52,6 +52,34 @@ def csrf_value() -> str:
     )
 
 
+def _require_customer_write_csrf(conn: Any, principal: sessions.Principal) -> None:
+    nonce = csrf_value()
+    origin = request.headers.get("Origin")
+    if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
+        raise AuthorizationError("csrf_required")
+    valid = (
+        isinstance(nonce, str)
+        and bool(request.cookies.get(sessions.CSRF_COOKIE))
+        and sessions.check_csrf(conn, principal, nonce)
+        and secrets.compare_digest(request.cookies[sessions.CSRF_COOKIE], nonce)
+    )
+    if not valid:
+        raise AuthorizationError("csrf_required")
+
+
+def _require_recent_authentication(
+    conn: Any, business_id: int | None, principal: sessions.Principal, *, force: bool = False
+) -> None:
+    if not force and (business_id is None or get_security_level(conn, business_id) != 3):
+        return
+    from services.identity import config
+
+    if sessions.now() - principal.authenticated_at > timedelta(
+        minutes=config.load(conn)["recent_minutes"]
+    ):
+        raise AuthorizationError("step_up_required")
+
+
 def customer(
     conn: Any, business_id: int | None = None, *, write: bool = False, risk: bool = False
 ) -> sessions.Principal | None:
@@ -71,29 +99,19 @@ def customer(
         if link and link["link_status"] == "blocked":
             raise AuthorizationError("identity_blocked")
     if write:
-        nonce = csrf_value()
-        origin = request.headers.get("Origin")
-        if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
-            raise AuthorizationError("csrf_required")
-        if (
-            not isinstance(nonce, str)
-            or not request.cookies.get(sessions.CSRF_COOKIE)
-            or not sessions.check_csrf(conn, principal, nonce)
-            or not secrets.compare_digest(request.cookies[sessions.CSRF_COOKIE], nonce)
-        ):
-            raise AuthorizationError("csrf_required")
+        _require_customer_write_csrf(conn, principal)
     if risk or (business_id is not None and get_security_level(conn, business_id) == 3):
-        from services.identity import config
-
-        if sessions.now() - principal.authenticated_at > timedelta(
-            minutes=config.load(conn)["recent_minutes"]
-        ):
-            raise AuthorizationError("step_up_required")
+        _require_recent_authentication(conn, business_id, principal, force=risk)
     return principal
 
 
 def booking_customer(
-    conn: Any, business_id: int, phone: str, otp_customer_id: int | None, email: str | None = None
+    conn: Any,
+    business_id: int,
+    phone: str,
+    otp_customer_id: int | None,
+    email: str | None = None,
+    authenticated_customer_id: int | None = None,
 ) -> tuple[int | None, dict[str, Any] | None]:
     if not is_identity_enabled(conn, business_id):
         return otp_customer_id, None
@@ -110,32 +128,10 @@ def booking_customer(
         from services.identity.whatsapp import current_verified_customer
 
         customer_id = current_verified_customer(conn, business_id, phone)
+    if authenticated_customer_id is not None and customer_id != authenticated_customer_id:
+        raise AuthorizationError("identity_mismatch")
     if customer_id is not None:
-        channels = conn.execute(
-            "SELECT channel,normalized_value FROM customer_channels WHERE customer_id=? AND status='active' AND verified_at IS NOT NULL AND is_shared=FALSE",
-            (customer_id,),
-        ).fetchall()
-        phones = {r[1] for r in channels if r[0] == "phone"}
-        emails = {r[1] for r in channels if r[0] == "email"}
-        if phones:
-            from services.identity.channels import ChannelError
-
-            try:
-                matches = normalize_phone_e164(phone, "AR") in phones
-            except ChannelError:
-                raise AuthorizationError("invalid_phone") from None
-            if not matches:
-                raise AuthorizationError("identity_mismatch")
-        elif not email or email.strip().lower() not in emails:
-            raise AuthorizationError("identity_mismatch")
-        require_consent(conn, customer_id, "identity_link", business_id)
-        try:
-            resolved = resolve_identity_for_booking(
-                conn, business_id, phone, region="AR", authenticated_customer_id=customer_id
-            )
-        except IdentityNotLinkableError:
-            raise AuthorizationError("identity_blocked") from None
-        return customer_id, resolved
+        return _resolve_verified_booking_customer(conn, business_id, phone, email, customer_id)
     if _operator.get() == business_id:
         return None, None
     if (
@@ -144,6 +140,42 @@ def booking_customer(
     ):
         raise AuthorizationError("verification_required")
     return None, resolve_identity_for_booking(conn, business_id, phone, region="AR")
+
+
+def _resolve_verified_booking_customer(
+    conn: Any, business_id: int, phone: str, email: str | None, customer_id: int
+) -> tuple[int, dict[str, Any]]:
+    channels = conn.execute(
+        "SELECT channel,normalized_value FROM customer_channels WHERE customer_id=? AND status='active' AND verified_at IS NOT NULL AND is_shared=FALSE",
+        (customer_id,),
+    ).fetchall()
+    phones = {row[1] for row in channels if row[0] == "phone"}
+    emails = {row[1] for row in channels if row[0] == "email"}
+    _validate_verified_booking_channel(phone, email, phones, emails)
+    require_consent(conn, customer_id, "identity_link", business_id)
+    try:
+        resolved = resolve_identity_for_booking(
+            conn, business_id, phone, region="AR", authenticated_customer_id=customer_id
+        )
+    except IdentityNotLinkableError:
+        raise AuthorizationError("identity_blocked") from None
+    return customer_id, resolved
+
+
+def _validate_verified_booking_channel(
+    phone: str, email: str | None, phones: set[str], emails: set[str]
+) -> None:
+    if phones:
+        from services.identity.channels import ChannelError
+
+        try:
+            matches = normalize_phone_e164(phone, "AR") in phones
+        except ChannelError:
+            raise AuthorizationError("invalid_phone") from None
+        if not matches:
+            raise AuthorizationError("identity_mismatch")
+    elif not email or email.strip().lower() not in emails:
+        raise AuthorizationError("identity_mismatch")
 
 
 def booking_verification(conn: Any, business_id: int, verification_id: int) -> int | None:

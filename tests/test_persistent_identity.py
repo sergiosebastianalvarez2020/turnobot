@@ -139,7 +139,8 @@ def booking(env, hour="09:00", **extra):
 def test_direct_api_cannot_bypass_otp_or_supply_customer_id(identity_env):
     env = identity_env
     response = booking(env, customer_id=1, authenticated_customer_id=1, verification_id=1)
-    assert response.status_code == 400 and response.json["reason"] == "verification_required"
+    assert response.status_code == 400
+    assert response.json["reason"] == "verification_required"
     with closing(env.connect()) as db:
         assert (
             db.execute(
@@ -164,7 +165,8 @@ def test_aws_waitress_keeps_https_origin_and_csrf_for_customer_booking(identity_
     ]
     (command,) = exec_start
     options, apps = Adjustments.parse_args(shlex.split(command)[1:])
-    assert apps == ["wsgi:app"] and options["host"] == "127.0.0.1"
+    assert apps == ["wsgi:app"]
+    assert options["host"] == "127.0.0.1"
     options.pop("help")
     options.pop("call")
     server = create_server(
@@ -212,9 +214,11 @@ def test_aws_waitress_keeps_https_origin_and_csrf_for_customer_booking(identity_
 
     try:
         invalid_origin = submit("https://other.invalid", csrf=True)
-        assert invalid_origin[0] == 400 and invalid_origin[1]["reason"] == "csrf_required"
+        assert invalid_origin[0] == 400
+        assert invalid_origin[1]["reason"] == "csrf_required"
         missing_csrf = submit(ORIGIN, csrf=False)
-        assert missing_csrf[0] == 400 and missing_csrf[1]["reason"] == "csrf_required"
+        assert missing_csrf[0] == 400
+        assert missing_csrf[1]["reason"] == "csrf_required"
         first = submit(ORIGIN, csrf=True)
         replay = submit(ORIGIN, csrf=True)
         assert (first[0], replay[0]) == (201, 200)
@@ -490,7 +494,8 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
         {"confirm": True, "confirmation": preview.json["confirmation"]},
         customer_csrf=True,
     )
-    assert done.status_code == 200 and done.json["success"], done.text
+    assert done.status_code == 200, done.text
+    assert done.json["success"], done.text
     with closing(env.connect()) as db:
         row = db.execute(
             "SELECT appointment_time,status FROM appointments WHERE id=?", (identifier,)
@@ -499,8 +504,10 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
             "SELECT revision,status FROM google_calendar_outbox WHERE business_id=? AND appointment_id=?",
             (env.bid, identifier),
         ).fetchone()
-    assert str(row[0]).startswith("11:00") and row[1] == "confirmed"
-    assert revision[0] > initial_revision and revision[1] == "queued"
+    assert str(row[0]).startswith("11:00")
+    assert row[1] == "confirmed"
+    assert revision[0] > initial_revision
+    assert revision[1] == "queued"
     preview = post(
         env,
         "/b/identity/cliente/operacion",
@@ -513,7 +520,8 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
         {"confirm": True, "confirmation": preview.json["confirmation"]},
         customer_csrf=True,
     )
-    assert done.status_code == 200 and done.json["success"], done.text
+    assert done.status_code == 200, done.text
+    assert done.json["success"], done.text
     with closing(env.connect()) as db:
         assert (
             db.execute("SELECT status FROM appointments WHERE id=?", (identifier,)).fetchone()[0]
@@ -523,7 +531,8 @@ def test_management_ownership_confirmation_and_tenant(identity_env):
             "SELECT revision,status FROM google_calendar_outbox WHERE business_id=? AND appointment_id=?",
             (env.bid, identifier),
         ).fetchone()
-    assert final_revision[0] > revision[0] and final_revision[1] == "queued"
+    assert final_revision[0] > revision[0]
+    assert final_revision[1] == "queued"
     assert (
         post(
             env,
@@ -613,9 +622,11 @@ def test_idempotency_cannot_disclose_another_customers_booking(identity_env):
         },
         client=attacker,
     )
-    assert response.status_code == 400 and "Cliente Sint" not in response.text
+    assert response.status_code == 400
+    assert "Cliente Sint" not in response.text
     replay = booking(env, idempotency_key="private-receipt")
-    assert replay.status_code == 200 and replay.json["appointment_id"] == one.json["appointment_id"]
+    assert replay.status_code == 200
+    assert replay.json["appointment_id"] == one.json["appointment_id"]
 
 
 def test_cross_site_post_and_revoked_cookie_replay(identity_env):
@@ -674,7 +685,8 @@ def test_business_consent_is_explicit_and_not_created_by_visiting(identity_env):
         "terms_version": "2026-12-26",
     }
     denied = post(env, "/b/other-identity/api/reservar", data, customer_csrf=True)
-    assert denied.status_code == 400 and denied.json["reason"] == "identity_consent_required"
+    assert denied.status_code == 400
+    assert denied.json["reason"] == "identity_consent_required"
     assert (
         post(
             env,
@@ -721,7 +733,8 @@ def test_otp_resend_and_attempt_limits_are_persistent(identity_env):
             "SELECT attempts,status FROM contact_verifications WHERE id=?",
             (first.json["verification_id"],),
         ).fetchone()
-        assert row[0] == 5 and row[1] == "locked"
+        assert row[0] == 5
+        assert row[1] == "locked"
 
 
 def test_risk_action_requires_recent_otp(identity_env, monkeypatch):
@@ -732,7 +745,8 @@ def test_risk_action_requires_recent_otp(identity_env, monkeypatch):
     response = post(
         env, "/b/identity/cliente/sesion", {"action": "revoke_others"}, customer_csrf=True
     )
-    assert response.status_code == 403 and response.json["code"] == "step_up_required"
+    assert response.status_code == 403
+    assert response.json["code"] == "step_up_required"
 
 
 def test_authenticated_chat_is_local_and_requires_confirmation(identity_env, monkeypatch):
@@ -750,9 +764,11 @@ def test_authenticated_chat_is_local_and_requires_confirmation(identity_env, mon
         "Mis siguientes turnos",
     ]:
         private = post(env, "/b/identity/chat", {"message": phrase}, customer_csrf=True)
-        assert private.status_code == 200 and "Consulta" in private.json["response"]
+        assert private.status_code == 200
+        assert "Consulta" in private.json["response"]
     result = post(env, "/b/identity/chat", {"message": "Mis turnos"}, customer_csrf=True)
-    assert result.status_code == 200 and "Consulta" in result.json["response"]
+    assert result.status_code == 200
+    assert "Consulta" in result.json["response"]
     identifier = booked.json["appointment_id"]
     proposed = post(
         env,
@@ -818,7 +834,8 @@ def test_model_cannot_bypass_otp_or_modify_an_authenticated_booking(identity_env
     }
     with application.app.test_request_context("/b/identity/chat", base_url=ORIGIN):
         result = ai._execute_reservar_turno(arguments, env.bid)
-    assert not result["success"] and result["reason"] == "verification_required"
+    assert not result["success"]
+    assert result["reason"] == "verification_required"
     login(env)
     with application.app.test_request_context(
         "/b/identity/chat",
@@ -834,7 +851,8 @@ def test_model_cannot_bypass_otp_or_modify_an_authenticated_booking(identity_env
         },
     ):
         result = ai._execute_reservar_turno(arguments, env.bid)
-    assert not result["success"] and result["reason"] == "confirmation_required"
+    assert not result["success"]
+    assert result["reason"] == "confirmation_required"
 
 
 @pytest.mark.parametrize(
@@ -1082,7 +1100,8 @@ def test_email_identity_and_foreign_authenticated_customer_are_isolated(identity
     )
     assert denied.status_code == 404
     replay = booking(other, email="second@example.test", idempotency_key="owned-appointment")
-    assert replay.status_code == 400 and "first@example.test" not in replay.text
+    assert replay.status_code == 400
+    assert "first@example.test" not in replay.text
     assert (
         post(
             env, "/b/identity/cliente/sesion", {"action": "logout"}, customer_csrf=True
@@ -1118,7 +1137,8 @@ def test_email_identity_reschedules_twenty_minute_service(identity_env):
         f"/b/identity/cliente/turnos/{created.json['appointment_id']}/horarios?date={second_day}",
         base_url=ORIGIN,
     )
-    assert available.status_code == 200 and "09:40" in available.json["times"]
+    assert available.status_code == 200
+    assert "09:40" in available.json["times"]
     preview = post(
         env,
         "/b/identity/cliente/operacion",
@@ -1173,7 +1193,8 @@ def test_reschedule_rejection_has_safe_reason_and_unchanged_booking(identity_env
             "SELECT appointment_time,status FROM appointments WHERE id=?",
             (created.json["appointment_id"],),
         ).fetchone()
-    assert str(row[0]).startswith("09:00") and row[1] == "confirmed"
+    assert str(row[0]).startswith("09:00")
+    assert row[1] == "confirmed"
 
 
 def test_reschedule_availability_is_scoped_and_checks_historical_duration(identity_env):
@@ -1184,7 +1205,8 @@ def test_reschedule_availability_is_scoped_and_checks_historical_duration(identi
     identifier = created.json["appointment_id"]
     path = f"/b/identity/cliente/turnos/{identifier}/horarios?date=2031-02-05"
     available = env.client.get(path, base_url=ORIGIN)
-    assert available.status_code == 200 and "11:00" in available.json["times"]
+    assert available.status_code == 200
+    assert "11:00" in available.json["times"]
     assert application.app.test_client().get(path, base_url=ORIGIN).status_code == 401
     assert (
         env.client.get(
@@ -1205,7 +1227,8 @@ def test_reschedule_availability_is_scoped_and_checks_historical_duration(identi
         )
         db.commit()
     changed = env.client.get(path, base_url=ORIGIN)
-    assert changed.status_code == 409 and changed.json["code"] == "service_changed"
+    assert changed.status_code == 409
+    assert changed.json["code"] == "service_changed"
     assert "pilot@example.test" not in changed.text
 
 
@@ -1291,7 +1314,8 @@ def test_configuration_limits_and_admin_gates_are_real(identity_env, monkeypatch
         data={"csrf_token": "valid-test-csrf", "absolute_days": "91", "enabled": "1"},
         base_url=ORIGIN,
     )
-    assert invalid.status_code == 200 and "Revis" in invalid.text
+    assert invalid.status_code == 200
+    assert "Revis" in invalid.text
     assert config.load()["absolute_days"] == 90
     for key, value in [
         ("absolute_days", 0),
@@ -1389,7 +1413,8 @@ def test_change_notifications_transactional_and_retryable(identity_env, monkeypa
     assert booked.status_code == 201, booked.text
     identifier = booked.json["appointment_id"]
     profile = env.client.get("/b/identity/cliente/identidad", base_url=ORIGIN)
-    assert profile.status_code == 200 and profile.json["phone"] == PHONE
+    assert profile.status_code == 200
+    assert profile.json["phone"] == PHONE
     # The contact is retained on the owned booking; it is never a verified channel.
     with closing(env.connect()) as db:
         customer_id = db.execute(
@@ -1457,7 +1482,8 @@ def test_change_notifications_transactional_and_retryable(identity_env, monkeypa
     assert appointment_changes.dispatch_change(task)[0] is True
     assert len(sent) == 2
     assert "05/02/2031" in sent[-1][-1]
-    assert "09:00" in sent[-1][-1] and "10:00" in sent[-1][-1]
+    assert "09:00" in sent[-1][-1]
+    assert "10:00" in sent[-1][-1]
 
     plain, html = notifications._build_confirmation(
         {"service": "Consulta", "appointment_date": "2031-02-05", "appointment_time": "09:00"},
@@ -1465,5 +1491,6 @@ def test_change_notifications_transactional_and_retryable(identity_env, monkeypa
         "https://example.test/secure",
         "synthetic-code",
     )
-    assert "05/02/2031" in plain and "synthetic-code" in plain
+    assert "05/02/2031" in plain
+    assert "synthetic-code" in plain
     assert "synthetic-code" in html

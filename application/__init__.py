@@ -165,6 +165,11 @@ def create_app():
     app.errorhandler(Exception)(handle_unhandled_exception)
     app.before_request(_reject_oversized_requests)
 
+    # CSRF is enforced by the route boundary: admin/auth forms use the signed
+    # session token, customer writes require the server-validated identity CSRF
+    # cookie/header and Origin, and provider webhooks verify their signatures.
+    # A global middleware would also reject legitimate signed webhooks and the
+    # public API contracts, so keep the explicit checks at their boundaries.
     from extensions import csrf_token
 
     app.jinja_env.globals["csrf_token"] = csrf_token

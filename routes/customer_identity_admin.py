@@ -11,8 +11,45 @@ from extensions import valid_csrf_token
 from services.identity import config, sessions
 
 
+def _revoke_customer_devices(public_id: str) -> None:
+    db = get_connection()
+    try:
+        row = db.execute("SELECT id FROM customers WHERE public_id=?", (public_id,)).fetchone()
+        if row:
+            sessions.revoke_all(db, row[0])
+        db.commit()
+    finally:
+        db.close()
+
+
+def _save_platform_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    document = {key: int(request.form.get(key, cfg[key])) for key in cfg if key != "enabled"}
+    document["enabled"] = request.form.get("enabled") == "1"
+    operational = config.operational()
+    if document["enabled"] and not (operational["otp_secret"] and operational["email"]):
+        raise ValueError(
+            "Para activar, configurá primero el secreto OTP y al menos un transporte de entrega operativo."
+        )
+    config.save(document)
+    return config.load()
+
+
+def _audit_platform_identity_change() -> None:
+    from routes.superadmin import _platform_current_user
+    from services.platform import log_platform_action
+
+    actor, _ = _platform_current_user()
+    log_platform_action(
+        actor["id"],
+        actor["email"],
+        None,
+        "customer_identity_security",
+        detail="Configuración o revocación de identidad",
+    )
+
+
 def platform_controls():
-    from routes.superadmin import _platform_current_user, _superadmin_gate
+    from routes.superadmin import _superadmin_gate
 
     denied = _superadmin_gate()
     if denied:
@@ -24,39 +61,10 @@ def platform_controls():
             return "Solicitud inválida", 403
         try:
             if request.form.get("action") == "revoke":
-                public_id = request.form.get("customer_public_id", "")
-                db = get_connection()
-                try:
-                    row = db.execute(
-                        "SELECT id FROM customers WHERE public_id=?", (public_id,)
-                    ).fetchone()
-                    if row:
-                        sessions.revoke_all(db, row[0])
-                    db.commit()
-                finally:
-                    db.close()
+                _revoke_customer_devices(request.form.get("customer_public_id", ""))
             else:
-                document = {
-                    key: int(request.form.get(key, cfg[key])) for key in cfg if key != "enabled"
-                }
-                document["enabled"] = request.form.get("enabled") == "1"
-                state = config.operational()
-                if document["enabled"] and not (state["otp_secret"] and state["email"]):
-                    raise ValueError(
-                        "Para activar, configurá primero el secreto OTP y al menos un transporte de entrega operativo."
-                    )
-                config.save(document)
-                cfg = config.load()
-            from services.platform import log_platform_action
-
-            actor, _ = _platform_current_user()
-            log_platform_action(
-                actor["id"],
-                actor["email"],
-                None,
-                "customer_identity_security",
-                detail="Configuración o revocación de identidad",
-            )
+                cfg = _save_platform_config(cfg)
+            _audit_platform_identity_change()
         except (ValueError, TypeError):
             error = "Revisá los límites y la configuración operativa de OTP. No se crearon secretos ni canales."
     db = get_connection()
