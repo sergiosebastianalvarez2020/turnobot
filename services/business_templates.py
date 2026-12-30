@@ -28,6 +28,8 @@ CATEGORIES = (
 )
 COMPONENTS = frozenset({"appearance", "texts", "services", "resources", "hours", "rules"})
 _VISUAL_LOCK_KEY = 3_000_000_001
+INVALID_SUGGESTED_HOURS = "Un horario sugerido no es válido."
+TEMPLATE_NOT_FOUND = "La plantilla no existe."
 STARTERS = {
     "Barbería": ("urbano", [("Corte", 30), ("Barba", 20)], ["Barbero"]),
     "Peluquería": ("elegante", [("Corte", 45), ("Peinado", 45)], ["Profesional"]),
@@ -86,33 +88,39 @@ def _audit(conn, actor, business_id, action, detail):
     )
 
 
+def _suggestion_name(item):
+    if not isinstance(item, dict):
+        raise TemplateError("Una sugerencia no es válida.")
+    name = str(item.get("name", "") or "").strip()
+    if not name or len(name) > 120:
+        raise TemplateError("El nombre de una sugerencia no es válido.")
+    return name
+
+
+def _service_suggestion(item, name):
+    try:
+        duration = int(item.get("duration", 60))
+    except (TypeError, ValueError) as exc:
+        raise TemplateError("La duración sugerida no es válida.") from exc
+    if duration < 5 or duration > 480:
+        raise TemplateError("La duración sugerida debe estar entre 5 y 480 minutos.")
+    description = str(item.get("description", "") or "").strip()
+    if len(description) > 500:
+        raise TemplateError("La descripción sugerida es demasiado larga.")
+    return {"name": name, "duration": duration, "description": description}
+
+
 def _suggestions(items, *, resource=False):
     if not isinstance(items, list) or len(items) > 40:
         raise TemplateError("La lista de sugerencias no es válida.")
     normalized: list[dict[str, str | int]] = []
     seen = set()
     for item in items:
-        if not isinstance(item, dict):
-            raise TemplateError("Una sugerencia no es válida.")
-        name = str(item.get("name", "") or "").strip()
-        if not name or len(name) > 120:
-            raise TemplateError("El nombre de una sugerencia no es válido.")
+        name = _suggestion_name(item)
         if name.casefold() in seen:
             continue
         seen.add(name.casefold())
-        if resource:
-            normalized.append({"name": name})
-            continue
-        try:
-            duration = int(item.get("duration", 60))
-        except (TypeError, ValueError) as exc:
-            raise TemplateError("La duración sugerida no es válida.") from exc
-        if duration < 5 or duration > 480:
-            raise TemplateError("La duración sugerida debe estar entre 5 y 480 minutos.")
-        description = str(item.get("description", "") or "").strip()
-        if len(description) > 500:
-            raise TemplateError("La descripción sugerida es demasiado larga.")
-        normalized.append({"name": name, "duration": duration, "description": description})
+        normalized.append({"name": name} if resource else _service_suggestion(item, name))
     return normalized
 
 
@@ -122,7 +130,7 @@ def _schedule_time(value):
     try:
         parsed = time.fromisoformat(str(value))
     except ValueError as exc:
-        raise TemplateError("Un horario sugerido no es válido.") from exc
+        raise TemplateError(INVALID_SUGGESTED_HOURS) from exc
     if parsed.second or parsed.microsecond:
         raise TemplateError("Un horario sugerido debe indicar horas y minutos.")
     return parsed.strftime("%H:%M")
@@ -135,7 +143,7 @@ def _normalize_hours(hours):
     days = set()
     for row in hours:
         if not isinstance(row, dict):
-            raise TemplateError("Un horario sugerido no es válido.")
+            raise TemplateError(INVALID_SUGGESTED_HOURS)
         day = row.get("day_of_week")
         if not isinstance(day, int) or not 0 <= day <= 6 or day in days:
             raise TemplateError("El día sugerido no es válido.")
@@ -146,7 +154,7 @@ def _normalize_hours(hours):
         try:
             _validate_weekly_schedule_entry(normalized)
         except ValueError as exc:
-            raise TemplateError("Un horario sugerido no es válido.") from exc
+            raise TemplateError(INVALID_SUGGESTED_HOURS) from exc
         normalized_hours.append(normalized)
     return normalized_hours
 
@@ -216,7 +224,7 @@ def get_template(template_id, *, include_archived=False):
             (template_id,),
         ).fetchone()
     if row is None or (row["archived"] and not include_archived):
-        raise TemplateError("La plantilla no existe.")
+        raise TemplateError(TEMPLATE_NOT_FOUND)
     return {**dict(row), "payload": _load(row["payload"])}
 
 
@@ -240,7 +248,7 @@ def save_template(name, category, raw_payload, actor, *, template_id=None):
                     (name, category, _dump(payload), template_id),
                 )
                 if updated.rowcount != 1:
-                    raise TemplateError("La plantilla no existe.")
+                    raise TemplateError(TEMPLATE_NOT_FOUND)
             _audit(conn, actor, None, "template_saved", f"Plantilla {template_id}")
             conn.commit()
         except sqlite3.IntegrityError as exc:
@@ -266,7 +274,7 @@ def archive(template_id, actor):
                 "UPDATE business_templates SET archived=TRUE WHERE id=?", (template_id,)
             )
             if changed.rowcount != 1:
-                raise TemplateError("La plantilla no existe.")
+                raise TemplateError(TEMPLATE_NOT_FOUND)
             _audit(conn, actor, None, "template_archived", f"Plantilla {template_id}")
             conn.commit()
         except Exception:
@@ -346,59 +354,74 @@ def compare(business_id, template_id):
     }
 
 
-def _apply_suggestions(conn, business_id, payload, components, replace_existing):
-    if "services" in components:
-        for item in payload["services"]:
-            exists = conn.execute(
-                "SELECT 1 FROM services WHERE business_id=? AND LOWER(name)=LOWER(?)",
-                (business_id, item["name"]),
-            ).fetchone()
-            if not exists:
-                conn.execute(
-                    "INSERT INTO services(business_id,name,price,duration,description,active) VALUES (?,?,0,?,?,TRUE)",
-                    (business_id, item["name"], item["duration"], item["description"]),
-                )
-    if "resources" in components:
-        for item in payload["resources"]:
-            exists = conn.execute(
-                "SELECT 1 FROM resources WHERE business_id=? AND LOWER(name)=LOWER(?)",
-                (business_id, item["name"]),
-            ).fetchone()
-            if not exists:
-                conn.execute(
-                    "INSERT INTO resources(business_id,name,active) VALUES (?,?,TRUE)",
-                    (business_id, item["name"]),
-                )
-    if "hours" in components:
-        for item in payload["hours"]:
-            exists = conn.execute(
-                "SELECT 1 FROM weekly_schedules WHERE business_id=? AND day_of_week=?",
-                (business_id, item["day_of_week"]),
-            ).fetchone()
-            if exists and not replace_existing:
-                continue
+def _apply_services(conn, business_id, suggestions):
+    for item in suggestions:
+        exists = conn.execute(
+            "SELECT 1 FROM services WHERE business_id=? AND LOWER(name)=LOWER(?)",
+            (business_id, item["name"]),
+        ).fetchone()
+        if not exists:
             conn.execute(
-                """INSERT INTO weekly_schedules(business_id,day_of_week,is_open,morning_start,morning_end,afternoon_start,afternoon_end)
+                "INSERT INTO services(business_id,name,price,duration,description,active) VALUES (?,?,0,?,?,TRUE)",
+                (business_id, item["name"], item["duration"], item["description"]),
+            )
+
+
+def _apply_resources(conn, business_id, suggestions):
+    for item in suggestions:
+        exists = conn.execute(
+            "SELECT 1 FROM resources WHERE business_id=? AND LOWER(name)=LOWER(?)",
+            (business_id, item["name"]),
+        ).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO resources(business_id,name,active) VALUES (?,?,TRUE)",
+                (business_id, item["name"]),
+            )
+
+
+def _apply_hours(conn, business_id, suggestions, replace_existing):
+    for item in suggestions:
+        exists = conn.execute(
+            "SELECT 1 FROM weekly_schedules WHERE business_id=? AND day_of_week=?",
+            (business_id, item["day_of_week"]),
+        ).fetchone()
+        if exists and not replace_existing:
+            continue
+        conn.execute(
+            """INSERT INTO weekly_schedules(business_id,day_of_week,is_open,morning_start,morning_end,afternoon_start,afternoon_end)
                VALUES (?,?,?,?,?,?,?) ON CONFLICT(business_id,day_of_week) DO UPDATE SET
                is_open=excluded.is_open,morning_start=excluded.morning_start,morning_end=excluded.morning_end,
                afternoon_start=excluded.afternoon_start,afternoon_end=excluded.afternoon_end""",
-                (
-                    business_id,
-                    item["day_of_week"],
-                    item["is_open"],
-                    item["morning_start"],
-                    item["morning_end"],
-                    item["afternoon_start"],
-                    item["afternoon_end"],
-                ),
-            )
+            (
+                business_id,
+                item["day_of_week"],
+                item["is_open"],
+                item["morning_start"],
+                item["morning_end"],
+                item["afternoon_start"],
+                item["afternoon_end"],
+            ),
+        )
+
+
+def _apply_rules(conn, business_id, rules):
+    if rules:
+        conn.execute(
+            "UPDATE business_settings SET slot_duration=?,break_between_slots=? WHERE business_id=?",
+            (rules.get("slot_duration", 60), rules.get("break_between_slots", 0), business_id),
+        )
+
+
+def _apply_suggestions(conn, business_id, payload, components, replace_existing):
+    if "services" in components:
+        _apply_services(conn, business_id, payload["services"])
+    if "resources" in components:
+        _apply_resources(conn, business_id, payload["resources"])
+    if "hours" in components:
+        _apply_hours(conn, business_id, payload["hours"], replace_existing)
     if "rules" in components and replace_existing:
-        rules = payload["rules"]
-        if rules:
-            conn.execute(
-                "UPDATE business_settings SET slot_duration=?,break_between_slots=? WHERE business_id=?",
-                (rules.get("slot_duration", 60), rules.get("break_between_slots", 0), business_id),
-            )
+        _apply_rules(conn, business_id, payload["rules"])
 
 
 def _apply_visual_draft(conn, business_id, actor, payload, selected, replace_existing):
