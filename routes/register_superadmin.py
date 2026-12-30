@@ -38,6 +38,7 @@ def register(app):
     from routes.ai_monitoring import monitoring
     from routes.customer_identity_admin import register as register_customer_identity
     from routes.superadmin_plans import register as register_commercial_plans
+    from routes.superadmin_subscriptions import register as register_subscriptions
 
     app.before_request(superadmin_delegation.enforce)
     app.after_request(superadmin_delegation.audit_response)
@@ -57,6 +58,7 @@ def register(app):
 
     register_customer_identity(app)
     register_commercial_plans(app)
+    register_subscriptions(app)
 
     app.add_url_rule(
         "/superadmin/ia/monitoreo",

@@ -1,0 +1,100 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Suscripción #{{ subscription.id }} - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<h1 class="sa-h1">Suscripción #{{ subscription.id }}</h1>
+<p class="sa-subtitle">{{ subscription.business_name }} ({{ subscription.business_slug }}) · {{ subscription.plan_name_snapshot }} · {{ subscription.commercial_status_label }} / {{ subscription.operational_status_label }}</p>
+
+<section class="sa-card" aria-labelledby="snapshot-heading">
+  <h2 class="sa-card-title" id="snapshot-heading">Snapshot contratado (histórico inmutable)</h2>
+  <dl class="sa-grid">
+    <div><dt>Plan / versión</dt><dd>{{ subscription.plan_code_snapshot }} v{{ subscription.version_number_snapshot }}</dd></div>
+    <div><dt>Periodicidad</dt><dd>{{ subscription.billing_period_label }}</dd></div>
+    <div><dt>Precio base / efectivo</dt><dd>{{ subscription.base_price_formatted }} / {{ subscription.effective_price_formatted }}</dd></div>
+    <div><dt>Costo inicial efectivo</dt><dd>{{ subscription.effective_setup_fee_formatted }}</dd></div>
+    <div><dt>Inicio / fin de período</dt><dd>{{ subscription.current_period_start }} → {{ subscription.current_period_end }}</dd></div>
+    <div><dt>Prueba</dt><dd>{{ subscription.trial_days_snapshot }} días ({{ subscription.trial_starts_at }} → {{ subscription.trial_ends_at }})</dd></div>
+    <div><dt>Renovaciones</dt><dd>{{ subscription.renewal_count }}</dd></div>
+    <div><dt>Reglas aplicadas</dt><dd>{{ subscription.applied_rules|join('; ') or '—' }}</dd></div>
+  </dl>
+</section>
+
+<section class="sa-card" aria-labelledby="contrato-heading">
+  <h2 class="sa-card-title" id="contrato-heading">Contrato para A-15.7 (sin cobros)</h2>
+  {% if billing_contract %}
+  <dl class="sa-grid">
+    <div><dt>Próximo cargo (centavos)</dt><dd>{{ billing_contract.next_charge_cents }}</dd></div>
+    <div><dt>Facturable ahora</dt><dd>{{ 'Sí' if billing_contract.billable_now else 'No' }}</dd></div>
+    <div><dt>Costo inicial aplicable</dt><dd>{{ 'Sí' if billing_contract.setup_fee_applicable else 'No' }}</dd></div>
+    <div><dt>Próxima facturación</dt><dd>{{ billing_contract.next_billing_at }}</dd></div>
+  </dl>
+  {% endif %}
+</section>
+
+<section class="sa-card" aria-labelledby="cambio-heading">
+  <h2 class="sa-card-title" id="cambio-heading">Cambiar plan (explícito)</h2>
+  <form method="POST" action="{{ url_for('superadmin_subscription_change_plan', subscription_id=subscription.id) }}" class="sa-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}">
+    <div class="sa-field"><label for="change-plan">Nuevo plan</label>
+      <select id="change-plan" name="new_plan_id" required><option value="">Seleccioná…</option>
+      {% for p in plans %}<option value="{{ p.id }}">{{ p.name }} · {{ billing_periods[p.current_version.billing_period] }} · {{ p.current_version.price_formatted }}</option>{% endfor %}</select></div>
+    <div class="sa-field"><label for="change-promo">Promoción (opcional)</label>
+      <select id="change-promo" name="promotion_id"><option value="">Sin promoción</option>
+      {% for promo in promotions %}<option value="{{ promo.id }}">{{ promo.code }}</option>{% endfor %}</select></div>
+    <div class="sa-field"><label for="change-condition">Condición especial (opcional)</label>
+      <select id="change-condition" name="business_condition_id"><option value="">Sin condición</option>
+      {% for c in business_conditions %}<option value="{{ c.id }}">#{{ c.id }} {{ c.condition_type }}</option>{% endfor %}</select></div>
+    <div class="sa-field"><label for="change-reason">Motivo (obligatorio)</label>
+      <input type="text" id="change-reason" name="reason" required maxlength="300"></div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-primary">Cambiar plan</button></div>
+  </form>
+</section>
+
+<section class="sa-card" aria-labelledby="acciones-heading">
+  <h2 class="sa-card-title" id="acciones-heading">Renovar, vencer, reactivar, cancelar y estado operativo</h2>
+  {% set actions = [
+    ('superadmin_subscription_renew', 'Renovar'),
+    ('superadmin_subscription_reactivate', 'Reactivar'),
+    ('superadmin_subscription_cancel', 'Cancelar')
+  ] %}
+  {% for endpoint, label in actions %}
+  <form method="POST" action="{{ url_for(endpoint, subscription_id=subscription.id) }}" class="sa-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-{{ label|lower }}">
+    <div class="sa-field"><label for="reason-{{ label|lower }}">Motivo{% if label == 'Cancelar' %} (obligatorio){% endif %}</label>
+      <input type="text" id="reason-{{ label|lower }}" name="reason" maxlength="300" {{ 'required' if label == 'Cancelar' else '' }}></div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-secondary">{{ label }}</button></div>
+  </form>
+  {% endfor %}
+  <form method="POST" action="{{ url_for('superadmin_subscription_expire', subscription_id=subscription.id) }}" class="sa-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-vencer">
+    <div class="sa-field"><label for="expire-to">Vencer a</label>
+      <select id="expire-to" name="to_status"><option value="past_due">Vencida (gracia)</option><option value="expired">Vencida</option></select></div>
+    <div class="sa-field"><label for="expire-reason">Motivo</label><input type="text" id="expire-reason" name="reason" maxlength="300"></div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-secondary">Marcar vencimiento</button></div>
+  </form>
+  <form method="POST" action="{{ url_for('superadmin_subscription_operational_status', subscription_id=subscription.id) }}" class="sa-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}-operativo">
+    <div class="sa-field"><label for="op-status">Estado operativo</label>
+      <select id="op-status" name="operational_status">{% for k, v in operational_statuses.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></div>
+    <div class="sa-field"><label for="op-reason">Motivo</label><input type="text" id="op-reason" name="reason" maxlength="300"></div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-secondary">Actualizar estado operativo</button></div>
+  </form>
+</section>
+
+<section class="sa-card" aria-labelledby="eventos-heading">
+  <h2 class="sa-card-title" id="eventos-heading">Historial de eventos</h2>
+  {% if events %}
+  <div class="sa-table-wrap"><table class="sa-table">
+    <thead><tr><th>Evento</th><th>Transición</th><th>Precio efectivo</th><th>Período</th><th>Motivo</th><th>Actor</th></tr></thead>
+    <tbody>{% for e in events %}
+      <tr><td>{{ e.event_type }}</td><td>{{ e.from_commercial_status or '—' }} → {{ e.to_commercial_status }}<br><span class="sa-muted">{{ e.from_operational_status or '—' }} → {{ e.to_operational_status }}</span></td>
+      <td>{{ e.effective_price_formatted }}</td><td>{{ e.period_start }} → {{ e.period_end }}</td><td>{{ e.reason }}</td><td>{{ e.actor_email }}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="sa-muted">Sin eventos.</p>{% endif %}
+  <p><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_subscriptions') }}">Volver a suscripciones</a></p>
+</section>
+{% endblock %}

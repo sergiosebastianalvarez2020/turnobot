@@ -1,0 +1,107 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}Suscripciones - TurnoBot Superadmin{% endblock %}
+{% block content %}
+<h1 class="sa-h1">Suscripciones</h1>
+<p class="sa-subtitle">Asignación de planes por comercio con prueba gratuita, períodos y snapshots históricos inmutables. Sin cobros (A-15.7).</p>
+
+<section class="sa-card" aria-labelledby="filtros-heading">
+  <h2 class="sa-card-title" id="filtros-heading">Búsqueda y filtros</h2>
+  <form method="GET" action="{{ url_for('superadmin_subscriptions') }}" class="sa-grid">
+    <div class="sa-field">
+      <label for="filter-q">Buscar</label>
+      <input type="text" id="filter-q" name="q" value="{{ filters.q }}" placeholder="Comercio o código de plan">
+    </div>
+    <div class="sa-field">
+      <label for="filter-commercial">Estado comercial</label>
+      <select id="filter-commercial" name="commercial_status">
+        <option value="">Todos</option>
+        {% for key, label in commercial_statuses.items() %}
+        <option value="{{ key }}" {{ 'selected' if filters.commercial_status == key else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="filter-operational">Estado operativo</label>
+      <select id="filter-operational" name="operational_status">
+        <option value="">Todos</option>
+        {% for key, label in operational_statuses.items() %}
+        <option value="{{ key }}" {{ 'selected' if filters.operational_status == key else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="sa-actions" style="align-items: flex-end;">
+      <button type="submit" class="sa-btn sa-btn-primary">Filtrar</button>
+      <a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_subscriptions') }}">Limpiar</a>
+    </div>
+  </form>
+</section>
+
+<section class="sa-card" aria-labelledby="nueva-heading">
+  <h2 class="sa-card-title" id="nueva-heading">Nueva suscripción</h2>
+  <form method="POST" action="{{ url_for('superadmin_subscriptions_create') }}" class="sa-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="idempotency_key" value="{{ form_idempotency_key }}">
+    <div class="sa-field">
+      <label for="new-business">Comercio</label>
+      <select id="new-business" name="business_id" required>
+        <option value="">Seleccioná…</option>
+        {% for b in businesses %}<option value="{{ b.id }}">{{ b.name }} ({{ b.slug }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="new-plan">Plan</label>
+      <select id="new-plan" name="plan_id" required>
+        <option value="">Seleccioná…</option>
+        {% for p in plans %}<option value="{{ p.id }}">{{ p.name }} · {{ billing_periods[p.current_version.billing_period] }} · {{ p.current_version.price_formatted }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="new-promo">Promoción (opcional)</label>
+      <select id="new-promo" name="promotion_id">
+        <option value="">Sin promoción</option>
+        {% for promo in promotions %}<option value="{{ promo.id }}">{{ promo.code }} — {{ promo.name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="new-trial">Prueba gratuita</label>
+      <select id="new-trial" name="use_trial">
+        <option value="">Según oferta del plan</option>
+        <option value="1">Iniciar en prueba</option>
+        <option value="0">Contratar pago directo</option>
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="new-operational">Estado operativo</label>
+      <select id="new-operational" name="operational_status">
+        {% for key, label in operational_statuses.items() %}<option value="{{ key }}" {{ 'selected' if key == 'enabled' else '' }}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="sa-field">
+      <label for="new-notes">Notas</label>
+      <input type="text" id="new-notes" name="notes" maxlength="500">
+    </div>
+    <div class="sa-actions"><button type="submit" class="sa-btn sa-btn-primary">Crear suscripción</button></div>
+  </form>
+</section>
+
+<section class="sa-card" aria-labelledby="listado-heading">
+  <h2 class="sa-card-title" id="listado-heading">Listado ({{ subscriptions|length }})</h2>
+  {% if subscriptions %}
+  <div class="sa-table-wrap"><table class="sa-table">
+    <thead><tr><th>Comercio</th><th>Plan</th><th>Precio efectivo</th><th>Período</th><th>Estado</th><th>Acciones</th></tr></thead>
+    <tbody>
+    {% for s in subscriptions %}
+      <tr>
+        <td><strong>{{ s.business_name }}</strong><br><span class="sa-muted">{{ s.business_slug }}</span></td>
+        <td>{{ s.plan_name_snapshot }}<br><span class="sa-muted">{{ s.plan_code_snapshot }} v{{ s.version_number_snapshot }} · {{ s.billing_period_label }}</span></td>
+        <td>{{ s.effective_price_formatted }}</td>
+        <td>{{ s.current_period_start }}<br>→ {{ s.current_period_end }}</td>
+        <td>{{ s.commercial_status_label }}<br><span class="sa-muted">{{ s.operational_status_label }}</span></td>
+        <td><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_subscription_detail', subscription_id=s.id) }}">Ver detalle</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="sa-muted">Sin suscripciones registradas.</p>{% endif %}
+</section>
+{% endblock %}
