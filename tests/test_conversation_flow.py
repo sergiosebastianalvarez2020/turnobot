@@ -87,19 +87,22 @@ def test_booking_remembers_service_resource_and_pending_step(chat_env):
     assert "recurso" in say(client, "Consulta")["response"].lower()
     assert "fecha" in say(client, "A")["response"].lower()
     slots = say(client, DAY)["response"]
-    assert "09:00" in slots and "10:00" not in slots
+    assert "09:00" in slots
+    assert "10:00" not in slots
     selected = say(client, "09:00")
     query = parse_qs(urlsplit(selected["booking_action"]["url"]).query)
     assert query["servicio"] == ["Consulta"]
     assert query["resource_id"] == [str(resource)]
-    assert query["fecha"] == [DAY] and query["hora"] == ["09:00"]
+    assert query["fecha"] == [DAY]
+    assert query["hora"] == ["09:00"]
     assert visitor_token(client, business) == token
     assert say(client, "confirmar")["booking_action"] == selected["booking_action"]
     with closing(connect()) as db:
         state = db.execute(
             "SELECT * FROM conversation_flow_state WHERE business_id = ?", (business,)
         ).fetchone()
-        assert state["intent"] == "book" and state["resource_id"] == resource
+        assert state["intent"] == "book"
+        assert state["resource_id"] == resource
         assert state["pending"] == "handoff"
         assert (
             db.execute(
@@ -238,7 +241,8 @@ def test_cas_and_foreign_session_state_are_isolated(chat_env):
     second_token = visitor_token(second, business)
     assert first_token != second_token
     state = load_state(business, second_token)
-    assert state.service_id is None and state.pending == "service"
+    assert state.service_id is None
+    assert state.pending == "service"
     first_state = load_state(business, first_token)
     obsolete = load_state(business, first_token)
     first_state.pending = "resource"
@@ -405,7 +409,8 @@ def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, mo
     assert booked.status_code == 201, booked.text
     assert booked.get_json()["management_token"]
     state = load_state(business, token)
-    assert state.intent == "idle" and state.local_time is None
+    assert state.intent == "idle"
+    assert state.local_time is None
     assert visitor_token(client, business) == token
     model.assert_not_called()
 
@@ -502,7 +507,8 @@ def test_deactivated_resource_requires_a_new_explicit_choice(chat_env):
         db.commit()
     reply = say(client, "confirmar")
     state = load_state(business, token)
-    assert state.resource_id is None and state.local_time is None
+    assert state.resource_id is None
+    assert state.local_time is None
     assert state.pending == "resource"
     assert "recurso" in reply["response"]
     say(client, "confirmar")

@@ -48,7 +48,8 @@ def test_native_and_recovered_availability_not_sent_to_chat(width):
 
         page.route("**/*", serve)
         response = page.goto(base + "/b/el-corte")
-        assert response is not None and response.status == 200, page.locator("body").inner_text()
+        assert response is not None, page.locator("body").inner_text()
+        assert response.status == 200, page.locator("body").inner_text()
         page.get_by_text("CALENDAR_RECOVERED_SENTINEL 18:47", exact=True).wait_for()
         page.evaluate("checkAvailability('2031-02-05')")
         page.get_by_role("button", name="11:23 hs", exact=True).wait_for()

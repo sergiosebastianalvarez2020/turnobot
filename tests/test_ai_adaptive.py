@@ -31,7 +31,8 @@ def test_neutral_score_and_configurable_weights():
 def test_daily_reset_uses_los_angeles_dst(date):
     value = datetime.fromisoformat(date).replace(tzinfo=ZoneInfo("America/Los_Angeles"))
     reset = datetime.fromtimestamp(policy.next_daily_reset(value.timestamp()), value.tzinfo)
-    assert reset.hour == 0 and reset.date() > value.date()
+    assert reset.hour == 0
+    assert reset.date() > value.date()
 
 
 @pytest.mark.parametrize(
@@ -57,7 +58,8 @@ def test_recent_samples_and_percentiles():
     ]
     m = policy.metrics(samples, 610, policy.DEFAULTS)
     assert m.success < 0.5
-    assert m.p50 == 1 and m.p95 == 7
+    assert m.p50 == 1
+    assert m.p95 == 7
 
 
 def test_circuit_persists_and_half_open_is_exclusive(sqlite_temp_db):

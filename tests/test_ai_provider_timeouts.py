@@ -169,7 +169,9 @@ def test_legacy_configuration_read_preserves_document_and_other_settings(sqlite_
         "openrouter": legacy,
         "cerebras": legacy,
     }
-    assert cfg["mode"] == "manual" and cfg["hysteresis"] == 8 and cfg["alerts"] == ["CRITICO"]
+    assert cfg["mode"] == "manual"
+    assert cfg["hysteresis"] == 8
+    assert cfg["alerts"] == ["CRITICO"]
     with store.transaction() as db:
         assert (
             db.execute("SELECT document FROM ai_router_config WHERE id=1").fetchone()[0] == original
@@ -185,8 +187,11 @@ def test_invalid_gemini_timeout_never_creates_client(monkeypatch, invalid):
     response, attempts, error = ai._call_gemini_with_retry(
         [], None, api_key="synthetic", timeout_s=invalid
     )
-    assert response is None and attempts == 0 and error.category == "configuration"
-    assert error.fallback_next_provider and not error.retry_same_provider
+    assert response is None
+    assert attempts == 0
+    assert error.category == "configuration"
+    assert error.fallback_next_provider
+    assert not error.retry_same_provider
     client.assert_not_called()
 
 
@@ -206,7 +211,9 @@ def test_adapter_minimum_budget_and_preparation_race(monkeypatch, remaining):
     response, attempts, error = ai._call_gemini_with_retry(
         [], None, api_key="synthetic", timeout_s=10, deadline_s=100 + remaining
     )
-    assert response is None and attempts == 0 and error.category == "budget"
+    assert response is None
+    assert attempts == 0
+    assert error.category == "budget"
     client.models.generate_content.assert_not_called()
 
 
@@ -240,11 +247,14 @@ def test_installed_sdk_request_cap_accounts_for_client_preparation(monkeypatch, 
         result, attempts, error = ai._call_gemini_with_retry(
             "Responde OK.", supplied, api_key="synthetic-sdk", timeout_s=12.5, deadline_s=112
         )
-        assert result.text == "OK" and attempts == 1 and error is None
+        assert result.text == "OK"
+        assert attempts == 1
+        assert error is None
         assert captured[0].extensions["timeout"]["read"] == 11.75
         assert captured[0].headers["X-Server-Timeout"] == "12"
         assert captured[0].headers["X-Diagnostic"] == "synthetic"
-        assert config.http_options.timeout == 24000 and config.max_output_tokens == 64
+        assert config.http_options.timeout == 24000
+        assert config.max_output_tokens == 64
     finally:
         for client in clients:
             client.close()
@@ -270,7 +280,9 @@ def test_gemini_late_response_rejected_even_if_transport_returns_success(monkeyp
     result, attempts, error = ai._call_gemini_with_retry(
         "Responde OK.", None, api_key="synthetic", timeout_s=10, deadline_s=130
     )
-    assert result is None and attempts == 1 and error.category == "timeout"
+    assert result is None
+    assert attempts == 1
+    assert error.category == "timeout"
     assert error.fallback_next_provider
 
 
@@ -294,5 +306,7 @@ def test_explicit_http_adapter_cap_overrides_legacy_default(monkeypatch, name):
     )
     provider = (compatible.GroqProvider if name == "groq" else compatible.OpenRouterProvider)()
     result, attempts, error = provider.generate([], None, api_key="synthetic-http", timeout_s=12.5)
-    assert result.text == "OK" and attempts == 1 and error is None
+    assert result.text == "OK"
+    assert attempts == 1
+    assert error is None
     assert captured[0].extensions["timeout"]["read"] == 12.5
