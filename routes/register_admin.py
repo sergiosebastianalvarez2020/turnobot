@@ -46,6 +46,7 @@ from routes.admin import (
     admin_visual_identity_preview_page,
     admin_visual_identity_save,
 )
+from routes.business_subscription_portal import business_subscription_portal
 
 
 def register(app):
@@ -119,6 +120,18 @@ def register(app):
     app.add_url_rule("/admin", endpoint="admin", view_func=admin, methods=["GET"])
     app.add_url_rule(
         "/b/<slug>/admin", endpoint="admin_slug", view_func=admin_slug, methods=["GET"]
+    )
+    app.add_url_rule(
+        "/admin/suscripcion",
+        endpoint="admin_subscription_portal",
+        view_func=business_subscription_portal,
+        methods=["GET"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/admin/suscripcion",
+        endpoint="admin_subscription_portal_slug",
+        view_func=business_subscription_portal,
+        methods=["GET"],
     )
     app.add_url_rule(
         "/admin/servicios/guardar",

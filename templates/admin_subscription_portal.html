@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>Mi suscripción · {{ business_name }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='admin_subscription_portal.css') }}">
+</head>
+<body class="subscription-portal">
+    <a class="skip-link" href="#main-content">Saltar al contenido</a>
+    <main id="main-content" class="subscription-page">
+        <header class="subscription-topbar">
+            <a class="subscription-back" href="{{ admin_prefix }}/admin">Volver al panel</a>
+            <span class="subscription-business">{{ business_name }}</span>
+        </header>
+
+        <section class="subscription-intro" aria-labelledby="subscription-title">
+            <p class="subscription-eyebrow">Administración del comercio</p>
+            <h1 id="subscription-title">Mi suscripción</h1>
+            <p>Consultá el plan contratado y contactá a TurnoBot para solicitar cambios.</p>
+        </section>
+
+        <section class="subscription-card contract-card" aria-labelledby="contract-title">
+            <div class="section-heading">
+                <div>
+                    <p class="subscription-eyebrow">Tu servicio</p>
+                    <h2 id="contract-title">Plan contratado</h2>
+                </div>
+                {% if subscription %}
+                <span class="subscription-status status-{{ subscription.status_key }}">
+                    {{ subscription.status }}
+                </span>
+                {% endif %}
+            </div>
+
+            {% if subscription %}
+            <h3 class="plan-name">{{ subscription.plan_name }}</h3>
+            <dl class="contract-facts">
+                <div>
+                    <dt>Precio congelado</dt>
+                    <dd>{{ subscription.price }} <span>/ {{ subscription.billing_period|lower }}</span></dd>
+                </div>
+                {% if subscription.setup_fee %}
+                <div>
+                    <dt>Costo inicial del contrato</dt>
+                    <dd>{{ subscription.setup_fee }}</dd>
+                </div>
+                {% endif %}
+                {% if subscription.period_start %}
+                <div>
+                    <dt>Período vigente desde</dt>
+                    <dd>{{ subscription.period_start }}</dd>
+                </div>
+                {% endif %}
+                {% if subscription.period_end %}
+                <div>
+                    <dt>Período vigente hasta</dt>
+                    <dd>{{ subscription.period_end }}</dd>
+                </div>
+                {% endif %}
+                {% if subscription.next_billing_date %}
+                <div>
+                    <dt>Próxima fecha contractual</dt>
+                    <dd>{{ subscription.next_billing_date }}</dd>
+                </div>
+                {% endif %}
+                {% if subscription.status_key == 'trialing' and subscription.trial_days_remaining is not none %}
+                <div>
+                    <dt>Prueba gratuita</dt>
+                    <dd>{{ subscription.trial_days_remaining }} días restantes</dd>
+                </div>
+                {% endif %}
+            </dl>
+
+            {% if subscription.features %}
+            <div class="included-features">
+                <h3>Incluye</h3>
+                <ul>
+                    {% for feature in subscription.features %}<li>{{ feature }}</li>{% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+            {% else %}
+            <div class="empty-contract" role="status">
+                <h3>No encontramos una suscripción vigente</h3>
+                <p>Si esperabas ver un plan acá, contactá al equipo de TurnoBot para revisarlo.</p>
+            </div>
+            {% endif %}
+        </section>
+
+        <section class="subscription-card billing-card" aria-labelledby="billing-title">
+            <div>
+                <p class="subscription-eyebrow">Cuenta comercial</p>
+                <h2 id="billing-title">Cargos y pagos</h2>
+            </div>
+            {% if not billing_details_available %}
+            <div class="availability-note" role="status">
+                <span class="availability-icon" aria-hidden="true">i</span>
+                <p>El detalle de vencimientos, deuda, pagos parciales, saldos a favor e historial todavía no está disponible en este portal. No mostramos un saldo estimado ni asumimos que sea cero.</p>
+            </div>
+            <p class="receipt-note">Las constancias internas de pago estarán disponibles cuando se integre la gestión de cobros manuales.</p>
+            {% endif %}
+        </section>
+
+        <section class="subscription-card payment-card" aria-labelledby="payment-title">
+            <div>
+                <p class="subscription-eyebrow">Ayuda</p>
+                <h2 id="payment-title">Medios de pago y soporte</h2>
+            </div>
+            <p>Las instrucciones de pago se mostrarán acá cuando el equipo de TurnoBot las configure para tu comercio.</p>
+            <a class="support-link" href="mailto:{{ support_email }}">Contactar soporte de TurnoBot</a>
+        </section>
+
+        <section class="subscription-card request-card" aria-labelledby="request-title">
+            <p class="subscription-eyebrow">Sin cambios automáticos</p>
+            <h2 id="request-title">¿Necesitás hacer un cambio?</h2>
+            <p>Podés solicitar una revisión de plan, renovación o cancelación. El equipo confirmará cualquier cambio antes de aplicarlo.</p>
+            <div class="request-actions" aria-label="Solicitudes de suscripción">
+                <a href="mailto:{{ support_email }}?subject=Consulta%20sobre%20mi%20plan">Consultar cambio de plan</a>
+                <a href="mailto:{{ support_email }}?subject=Consulta%20sobre%20renovaci%C3%B3n">Consultar renovación</a>
+                <a href="mailto:{{ support_email }}?subject=Solicitud%20de%20cancelaci%C3%B3n">Solicitar cancelación</a>
+            </div>
+            <p class="request-disclaimer">Enviar una consulta no modifica el plan, no registra un pago ni cancela la suscripción.</p>
+        </section>
+    </main>
+</body>
+</html>
