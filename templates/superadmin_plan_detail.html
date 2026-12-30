@@ -1,0 +1,164 @@
+{% extends "_superadmin_plans_layout.html" %}
+{% block title %}{{ plan.name }} - Planes y precios{% endblock %}
+{% block content %}
+{% set v = plan.current_version %}
+<p><a class="sa-btn sa-btn-secondary" href="{{ url_for('superadmin_plans') }}">Volver al catálogo</a></p>
+
+<h1 class="sa-h1" style="margin-top: 12px;">{{ plan.name }} <span class="sa-muted">({{ plan.code }})</span></h1>
+<p class="sa-subtitle">
+    Estado: <span class="sa-pill sa-pill-{{ plan.status }}">{{ plan.status_label }}</span>
+    · Versión vigente: v{{ v.version_number if v else 0 }}
+    · {{ v.price_formatted if v else '' }}
+</p>
+
+<section class="sa-card" aria-labelledby="estado-heading">
+    <h2 class="sa-card-title" id="estado-heading">Estado comercial</h2>
+    <div class="sa-actions">
+        {% if plan.status != 'active' %}
+        <form method="POST" action="{{ url_for('superadmin_plan_status', plan_id=plan.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="status" value="active">
+            <button type="submit" class="sa-btn sa-btn-success">Activar plan</button>
+        </form>
+        {% endif %}
+        {% if plan.status != 'archived' %}
+        <form method="POST" action="{{ url_for('superadmin_plan_status', plan_id=plan.id) }}" class="sa-actions">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="status" value="archived">
+            <label class="sa-check">
+                <input type="checkbox" name="confirm_archive" value="1" required>
+                <span>Confirmo archivar este plan</span>
+            </label>
+            <button type="submit" class="sa-btn sa-btn-danger">Archivar plan</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+
+<section class="sa-card" aria-labelledby="editar-heading">
+    <h2 class="sa-card-title" id="editar-heading">Editar plan y condiciones (crea nueva versión si cambia precio o alcance)</h2>
+    <form method="POST" action="{{ url_for('superadmin_plan_update', plan_id=plan.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="sa-grid">
+            <div class="sa-field">
+                <label for="edit-name">Nombre</label>
+                <input type="text" id="edit-name" name="name" required maxlength="120" value="{{ plan.name }}">
+            </div>
+            <div class="sa-field">
+                <label for="edit-price">Precio ARS</label>
+                <input type="text" id="edit-price" name="price_ars" required value="{{ v.price_input if v else '0.00' }}">
+            </div>
+            <div class="sa-field">
+                <label for="edit-setup">Costo inicial ARS</label>
+                <input type="text" id="edit-setup" name="setup_fee_ars" value="{{ v.setup_fee_input if v else '0.00' }}">
+            </div>
+            <div class="sa-field">
+                <label for="edit-period">Periodicidad</label>
+                <select id="edit-period" name="billing_period">
+                    {% for key, label in billing_periods.items() %}
+                    <option value="{{ key }}" {{ 'selected' if v and v.billing_period == key else '' }}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="edit-mode">Modalidad</label>
+                <select id="edit-mode" name="service_mode">
+                    {% for key, label in service_modes.items() %}
+                    <option value="{{ key }}" {{ 'selected' if v and v.service_mode == key else '' }}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="sa-field">
+                <label for="edit-trial">Días de prueba</label>
+                <input type="number" id="edit-trial" name="trial_days" min="0" max="365" value="{{ v.trial_days if v else 0 }}">
+            </div>
+            <div class="sa-field">
+                <label for="edit-order">Orden</label>
+                <input type="number" id="edit-order" name="display_order" min="0" max="9999" value="{{ plan.display_order }}">
+            </div>
+            <div class="sa-field">
+                <label for="edit-reason">Motivo del cambio (obligatorio si cambia precio o condiciones)</label>
+                <input type="text" id="edit-reason" name="change_reason" maxlength="300" placeholder="Ej: Actualización tarifaria trimestral">
+            </div>
+        </div>
+        <div class="sa-field" style="margin-top: 14px;">
+            <label for="edit-desc">Descripción</label>
+            <textarea id="edit-desc" name="description" rows="2" maxlength="1000">{{ plan.description }}</textarea>
+        </div>
+        <div class="sa-checks">
+            <label class="sa-check">
+                <input type="checkbox" name="available_for_new" value="1" {{ 'checked' if plan.available_for_new else '' }}>
+                <span>Disponible para nuevas contrataciones</span>
+            </label>
+        </div>
+
+        <h3 class="sa-card-title" style="margin-top: 18px; font-size: 15px;">Características y límites</h3>
+        <div class="sa-grid">
+            {% for spec in feature_catalog if spec.kind != 'bool' %}
+            {% set cur_val = v.features.get(spec.key, spec.default) if v else spec.default %}
+            <div class="sa-field">
+                <label for="edit-feat-{{ spec.key }}">{{ spec.label }}</label>
+                {% if spec.kind == 'int' %}
+                <input type="number" id="edit-feat-{{ spec.key }}" name="feature_{{ spec.key }}" min="{{ spec.min }}" max="{{ spec.max }}" value="{{ cur_val }}">
+                {% elif spec.kind == 'enum' %}
+                <select id="edit-feat-{{ spec.key }}" name="feature_{{ spec.key }}">
+                    {% for opt_k, opt_l in spec.options.items() %}
+                    <option value="{{ opt_k }}" {{ 'selected' if cur_val == opt_k else '' }}>{{ opt_l }}</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <div class="sa-checks">
+            {% for spec in feature_catalog if spec.kind == 'bool' %}
+            {% set cur_val = v.features.get(spec.key, spec.default) if v else spec.default %}
+            <label class="sa-check">
+                <input type="checkbox" name="feature_{{ spec.key }}" value="1" {{ 'checked' if cur_val else '' }}>
+                <span>{{ spec.label }}</span>
+            </label>
+            {% endfor %}
+        </div>
+        <div style="margin-top: 16px;">
+            <button type="submit" class="sa-btn sa-btn-primary">Guardar cambios</button>
+        </div>
+    </form>
+</section>
+
+<section class="sa-card" aria-labelledby="historial-heading">
+    <h2 class="sa-card-title" id="historial-heading">Historial inmutable de precios y versiones</h2>
+    <div class="sa-table-wrap">
+        <table class="sa-table">
+            <thead>
+                <tr>
+                    <th>Versión</th>
+                    <th>Precio ARS</th>
+                    <th>Costo inicial</th>
+                    <th>Periodicidad</th>
+                    <th>Prueba</th>
+                    <th>Vigencia</th>
+                    <th>Responsable</th>
+                    <th>Motivo</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ver in plan.versions %}
+                <tr>
+                    <td><strong>v{{ ver.version_number }}</strong></td>
+                    <td>{{ ver.price_formatted }}</td>
+                    <td>{{ ver.setup_fee_formatted }}</td>
+                    <td>{{ ver.billing_period_label }}</td>
+                    <td>{{ ver.trial_days }} días</td>
+                    <td>
+                        Desde: {{ ver.effective_from }}<br>
+                        <span class="sa-muted">Hasta: {{ ver.effective_until or 'Vigente' }}</span>
+                    </td>
+                    <td>{{ ver.changed_by_email }}</td>
+                    <td>{{ ver.change_reason }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

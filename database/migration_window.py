@@ -46,6 +46,7 @@ EXCLUDED_NAMES: dict[int, str] = {
     22: "022_persistent_customer_sessions.sql",
     23: "023_assisted_business_onboarding.sql",
     24: "024_platform_delegations.sql",
+    25: "025_commercial_plans_pricing.sql",
     26: "026_visual_editor_templates.sql",
 }
 WINDOW_VERSIONS: tuple[int, ...] = tuple(range(1, 11))

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Planes y precios - TurnoBot Superadmin{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='superadmin_plans.css') }}">
+</head>
+<body>
+    <header class="sa-topbar">
+        <div class="sa-brand">
+            <span class="sa-mark">TB</span>
+            <span>TurnoBot Platform · Superadmin</span>
+        </div>
+        <div class="sa-actions">
+            <span class="sa-muted">{{ superadmin.email if superadmin else '' }}</span>
+            <form method="POST" action="{{ url_for('superadmin_logout') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="sa-btn sa-btn-secondary">Cerrar sesión</button>
+            </form>
+        </div>
+    </header>
+
+    <nav class="sa-nav" aria-label="Navegación principal">
+        <a class="sa-link" href="{{ url_for('superadmin_panel') }}">Comercios</a>
+        <a class="sa-link active" href="{{ url_for('superadmin_plans') }}">Planes y precios</a>
+        <a class="sa-link" href="{{ url_for('superadmin_audit') }}">Auditoría</a>
+        <a class="sa-link" href="{{ url_for('superadmin_ia') }}">Inteligencia Artificial</a>
+    </nav>
+
+    <main class="sa-container">
+        <nav class="sa-subnav" aria-label="Secciones comerciales">
+            <a class="sa-link {{ 'active' if active_tab == 'plans' else '' }}" href="{{ url_for('superadmin_plans') }}">Catálogo de planes</a>
+            <a class="sa-link {{ 'active' if active_tab == 'promotions' else '' }}" href="{{ url_for('superadmin_plans_promotions') }}">Promociones y descuentos</a>
+            <a class="sa-link {{ 'active' if active_tab == 'conditions' else '' }}" href="{{ url_for('superadmin_plans_conditions') }}">Condiciones por comercio</a>
+        </nav>
+
+        {% if message %}<div class="sa-alert-ok" role="status">{{ message }}</div>{% endif %}
+        {% if error %}<div class="sa-alert-err" role="alert">{{ error }}</div>{% endif %}
+
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>
