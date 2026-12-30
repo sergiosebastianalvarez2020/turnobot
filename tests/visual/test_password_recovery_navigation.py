@@ -42,14 +42,16 @@ def test_recovery_entry_and_explicit_login_returns(
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(type(error).__name__))
         response = page.goto(recovery_server + login_path)
-        assert response is not None and response.status == 200
+        assert response is not None
+        assert response.status == 200
         recovery = page.get_by_role("link", name="¿Olvidaste tu contraseña?", exact=True)
         expect(recovery).to_have_attribute("href", "/forgot")
         assert recovery.evaluate("link => link.previousElementSibling.tagName") == "FORM"
         expect(page.locator('form input[name="csrf_token"]')).to_have_count(1)
         recovery.scroll_into_view_if_needed()
         box = recovery.bounding_box()
-        assert box is not None and box["height"] >= 44
+        assert box is not None
+        assert box["height"] >= 44
         assert recovery.evaluate(
             "link => {const r=link.getBoundingClientRect(); return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === link}"
         )

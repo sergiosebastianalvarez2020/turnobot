@@ -456,7 +456,12 @@ def test_management_native_confirmation_preserves_token_checks_and_closes_flow(
             if management_token is None
             else url.replace(booked["management_token"], management_token)
         )
-        return client.post(target, data={"action": action, "fecha": DAY, "hora": hora})
+        client.get(url)
+        with client.session_transaction() as session:
+            csrf = session["csrf_token"]
+        return client.post(
+            target, data={"action": action, "fecha": DAY, "hora": hora, "csrf_token": csrf}
+        )
 
     assert manage("cancelar", management_token="x" * 43).status_code == (400 if via_api else 404)
     if intent == "reschedule":

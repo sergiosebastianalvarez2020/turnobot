@@ -947,25 +947,18 @@ def register_pg_pool_teardown(app: Flask) -> Callable[[], None]:
 def replace_placeholders(sql: str) -> str:
     """Reemplaza los placeholders '?' por '%s' únicamente fuera de literales de texto.
 
-    Preserva los signos '?' dentro de comillas simples ('...') y dobles ("...").
+    Preserva los signos '?' dentro de literales, identificadores y comentarios.
     """
     result: list[str] = []
-    in_single = False
-    in_double = False
     i = 0
     n = len(sql)
     while i < n:
-        char = sql[i]
-        if char == "'" and not in_double:
-            in_single = not in_single
-            result.append(char)
-        elif char == '"' and not in_single:
-            in_double = not in_double
-            result.append(char)
-        elif char == "?" and not in_single and not in_double:
-            result.append("%s")
-        else:
-            result.append(char)
+        end = _scan_double_quoted(sql, i) if sql[i] == '"' else _protected_span_end(sql, i)
+        if end is not None:
+            result.append(sql[i:end])
+            i = end
+            continue
+        result.append("%s" if sql[i] == "?" else sql[i])
         i += 1
     return "".join(result)
 

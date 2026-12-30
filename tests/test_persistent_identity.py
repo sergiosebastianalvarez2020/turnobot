@@ -256,10 +256,9 @@ def test_first_otp_then_second_booking_without_otp(identity_env):
             == 1
         )
         row = db.execute("SELECT token_hash,csrf_hash FROM customer_sessions").fetchone()
+        assert len(row[0]) == 64
         assert (
-            len(row[0]) == 64
-            and env.client.get_cookie(sessions.SESSION_COOKIE, domain="turnobot.test").value
-            != row[0]
+            env.client.get_cookie(sessions.SESSION_COOKIE, domain="turnobot.test").value != row[0]
         )
 
 
@@ -661,6 +660,51 @@ def test_idempotency_cannot_disclose_another_customers_booking(identity_env):
     replay = booking(env, idempotency_key="private-receipt")
     assert replay.status_code == 200
     assert replay.json["appointment_id"] == one.json["appointment_id"]
+
+
+def test_booking_replay_requires_owner_or_scoped_receipt(identity_env):
+    from flask import session
+
+    from services.identity.authorization import (
+        AuthorizationError,
+        booking_verification,
+        operator_booking,
+        replay_allowed,
+    )
+
+    env = identity_env
+    verification_id, _ = login(env)
+    result = booking(env, idempotency_key="replay-security")
+    assert result.status_code == 201
+    appointment_id = result.json["appointment_id"]
+    cookies = {}
+    for name in (sessions.SESSION_COOKIE, sessions.DEVICE_COOKIE, sessions.CSRF_COOKIE):
+        cookies[name] = env.client.get_cookie(name, domain="turnobot.test").value
+    headers = {
+        "Cookie": "; ".join(f"{key}={value}" for key, value in cookies.items()),
+        "X-Customer-CSRF": cookies[sessions.CSRF_COOKIE],
+        "Origin": ORIGIN,
+    }
+    with closing(env.connect()) as db:
+        customer_id = db.execute(
+            "SELECT customer_id FROM appointments WHERE id=? AND business_id=?",
+            (appointment_id, env.bid),
+        ).fetchone()[0]
+        with application.app.test_request_context("/", base_url=ORIGIN, headers=headers):
+            assert replay_allowed(db, env.bid, appointment_id, customer_id)
+            assert not replay_allowed(db, env.bid, appointment_id, customer_id + 1)
+            assert booking_verification(db, env.bid, verification_id) is None
+        with application.app.test_request_context("/", base_url=ORIGIN):
+            assert not replay_allowed(db, env.bid, appointment_id, customer_id)
+            session["customer_booking_receipts"] = {str(env.bid): [appointment_id]}
+            assert replay_allowed(db, env.bid, appointment_id, None)
+            assert not replay_allowed(db, env.other, appointment_id, None)
+            with operator_booking(env.bid):
+                assert replay_allowed(db, env.bid, appointment_id, customer_id)
+        without_csrf = {"Cookie": headers["Cookie"], "Origin": ORIGIN}
+        with application.app.test_request_context("/", base_url=ORIGIN, headers=without_csrf):
+            with pytest.raises(AuthorizationError, match="csrf_required"):
+                replay_allowed(db, env.bid, appointment_id, customer_id)
 
 
 def test_cross_site_post_and_revoked_cookie_replay(identity_env):
