@@ -32,8 +32,7 @@ pytestmark = pytest.mark.no_pg
 def chat_env(tenant, monkeypatch):  # noqa: F811 - imported pytest fixture
     import routes.customer_identity as customer_identity
     from database import database
-    from services import visual_identity
-    from services import ai_adaptive, ai_adaptive_store, conversation_flow_store
+    from services import ai_adaptive, ai_adaptive_store, conversation_flow_store, visual_identity
     from services.identity import chat
 
     connect, business, resource, *_ = tenant
