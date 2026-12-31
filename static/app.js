@@ -56,6 +56,7 @@ const API = {
     reservar: `${API_ROOT}/reservar`,
     cancelar: `${API_ROOT}/cancelar`,
     reprogramar: `${API_ROOT}/reprogramar`,
+    handoff: `${API_ROOT}/conversations/current/handoff`,
     chat: `${API_PREFIX}/chat`
 };
 
@@ -131,6 +132,38 @@ function addMessage(text, type = "bot", status) {
     chat.appendChild(message);
 
 
+    scrollChat();
+}
+
+function renderHumanHandoffAction(available) {
+    const existing = document.getElementById("human-handoff-action");
+    if (!available || existing) return;
+    const button = document.createElement("button");
+    button.id = "human-handoff-action";
+    button.type = "button";
+    button.className = "quick-action";
+    button.textContent = "Hablar con una persona";
+    button.setAttribute("aria-label", "Confirmar solicitud de atención humana");
+    button.addEventListener("click", async () => {
+        if (!window.confirm("¿Querés registrar una solicitud para que el comercio revise tu consulta?")) return;
+        button.disabled = true;
+        try {
+            const response = await fetch(API.handoff, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ confirmed: true })
+            });
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.error || "No se pudo registrar la solicitud.");
+            addMessage(result.response, "bot", "success");
+            button.remove();
+        } catch (error) {
+            addMessage(error.message || "No se pudo registrar la solicitud. Intentá nuevamente.", "bot", "error");
+            button.disabled = false;
+        }
+    });
+    chat.appendChild(button);
     scrollChat();
 }
 
@@ -4558,6 +4591,7 @@ async function sendMessage(
         "bot"
     );
     renderBookingAction(data.booking_action);
+    renderHumanHandoffAction(data.offer_human_handoff);
 
 
     // --------------------------------------------------------

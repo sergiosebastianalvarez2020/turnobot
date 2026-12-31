@@ -375,6 +375,50 @@ def _dispatch_email(connection, task: dict[str, Any]) -> tuple[bool, str | None]
 
         return dispatch_change(task)
 
+    if task["notification_type"] == "human_handoff":
+        import html
+        import json
+
+        try:
+            payload = json.loads(decrypt_secret(task["payload_encrypted"]))
+        except Exception:
+            return False, "invalid_handoff_payload"
+        business_name = html.escape(str(payload.get("business_name") or "Comercio"))
+        customer_name = html.escape(str(payload.get("customer_name") or "No informado"))
+        query = html.escape(str(payload.get("query") or "Consulta no disponible"))
+        reason = html.escape(str(payload.get("reason") or "Solicitud de atención humana"))
+        requested_at = html.escape(str(payload.get("requested_at") or ""))
+        detail_url = str(payload.get("detail_url") or "")
+        from urllib.parse import urlsplit
+
+        parsed_url = urlsplit(detail_url)
+        if parsed_url.scheme != "https" or not parsed_url.netloc or parsed_url.username:
+            return False, "invalid_handoff_detail_url"
+        safe_url = html.escape(detail_url, quote=True)
+        subject = str(task.get("subject") or f"Solicitud de atención humana - {business_name}")
+        text = (
+            f"Nueva solicitud de atención humana en {payload.get('business_name') or 'Comercio'}.\n\n"
+            f"Cliente: {payload.get('customer_name') or 'No informado'}\n"
+            f"Consulta: {payload.get('query') or 'Consulta no disponible'}\n"
+            f"Motivo: {payload.get('reason') or 'Solicitud de atención humana'}\n"
+            f"Fecha: {payload.get('requested_at') or ''}\n\n"
+            f"Ver detalle autenticado: {detail_url}"
+        )
+        body = (
+            f"<h2>Nueva solicitud de atención humana</h2>"
+            f"<p><strong>Comercio:</strong> {business_name}</p>"
+            f"<p><strong>Cliente:</strong> {customer_name}</p>"
+            f"<p><strong>Consulta:</strong><br>{query.replace(chr(10), '<br>')}</p>"
+            f"<p><strong>Motivo:</strong> {reason}</p>"
+            f"<p><strong>Fecha y hora:</strong> {requested_at}</p>"
+            f'<p><a href="{safe_url}">Abrir detalle en el panel</a></p>'
+            "<p>El panel requiere iniciar sesión y autorizar el comercio.</p>"
+        )
+        from services.notifications import _send_email
+
+        ok, detail = _send_email(task["destination"], subject, body, text)
+        return (True, None) if ok else (False, detail or "send_failed")
+
     business_id = task["business_id"]
     destination = task["destination"]
     notification_type = task["notification_type"]
