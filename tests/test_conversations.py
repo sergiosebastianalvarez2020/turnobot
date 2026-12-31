@@ -1,5 +1,7 @@
 import unittest
 
+import pytest
+
 import database.database as database
 from services.conversations import (
     add_conversation_message_scoped,
@@ -20,7 +22,10 @@ from services.conversations import (
     update_session_status_scoped,
 )
 
+pytestmark = pytest.mark.no_pg
 
+
+@pytest.mark.usefixtures("sqlite_temp_db")
 class TestConversations(unittest.TestCase):
     def setUp(self):
         # Crear usuario owner para tests

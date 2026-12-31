@@ -104,11 +104,18 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 322)
+        self.assertEqual(len(rules), 324)
         self.assertTrue(any(r.rule == "/demo" for r in rules))
+        self.assertTrue(any(r.rule == "/api/conversations/current/handoff" for r in rules))
+        self.assertTrue(any(r.rule == "/b/<slug>/api/conversations/current/handoff" for r in rules))
         self.assertTrue(any(r.rule == "/superadmin/ia/monitoreo" for r in rules))
-        self.assertEqual(len(endpoints), 283)
+        self.assertEqual(len(endpoints), 285)
         self.assertIn("demo_index", endpoints)
+        self.assertTrue(
+            {"public_confirm_human_handoff", "business_public_confirm_human_handoff"}.issubset(
+                endpoints
+            )
+        )
         self.assertTrue(
             any(r.rule == "/superadmin/negocios/<int:business_id>/visual" for r in rules)
         )

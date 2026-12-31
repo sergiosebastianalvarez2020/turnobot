@@ -93,6 +93,56 @@ def test_dispatch_email_bad_payload(monkeypatch):
     assert ok is True
 
 
+def test_human_handoff_email_escapes_customer_content_and_uses_existing_smtp(monkeypatch):
+    captured = {}
+    payload = {
+        "business_name": "Comercio ficticio",
+        "customer_name": "Ana <script>alert(1)</script>",
+        "query": "<img src=x onerror=alert(1)> necesito ayuda",
+        "reason": "Confirmó <b>atención humana</b>",
+        "requested_at": "2026-12-31 12:00:00",
+        "detail_url": "https://turnobot.example/b/demo/admin/conversaciones/4",
+    }
+    monkeypatch.setattr(qw, "decrypt_secret", lambda _: json.dumps(payload))
+    monkeypatch.setattr(
+        "services.notifications._send_email",
+        lambda destination, subject, html, text: (
+            captured.update(destination=destination, subject=subject, html=html, text=text)
+            or (True, "")
+        ),
+    )
+    ok, error = qw._dispatch_email(
+        FakeConn(), _task(notification_type="human_handoff", subject="Aviso")
+    )
+    assert ok is True
+    assert error is None
+    assert captured["destination"] == "dest@example.com"
+    assert "<script>" not in captured["html"]
+    assert "<img" not in captured["html"]
+    assert "&lt;script&gt;" in captured["html"]
+    assert "&lt;img" in captured["html"]
+    assert "https://turnobot.example/b/demo/admin/conversaciones/4" in captured["text"]
+
+
+def test_human_handoff_smtp_failure_is_retryable(monkeypatch):
+    monkeypatch.setattr(
+        qw,
+        "decrypt_secret",
+        lambda _: json.dumps(
+            {
+                "detail_url": "https://turnobot.example/admin/conversaciones/4",
+                "query": "consulta ficticia",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "services.notifications._send_email", lambda *args: (False, "simulated smtp failure")
+    )
+    ok, error = qw._dispatch_email(FakeConn(), _task(notification_type="human_handoff"))
+    assert ok is False
+    assert error == "simulated smtp failure"
+
+
 def test_dispatch_google_calendar_not_connected(monkeypatch):
     monkeypatch.setattr(qw, "is_google_calendar_connected", lambda business_id: False)
     ok, err = qw._dispatch_google_calendar(FakeConn(), _task())
