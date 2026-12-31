@@ -74,3 +74,42 @@
 @media(prefers-reduced-motion:reduce){
     .fin-block *{transition:none!important;animation:none!important}
 }
+
+@media(max-width:600px){
+    .management-panel .card{padding:16px;overflow-wrap:break-word}
+    .management-panel .mobile-cards,
+    .management-panel .mobile-cards tbody,
+    .management-panel .mobile-cards tr,
+    .management-panel .mobile-cards td{display:block;width:100%;min-width:0}
+    .management-panel .mobile-cards thead{
+        position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+        overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap
+    }
+    .management-panel .mobile-cards tr{
+        border:1px solid #436187;border-radius:12px;padding:12px;
+        margin-bottom:12px;background:rgba(255,255,255,.03)
+    }
+    .management-panel .mobile-cards td{
+        padding:6px 0;border:0;vertical-align:top;overflow-wrap:anywhere
+    }
+    .management-panel .mobile-cards td[data-mobile-label]::before{
+        content:attr(data-mobile-label);display:block;color:#9db4d6;
+        font-size:.72rem;font-weight:700;letter-spacing:.04em;
+        text-transform:uppercase;margin-bottom:4px
+    }
+    .management-panel .mobile-cards td .pill{white-space:normal;overflow-wrap:normal}
+    .management-panel .mobile-cards td form{display:inline-flex;flex-wrap:wrap;gap:6px;margin:3px 4px 3px 0;max-width:100%}
+    .management-panel .mobile-cards td .btn{min-height:44px;white-space:normal;overflow-wrap:normal;max-width:100%}
+    .management-panel .mobile-cards td input:not([type=hidden]){max-width:100%;min-height:40px}
+    .management-panel .management-table:has(.mobile-cards),.management-panel .fin-table-wrap:has(.mobile-cards){overflow:visible}
+    .management-panel .mobile-cards{min-width:0!important}
+    .management-panel .mobile-cards td.mobile-empty-cell{padding:4px}
+    .management-panel .form-inline .field{min-width:0;flex-basis:100%}
+    .management-panel .field input,.management-panel .field select{width:100%;min-width:0}
+    nav.menu .management-nav-group{width:100%;gap:4px}
+    nav.menu .menu-link{padding:8px 10px}
+}
+
+@media(max-width:600px){
+    .management-panel .mobile-cards td{display:block!important}
+}
