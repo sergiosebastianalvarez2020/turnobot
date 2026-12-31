@@ -589,6 +589,11 @@ def _run_gemini_attempt(
     http_attempts,
     model,
 ):
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        error = ProviderError("disabled", "ExternalAIDisabledInDemo", fallback_next_provider=False)
+        return (None, http_attempts, error), error, http_attempts
     start = monotonic()
     attempts_after_request = http_attempts
     try:

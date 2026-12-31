@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Reservá un turno ficticio en la demostración aislada de TurnoBot.">
+    <title>{{ spec.name }} | TurnoBot Demo</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='marketing.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='demo.css') }}">
+</head>
+<body class="marketing-theme demo-page" style="--demo-brand-primary: {{ visual_config.primary_color or '#a779ff' }}; --demo-brand-secondary: {{ visual_config.secondary_color or '#28e7ed' }}">
+    <a class="demo-skip" href="#contenido">Saltar al contenido</a>
+    <header class="marketing-header demo-header"><a class="marketing-logo demo-brand" href="{{ url_for('demo_index') }}" aria-label="TurnoBot">TurnoBot</a><span class="demo-badge">Modo demostración ? No es una reserva real</span></header>
+    <main id="contenido" class="demo-shell demo-workspace">
+        <section class="demo-intro demo-intro-compact"><p class="demo-kicker">{{ spec.type }}</p><h1>{{ spec.name }}</h1><p>{{ spec.description }}</p></section>
+        {% if not session_active %}
+            <section class="demo-safety"><h2>Tu sesión de demostración venció</h2><p>Iniciá una nueva para seguir. Las sesiones duran {{ 45 }} minutos y se aíslan entre visitantes.</p>
+                <form method="post" action="{{ url_for('demo_start_session') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="rubro" value="{{ slug }}"><button class="demo-button" type="submit">Iniciar sesión demo</button></form>
+            </section>
+        {% else %}
+        <div class="demo-columns">
+            <section class="demo-panel" aria-labelledby="booking-title">
+                <div class="demo-panel-heading"><div><p class="demo-kicker">RESERVA FICTICIA</p><h2 id="booking-title">Elegí un servicio y horario</h2></div><span class="demo-status">Aislado</span></div>
+                {% if error %}<p class="demo-error" role="alert">{{ error }}</p>{% endif %}
+                <form method="post" action="{{ url_for('demo_reserve') }}" class="demo-form" id="demo-booking-form">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="rubro" value="{{ slug }}"><input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
+                    <label for="demo-service">Servicio</label><select id="demo-service" name="servicio" required><option value="">Seleccioná un servicio</option>{% for service in services %}<option value="{{ service.name }}">{{ service.name }} · {{ service.duration }} min · ${{ '%.0f'|format(service.price) }}</option>{% endfor %}</select>
+                    <label for="demo-date">Fecha</label><input id="demo-date" name="fecha" type="date" min="{{ min_date }}" required>
+                    <label for="demo-resource">Profesional o recurso</label><select id="demo-resource" name="resource_id" required><option value="">Seleccioná una opción</option>{% for resource in resources %}<option value="{{ resource.id }}">{{ resource.name }}</option>{% endfor %}</select>
+                    <label for="demo-time">Horario disponible</label><select id="demo-time" name="hora" required disabled><option value="">Elegí servicio y fecha primero</option></select>
+                    <p class="demo-hint">Se usa un nombre y teléfono ficticios. No escribas datos personales.</p>
+                    <button class="demo-button" type="submit">Confirmar reserva de prueba <span aria-hidden="true">↗</span></button>
+                    <p class="demo-slot-status" id="demo-slot-status" aria-live="polite"></p>
+                </form>
+            </section>
+            <section class="demo-panel demo-agenda" id="agenda" aria-labelledby="agenda-title">
+                <div class="demo-panel-heading"><div><p class="demo-kicker">VISTA ADMINISTRATIVA LIMITADA</p><h2 id="agenda-title">Agenda de esta sesión</h2></div><span class="demo-status">Demo</span></div>
+                <p class="demo-hint">Solo ves las reservas creadas desde esta sesión. La agenda no tiene permisos administrativos reales.</p>
+                {% if bookings %}<div class="demo-bookings">{% for booking in bookings %}<article class="demo-booking"><div><strong>{{ booking.service }}</strong><span>{{ booking.appointment_date }} · {{ booking.appointment_time }}{% if booking.resource_name %} · {{ booking.resource_name }}{% endif %}</span></div><div class="demo-booking-actions"><form method="post" action="{{ url_for('demo_cancel') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="appointment_id" value="{{ booking.id }}"><button class="demo-text-button" type="submit">Cancelar</button></form><details><summary>Reprogramar</summary><form method="post" action="{{ url_for('demo_reschedule') }}" class="demo-reschedule"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="appointment_id" value="{{ booking.id }}"><label>Fecha nueva<input name="fecha" type="date" min="{{ min_date }}" required></label><label>Hora nueva<input name="hora" type="time" required></label><button class="demo-text-button" type="submit">Guardar cambio</button></form></details></div></article>{% endfor %}</div>{% else %}<div class="demo-empty"><span aria-hidden="true">◷</span><p>Todavía no hay reservas en esta sesión.</p></div>{% endif %}
+                <div class="demo-agenda-footer"><img src="{{ qr }}" alt="Código QR local de la página de {{ spec.name }}"><span>Vista previa del QR de esta demo. No dirige a un negocio real.</span></div>
+            </section>
+        </div>
+        <section class="demo-panel demo-assistant"><div><p class="demo-kicker">RESPUESTAS SIMULADAS</p><h2>Probá el asistente</h2><p>Responde localmente sobre horarios, servicios y reservas.</p></div><form id="demo-assistant-form" method="post" action="{{ url_for('demo_assistant') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="sr-only" for="demo-message">Tu pregunta</label><input id="demo-message" name="mensaje" maxlength="500" placeholder="¿Qué horarios tienen?" required><button class="demo-button" type="submit">Consultar</button><output id="demo-answer" aria-live="polite"></output></form></section>
+        <section class="demo-panel demo-pair"><div><p class="demo-kicker">DEMOSTRACIÓN PRESENCIAL</p><h2>Continuar en otro dispositivo</h2><p>Creá un código temporal de un solo uso. Expira en dos minutos y vincula únicamente esta sesión.</p><button class="demo-button" type="button" id="demo-pair-create">Crear código</button><output id="demo-pair-code" aria-live="polite"></output></div><form id="demo-pair-form" method="post" action="{{ url_for('demo_pair_join') }}"><label for="demo-pair-input">Ingresar código</label><input id="demo-pair-input" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="demo-button" type="submit">Vincular dispositivo</button><output id="demo-pair-status" aria-live="polite"></output></form></section>
+        <section class="demo-business-cta"><div><p class="demo-kicker">SIGUIENTE PASO</p><h2>Solicitá que revisemos tu caso.</h2><p>El formulario existente mantiene la validación, aceptación de términos y aprobación manual. No crea una activación ni un cobro.</p></div><a class="demo-button demo-button-link" href="{{ url_for('registro', origen='demo') }}">Solicitar una prueba <span aria-hidden="true">↗</span></a></section>
+        <form method="post" action="{{ url_for('demo_reset') }}" class="demo-reset"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="demo-text-button" type="submit">Restablecer mi sesión y sus reservas</button></form>
+        {% endif %}
+    </main>
+    <footer class="demo-footer"><a href="{{ url_for('demo_index') }}">Cambiar rubro</a><a href="{{ url_for('privacy') }}">Privacidad</a><a href="{{ url_for('terms') }}">Términos</a></footer>
+    <script src="{{ url_for('static', filename='demo.js') }}" defer></script>
+</body>
+</html>

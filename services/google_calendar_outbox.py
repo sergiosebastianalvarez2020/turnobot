@@ -171,6 +171,10 @@ def _reconcile(db, row):
 
 def process_calendar_outbox():
     """The queue worker holds its existing singleton lock across dispatch."""
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        return False
     db = get_connection()
     try:
         row = db.execute(

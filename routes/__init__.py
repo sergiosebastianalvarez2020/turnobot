@@ -33,6 +33,12 @@ def register_blueprints(app):
     Args:
         app: Instancia de Flask application.
     """
+    if app.config.get("DEMO_MODE"):
+        from routes.demo import register as register_demo
+
+        register_demo(app)
+        return
+
     register_health.register(app)
     register_media.register(app)
     register_public.register(app)
@@ -44,3 +50,6 @@ def register_blueprints(app):
     register_admin.register(app)
     register_agenda.register(app)
     business_domains.register(app)
+    from routes.demo import demo_unavailable
+
+    app.add_url_rule("/demo", endpoint="demo_index", view_func=demo_unavailable, methods=["GET"])

@@ -233,6 +233,10 @@ def _send_email(to_addr, subject, html, text, *, sensitive=False):
     Devuelve (ok: bool, error: str): no lanza y el error ya viene sanitizado
     (`_safe_error`) para persistirlo en notification_log sin secretos ni CRLF.
     """
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        return False, "external_delivery_disabled_in_demo"
     if not smtp_configured():
         if sensitive:
             return False, "SMTP no configurado"

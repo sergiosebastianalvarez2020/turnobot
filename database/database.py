@@ -71,8 +71,9 @@ def get_connection():
         return get_pg_pool_connection()
 
     # --- SQLite (default) ---
-    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_PATH, timeout=10, check_same_thread=False)
+    database_path = _sqlite_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database_path, timeout=10, check_same_thread=False)
     connection.execute("PRAGMA busy_timeout = 10000")
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA foreign_keys = ON")
@@ -110,14 +111,29 @@ def get_metrics_business_connection():
         return PgConnectionProxy(pool.getconn(), pool)
 
     # --- SQLite (default) ---
-    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_PATH, timeout=10, check_same_thread=False)
+    database_path = _sqlite_database_path()
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database_path, timeout=10, check_same_thread=False)
     connection.execute("PRAGMA busy_timeout = 10000")
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA foreign_keys = ON")
     connection.row_factory = sqlite3.Row
 
     return connection
+
+
+def _sqlite_database_path():
+    """Return the app-scoped SQLite file, preserving the legacy default."""
+    try:
+        from flask import current_app, has_app_context
+
+        if has_app_context():
+            configured_path = current_app.config.get("SQLITE_DATABASE_PATH")
+            if configured_path:
+                return Path(configured_path).resolve()
+    except ImportError:  # pragma: no cover - Flask is a runtime dependency
+        pass
+    return DATABASE_PATH
 
 
 def appointment_day_ordinal(appointment_date):
