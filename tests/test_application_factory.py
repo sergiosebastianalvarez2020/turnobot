@@ -104,9 +104,11 @@ class FactoryContractTests(_FactoryIsolationMixin, unittest.TestCase):
         rules = list(new_app.url_map.iter_rules())
         endpoints = {rule.endpoint for rule in rules}
 
-        self.assertEqual(len(rules), 321)
+        self.assertEqual(len(rules), 322)
+        self.assertTrue(any(r.rule == "/demo" for r in rules))
         self.assertTrue(any(r.rule == "/superadmin/ia/monitoreo" for r in rules))
-        self.assertEqual(len(endpoints), 282)
+        self.assertEqual(len(endpoints), 283)
+        self.assertIn("demo_index", endpoints)
         self.assertTrue(
             any(r.rule == "/superadmin/negocios/<int:business_id>/visual" for r in rules)
         )
