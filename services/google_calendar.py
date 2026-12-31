@@ -360,14 +360,6 @@ def sync_appointment_to_google_calendar(
     y devuelve success=False con reason='not_configured'.
     """
     _ = appointment_id
-    from services.demo_mode import outbound_allowed
-
-    if not outbound_allowed():
-        return {
-            "success": False,
-            "google_event_id": None,
-            "error": "external_delivery_disabled_in_demo",
-        }
     business_id = _positive_business_id(business_id)
     access_token = _get_access_token(business_id)
     if not access_token:

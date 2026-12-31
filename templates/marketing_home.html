@@ -5,11 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="TurnoBot ayuda a organizar reservas y consultas desde un solo lugar.">
     <title>TurnoBot | Gestión de turnos</title>
-    {% if not demo_mode %}
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    {% endif %}
     <link rel="stylesheet" href="{{ url_for('static', filename='marketing.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='marketing-refinements.css') }}">
 </head>
@@ -39,7 +37,7 @@
                 <h1>Más tiempo<br>para lo que<br><em>realmente importa</em></h1>
                 <p class="marketing-lead">TurnoBot te ayuda a gestionar reservas, responder consultas y organizar tu negocio desde un solo lugar. De forma simple, rápida y profesional.</p>
                 <a class="marketing-hero-cta" href="https://wa.me/5493835439221?text=Hola%2C%20quiero%20conocer%20TurnoBot%20y%20solicitar%20una%20demostraci%C3%B3n%20para%20mi%20negocio."><span class="whatsapp-mark" aria-hidden="true">◔</span> Solicitar una demostración por WhatsApp <b aria-hidden="true">→</b></a>
-                <div class="marketing-demo-actions"><a class="marketing-demo-primary" href="{{ url_for('demo_index') }}">Probar TurnoBot gratis <span aria-hidden="true">↗</span></a><a class="marketing-demo-secondary" href="#demo-como-funciona">Ver cómo funciona</a></div>                <ul class="marketing-points" aria-label="Características de la propuesta"><li>Gestión en un solo lugar</li><li>Información clara para tus clientes</li><li>Adaptable a tu negocio</li></ul>
+                <ul class="marketing-points" aria-label="Características de la propuesta"><li>Gestión en un solo lugar</li><li>Información clara para tus clientes</li><li>Adaptable a tu negocio</li></ul>
             </div>
             <div class="marketing-device-scene" aria-hidden="true">
                 <div class="marketing-glow"></div>
@@ -54,13 +52,6 @@
 
         <section class="marketing-features" aria-label="Qué podés centralizar"><article><span>◫</span><h2>Reservas organizadas</h2><p>Ordená la información de cada turno.</p></article><article><span>◌</span><h2>Consultas centralizadas</h2><p>Reuní las consultas en un solo lugar.</p></article><article><span>⌁</span><h2>Información accesible</h2><p>Facilitá el acceso a datos relevantes.</p></article><article><span>↗</span><h2>Vista de agenda</h2><p>Consultá los turnos programados.</p></article></section>
 
-        <section class="marketing-demo-section" id="demo-como-funciona" aria-labelledby="marketing-demo-title">
-            <div class="marketing-demo-heading"><p class="marketing-eyebrow">EXPERIENCIA INTERACTIVA</p><h2 id="marketing-demo-title">Probá el recorrido con datos ficticios.</h2><p>Reservá, mirá la agenda y explorá respuestas simuladas. No hace falta crear una cuenta y no se generan reservas reales.</p></div>
-            <div class="marketing-demo-cards"><a href="{{ url_for('demo_index') }}#rubros"><span aria-hidden="true">✂</span><strong>Barbería Demo</strong><small>Cortes, barba y dos profesionales</small></a><a href="{{ url_for('demo_index') }}#rubros"><span aria-hidden="true">◉</span><strong>Pádel Demo</strong><small>Dos canchas y bloques de 90 minutos</small></a><a href="{{ url_for('demo_index') }}#rubros"><span aria-hidden="true">✦</span><strong>Estética Demo</strong><small>Tratamientos de distinta duración</small></a></div>
-            <ol class="marketing-demo-sequence" aria-label="Pasos de la demostración"><li><b>01</b> Elegir rubro</li><li><b>02</b> Reservar</li><li><b>03</b> Ver agenda</li><li><b>04</b> Solicitar una prueba</li></ol>
-            <a class="marketing-demo-link" href="{{ url_for('demo_index') }}">Probar TurnoBot gratis <span aria-hidden="true">→</span></a>
-            <p class="marketing-demo-note">Modo demo aislado. Las reservas son ficticias y no se envían mensajes ni se realizan cobros.</p>
-        </section>
         <section class="marketing-how" id="como-funciona"><div><p class="marketing-eyebrow">CÓMO FUNCIONA</p><h2>Una forma clara de organizar tus turnos.</h2></div><ol><li><b>01</b><h3>Configurá tu espacio</h3><p>Definí la información y los servicios de tu negocio.</p></li><li><b>02</b><h3>Compartí tu enlace</h3><p>Tus clientes acceden a una página propia para reservar.</p></li><li><b>03</b><h3>Consultá tu agenda</h3><p>Seguís las reservas y consultas desde un solo lugar.</p></li></ol></section>
 
         <section class="marketing-rubros" id="rubros"><p class="marketing-eyebrow">HECHO PARA DISTINTOS NEGOCIOS</p><h2>Una solución que se adapta a tu rubro</h2><p class="section-lead">TurnoBot está pensado para negocios que gestionan turnos, atenciones o servicios, con posibilidades de adaptación a distintos rubros.</p><div class="rubros-grid"><article>✚<span>Salud y bienestar</span></article><article>✦<span>Centros de estética</span></article><article>◒<span>Deporte y recreación</span></article><article>⌘<span>Servicios profesionales</span></article><article>▤<span>Educación y clases</span></article><article>⚙<span>Talleres y servicios técnicos</span></article><article>＋<span>Y muchos más</span></article></div></section>

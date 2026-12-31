@@ -127,10 +127,7 @@ def create_app():
 
     from database.database import init_database
 
-    # SQLite path selection is app-scoped so a demo factory cannot accidentally
-    # bootstrap the regular local database before the first request exists.
-    with app.app_context():
-        init_database(config["DB_BACKEND"])
+    init_database(config["DB_BACKEND"])
 
     # Contexto tenant y de negocio
     from application.tenant import (
@@ -177,7 +174,6 @@ def create_app():
 
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.globals["fmt_datetime"] = fmt_datetime
-    app.jinja_env.globals["demo_mode"] = bool(app.config.get("DEMO_MODE"))
 
     def _favicon():
         return send_from_directory(app.static_folder, "favicon.svg", mimetype="image/svg+xml")
