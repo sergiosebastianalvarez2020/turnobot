@@ -1,3 +1,35 @@
 .customer-account{font:400 16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text,#172033);background:var(--bg,#f5f7fb);min-height:100vh;padding:clamp(16px,4vw,48px);box-sizing:border-box}.customer-account *{box-sizing:border-box}.customer-account>*,.customer-identity{max-width:1040px;margin-left:auto;margin-right:auto}.customer-hero{padding:clamp(24px,5vw,48px);border-radius:24px;background:linear-gradient(135deg,var(--primary,#174caf),#172033);color:#fff}.customer-hero h1{font-size:clamp(2rem,5vw,3.5rem);line-height:1.1;margin:12px 0}.customer-hero p{max-width:58ch}.customer-eyebrow{text-transform:uppercase;letter-spacing:.12em;font-size:.78rem;font-weight:700}.customer-back{color:#fff;text-underline-offset:4px}.customer-panel,.customer-identity,.customer-card{background:var(--surface,#fff);border:1px solid var(--blue-border,#d9e0ed);border-radius:18px;box-shadow:0 8px 30px #15244412}.customer-panel{padding:clamp(18px,3vw,30px);margin-top:20px}.customer-panel h2,.customer-section-heading h2{margin-top:0;font-size:1.35rem}.customer-identity{padding:20px;margin-top:20px}.customer-identity label,.customer-account label{display:block;margin:14px 0;font-weight:600}.customer-identity small{display:block}.customer-account input:not([type=checkbox]),.customer-account select{display:block;width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--blue-border,#d9e0ed);border-radius:9px;background:var(--surface,#fff);color:var(--text,#172033);font:inherit}.customer-account input:focus-visible,.customer-account select:focus-visible,.customer-account button:focus-visible,.customer-account a:focus-visible{outline:3px solid var(--primary,#174caf);outline-offset:3px}.customer-check{font-weight:400!important}.customer-feedback{min-height:1.5em;margin-top:16px;font-weight:650;overflow-wrap:anywhere}.customer-feedback:empty{display:none}.customer-button,.customer-identity button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 16px;border-radius:10px;border:1px solid transparent;font:inherit;font-weight:700;text-decoration:none;cursor:pointer;white-space:normal}.customer-button-primary{background:var(--primary,#174caf);color:#fff}.customer-button-secondary,.customer-identity button{background:var(--surface,#fff);color:var(--primary,#174caf);border-color:var(--primary,#174caf)}.customer-button-danger{background:#fff;color:#9b1c1c;border-color:#9b1c1c}.customer-account a:not(.customer-button),.customer-identity a{color:var(--primary,#174caf)}.customer-hero a{color:#fff!important}.customer-section-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:28px auto 12px}.customer-section-heading h2{margin:0}.customer-card-list,.customer-devices ul{list-style:none;padding:0;margin:0;display:grid;gap:14px}.customer-card{padding:20px;overflow-wrap:anywhere}.customer-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.customer-card h3{margin:0 0 8px;font-size:1.2rem}.customer-card time{font-weight:600}.customer-badge{display:inline-block;padding:5px 10px;border-radius:999px;font-size:.8rem;font-weight:700;background:#e8f3ec;color:#175831}.customer-badge[data-status=cancelled]{background:#f5e8e8;color:#8a2828}.customer-badge[data-status=completed]{background:#e8eef9;color:#244d8b}.customer-badge[data-status=no_show]{background:#f7f0dc;color:#705014}.customer-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}.customer-reschedule{display:grid;grid-template-columns:1fr 1fr auto;align-items:end;gap:12px;margin-top:18px}.customer-reschedule label{margin:0}.customer-empty{padding:22px;border:1px dashed var(--blue-border,#d9e0ed);border-radius:16px;background:var(--surface,#fff)}.customer-devices li{padding:12px 0;border-bottom:1px solid var(--blue-border,#d9e0ed)}.customer-confirmation{border-color:var(--primary,#174caf)}.customer-account [hidden],.customer-identity [hidden]{display:none!important}@media(max-width:680px){.customer-account{padding:12px}.customer-hero{border-radius:18px}.customer-section-heading{align-items:stretch;flex-direction:column}.customer-reschedule{grid-template-columns:1fr}.customer-actions>*{width:100%}.customer-card-head{flex-direction:column}.customer-button,.customer-identity button{max-width:100%}}
 
 .customer-account a.customer-classic-link{color:#174caf;background-color:#fff;border-radius:4px;padding:2px 4px;text-decoration:underline}
+
+.customer-platform{
+    background:#0b1b3a;color:#eaf4ff;padding:clamp(16px,4vw,40px);
+    overflow-wrap:anywhere
+}
+.customer-platform> *{max-width:1040px}
+.customer-platform a:not(.customer-button){color:#a8d8ff}
+.customer-platform h1,.customer-platform h2{line-height:1.2;margin:24px auto 12px;color:#fff}
+.customer-platform h1{font-size:clamp(1.8rem,5vw,2.7rem)}
+.customer-platform h2{font-size:clamp(1.25rem,4vw,1.65rem)}
+.customer-platform form,.customer-platform-metrics{
+    background:#162847;border:1px solid #344c70;border-radius:16px;
+    padding:clamp(16px,3vw,24px);margin:16px auto
+}
+.customer-platform input:not([type=checkbox]):not([type=hidden]){
+    background:#223451;color:#fff;border-color:#496083
+}
+.customer-platform button{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-height:44px;padding:10px 16px;border:1px solid #3775ff;
+    border-radius:10px;background:#174caf;color:#fff;font:inherit;
+    font-weight:700;cursor:pointer;max-width:100%;white-space:normal
+}
+.customer-platform input[type=checkbox]{accent-color:#1463ff;width:20px;height:20px;vertical-align:middle}
+.customer-platform-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px}
+.customer-platform-metrics>div{display:grid;gap:4px;padding:12px;background:#223451;border-radius:10px}
+.customer-platform-metrics strong{font-size:1.5rem}
+@media(max-width:600px){
+    .customer-platform{padding:14px}
+    .customer-platform button{width:100%}
+    .customer-platform-metrics{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px}
+}
