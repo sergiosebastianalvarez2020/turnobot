@@ -38,3 +38,5 @@ backups_local/
 state/
 *.coverage*
 coverage.xml
+# Local isolated demo data
+/var/demo/

@@ -42,6 +42,10 @@ def send_whatsapp_notification(
     Devuelve (ok, error_message).
     """
     business_id = int(business_id)
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        return False, "external_delivery_disabled_in_demo"
 
     if idempotency_key is None:
         idempotency_key = (

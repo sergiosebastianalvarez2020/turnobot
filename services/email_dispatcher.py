@@ -61,6 +61,10 @@ def send_email_notification(
     No devuelve secretos ni detalles técnicos sin sanitizar.
     """
     _ = business_id
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        return False, "external_delivery_disabled_in_demo"
     if not smtp_configured():
         return False, "smtp_not_configured"
 
@@ -116,6 +120,10 @@ def send_report_email(
     """
     # Compatibilidad de firma: el envío es por SMTP global, no por negocio.
     _ = business_id
+    from services.demo_mode import outbound_allowed
+
+    if not outbound_allowed():
+        return False, "external_delivery_disabled_in_demo"
 
     if not smtp_configured():
         return False, "smtp_not_configured"

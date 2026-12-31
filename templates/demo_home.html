@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Probá TurnoBot con comercios y reservas de demostración aislados.">
+    <title>Modo demo | TurnoBot</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='marketing.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='demo.css') }}">
+</head>
+<body class="marketing-theme demo-page">
+    <a class="demo-skip" href="#contenido">Saltar al contenido</a>
+    <header class="marketing-header demo-header"><a class="marketing-logo demo-brand" href="{{ url_for('index') }}" aria-label="TurnoBot">TurnoBot</a><span class="demo-badge">Modo demostración ? No es una reserva real</span></header>
+    <main id="contenido" class="demo-shell">
+        <section class="demo-intro">
+            <p class="demo-kicker">RECORRIDO INTERACTIVO</p>
+            <h1>Probá la experiencia<br><em>desde los dos lados.</em></h1>
+            <p>Elegí un rubro, reservá un turno ficticio y mirá cómo aparece en una agenda privada de esta sesión. No hace falta crear una cuenta.</p>
+        </section>
+        <section class="demo-steps" aria-label="Cómo funciona la demostración">
+            <div><span>01</span><strong>Elegir rubro</strong></div><b aria-hidden="true">→</b><div><span>02</span><strong>Reservar</strong></div><b aria-hidden="true">→</b><div><span>03</span><strong>Ver agenda</strong></div><b aria-hidden="true">→</b><div><span>04</span><strong>Solicitar prueba</strong></div>
+        </section>
+        <section class="demo-cards" id="rubros" aria-label="Elegir un comercio de demostración">
+        {% for slug, item in rubros.items() %}
+            <article class="demo-card demo-card-{{ slug }}">
+                <div class="demo-card-icon" aria-hidden="true">{{ {'barberia':'✂','padel':'◉','estetica':'✦'}[slug] }}</div>
+                <p class="demo-kicker">{{ item.type }}</p><h2>{{ item.name }}</h2><p>{{ item.description }}</p>
+                <form method="post" action="{{ url_for('demo_start_session') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="rubro" value="{{ slug }}">
+                    <button class="demo-button" type="submit">Probar este rubro <span aria-hidden="true">↗</span></button>
+                </form>
+            </article>
+        {% endfor %}
+        </section>
+        <aside class="demo-safety"><strong>Entorno de prueba aislado</strong><p>Las reservas y sesiones de este modo se guardan en una base local de demostración. No ingreses datos personales reales. No se envían mensajes ni se realizan cobros.</p></aside>
+        <section class="demo-business-cta"><div><p class="demo-kicker">¿QUERÉS VERLO CON TU NEGOCIO?</p><h2>Solicitá que revisemos tu caso.</h2><p>El pedido utiliza el flujo de registro y aprobación existente. No activa un comercio ni una suscripción automáticamente.</p></div><a class="demo-button demo-button-link" href="{{ url_for('registro', origen='demo') }}">Solicitar una prueba <span aria-hidden="true">↗</span></a></section>
+    </main>
+    <section class="demo-shell demo-pair demo-pair-home"><div><p class="demo-kicker">DEMOSTRACIÓN PRESENCIAL</p><h2>¿Ya tenés un código de sesión?</h2><p>Ingresá un código temporal creado en otro dispositivo para vincular la misma sesión ficticia.</p></div><form id="demo-pair-form" method="post" action="{{ url_for('demo_pair_join') }}"><label for="demo-pair-input">Código de ocho dígitos</label><input id="demo-pair-input" name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="demo-button" type="submit">Vincular sesión</button><output id="demo-pair-status" aria-live="polite"></output></form></section>
+    <footer class="demo-footer"><a href="{{ url_for('privacy') }}">Privacidad</a><a href="{{ url_for('terms') }}">Términos</a><a href="{{ url_for('index') }}">Volver a TurnoBot</a></footer>
+    <script src="{{ url_for('static', filename='demo.js') }}" defer></script>
+</body>
+</html>
