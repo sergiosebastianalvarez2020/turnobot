@@ -638,15 +638,6 @@ class OpenAICompatibleProvider(AIProvider):
     ) -> tuple[Any | None, int, ProviderError | None]:
         """Llama al proveedor de IA y devuelve respuesta, intentos y error."""
 
-        from services.demo_mode import outbound_allowed
-
-        if not outbound_allowed():
-            return (
-                None,
-                0,
-                ProviderError("disabled", "ExternalAIDisabledInDemo", fallback_next_provider=False),
-            )
-
         # --- 1. Resolución de credenciales y modelo ---
         key, resolved_model = self._resolve_credentials_and_model(api_key, config, model)
         if not key:

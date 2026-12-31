@@ -7,7 +7,6 @@ un dict con los valores clave para su re-export por parte de la fachada.
 import datetime
 import os
 import secrets
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -93,21 +92,6 @@ def build_config(app, logger=None):
     app.config["DATABASE_URL_SANITIZED"] = sanitized_db_url
     app.config["DB_BACKEND"] = db_backend
 
-    demo_mode = os.getenv("DEMO_MODE") == "1"
-    if demo_mode and db_backend != "sqlite":
-        raise RuntimeError("El modo demo solo admite una base SQLite local aislada")
-    app.config["DEMO_MODE"] = demo_mode
-    if demo_mode:
-        demo_root = Path(__file__).resolve().parent.parent / "var" / "demo"
-        configured_demo_path = Path(
-            os.getenv("DEMO_DATABASE_PATH") or demo_root / "turnobot-demo.sqlite3"
-        ).resolve()
-        if not configured_demo_path.is_relative_to(demo_root.resolve()):
-            raise RuntimeError("DEMO_DATABASE_PATH debe permanecer dentro de var/demo")
-        app.config["SQLITE_DATABASE_PATH"] = str(configured_demo_path)
-    else:
-        app.config["SQLITE_DATABASE_PATH"] = None
-
     app.config["PUBLIC_BASE_URL"] = _public_base_url(production)
 
     if db_backend == "postgresql" and logger is not None:
@@ -118,8 +102,6 @@ def build_config(app, logger=None):
         SESSION_COOKIE_SAMESITE="Strict",
         SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "0") == "1",
     )
-    if demo_mode:
-        app.config["SESSION_COOKIE_NAME"] = "turnobot_demo_session"
     app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 
     # X-Forwarded-* is trusted only when an explicitly configured reverse proxy is

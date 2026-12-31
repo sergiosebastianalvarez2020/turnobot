@@ -194,10 +194,6 @@ def _retry(db, row, error, now):
 
 def process_hybrid_calendar():
     """Run once inside the Calendar worker's existing singleton lock."""
-    from services.demo_mode import outbound_allowed
-
-    if not outbound_allowed():
-        return False
     db = get_connection()
     try:
         row = db.execute(

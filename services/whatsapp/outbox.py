@@ -25,10 +25,6 @@ def enqueue_outbox_message(
     payload: dict[str, Any],
 ) -> tuple[int, bool]:
     """Inserta un mensaje saliente de forma idempotente; devuelve (id, creado)."""
-    from services.demo_mode import outbound_allowed
-
-    if not outbound_allowed():
-        raise RuntimeError("external_delivery_disabled_in_demo")
     if not recipient_bsuid and not recipient_phone:
         raise ValueError("Se requiere recipient_bsuid o recipient_phone")
     encrypted = encrypt_secret(json.dumps(payload, sort_keys=True, separators=(",", ":")))
@@ -70,10 +66,6 @@ def enqueue_outbox_message(
 
 def send_outbox_message(outbox_id: int, *, http_post: Any = None) -> str:
     """Envía un mensaje en estado queued via Meta Graph API."""
-    from services.demo_mode import outbound_allowed
-
-    if not outbound_allowed():
-        return "external_delivery_disabled_in_demo"
     post_fn = http_post or requests.post
     connection = get_connection()
     try:
