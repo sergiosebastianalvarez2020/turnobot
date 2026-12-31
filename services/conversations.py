@@ -8,12 +8,17 @@ Proporciona helpers para:
 """
 
 import hashlib
+import json
+import logging
 import re
 import secrets
 import sqlite3
 import uuid
+from urllib.parse import quote
 
-from database.database import get_connection
+from database.database import get_backend, get_connection
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_question(text):
@@ -127,6 +132,19 @@ def get_conversation_session_by_id_scoped(session_id, business_id):
             WHERE id = ? AND business_id = ?
             """,
             (session_id, business_id),
+        ).fetchone()
+        return _row_to_dict(row)
+    finally:
+        connection.close()
+
+
+def get_public_conversation_session_scoped(public_token, business_id):
+    """Devuelve estado mínimo de la sesión pública del negocio indicado."""
+    connection = get_connection()
+    try:
+        row = connection.execute(
+            "SELECT id, status, business_id FROM conversation_sessions WHERE public_token=? AND business_id=?",
+            (public_token, business_id),
         ).fetchone()
         return _row_to_dict(row)
     finally:
@@ -248,6 +266,131 @@ def request_human_handoff_scoped(session_id, business_id):
         )
         connection.commit()
         return cursor.rowcount == 1
+    finally:
+        connection.close()
+
+
+def confirm_human_handoff_scoped(public_token, business_id, public_base_url):
+    """Registra una confirmación pública y encola avisos al staff activo.
+
+    La transición de estado y las filas de outbox comparten una transacción.
+    Un handoff ya pendiente devuelve ``created=False`` y no vuelve a encolar.
+    """
+    from email_validation import is_valid_email
+
+    connection = get_connection()
+    try:
+        connection.execute("BEGIN IMMEDIATE" if get_backend() == "sqlite" else "BEGIN")
+        session = connection.execute(
+            """SELECT id, business_id, customer_name, status
+               FROM conversation_sessions WHERE public_token = ? AND business_id = ?""",
+            (public_token, business_id),
+        ).fetchone()
+        if session is None:
+            connection.rollback()
+            return {"created": False, "found": False, "queued": 0}
+        created = session["status"] != "needs_human"
+        if created:
+            cursor = connection.execute(
+                """UPDATE conversation_sessions
+                   SET status='needs_human', needs_human=TRUE,
+                       human_requested_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+                   WHERE id=? AND business_id=? AND status != 'needs_human'""",
+                (session["id"], business_id),
+            )
+            if cursor.rowcount != 1:
+                connection.rollback()
+                return {"created": False, "found": True, "queued": 0}
+
+        settings = connection.execute(
+            "SELECT business_name, notifications_enabled FROM business_settings WHERE business_id = ?",
+            (business_id,),
+        ).fetchone()
+        business = connection.execute(
+            "SELECT name, slug FROM businesses WHERE id = ? AND active = TRUE", (business_id,)
+        ).fetchone()
+        latest_query = connection.execute(
+            """SELECT content FROM conversation_messages
+               WHERE session_id=? AND role='user' ORDER BY id DESC LIMIT 1""",
+            (session["id"],),
+        ).fetchone()
+        query_text = (latest_query["content"] if latest_query else "") or ""
+        query_text = query_text.strip()[:1200]
+
+        queued = 0
+        if settings and settings["notifications_enabled"] and business:
+            recipients = connection.execute(
+                """SELECT DISTINCT u.email FROM users u
+                   JOIN business_users bu ON bu.user_id=u.id
+                   JOIN roles r ON r.id=bu.role_id
+                   WHERE bu.business_id=? AND u.active=TRUE
+                     AND r.name IN ('owner', 'admin')""",
+                (business_id,),
+            ).fetchall()
+            valid_recipients = sorted(
+                {
+                    row["email"].strip().lower()
+                    for row in recipients
+                    if row["email"] and is_valid_email(row["email"].strip())
+                }
+            )
+            if not valid_recipients:
+                logger.error(
+                    "No hay responsable activo con email válido para business_id=%s", business_id
+                )
+            else:
+                try:
+                    from services.whatsapp.crypto import encrypt_secret
+
+                    requested_at = connection.execute(
+                        "SELECT human_requested_at FROM conversation_sessions WHERE id=? AND business_id=?",
+                        (session["id"], business_id),
+                    ).fetchone()["human_requested_at"]
+                    detail_path = f"/b/{quote(business['slug'], safe='')}/admin/conversaciones/{session['id']}"
+                    payload = json.dumps(
+                        {
+                            "business_name": settings["business_name"] or business["name"],
+                            "customer_name": session["customer_name"] or "",
+                            "query": query_text,
+                            "reason": "El cliente confirmó que necesita atención humana.",
+                            "requested_at": str(requested_at),
+                            "detail_url": public_base_url.rstrip("/") + detail_path,
+                        },
+                        ensure_ascii=False,
+                    )
+                    encrypted = encrypt_secret(payload)
+                    for destination in valid_recipients:
+                        recipient_key = hashlib.sha256(destination.encode("utf-8")).hexdigest()[:16]
+                        key = f"human-handoff:{session['id']}:{requested_at}:{recipient_key}"[:128]
+                        inserted = connection.execute(
+                            """INSERT INTO notification_queue
+                               (business_id, channel, notification_type, destination, subject,
+                                payload_encrypted, idempotency_key, status, scheduled_at,
+                                created_at, updated_at)
+                               VALUES (?, 'email', 'human_handoff', ?, ?, ?, ?, 'queued',
+                                       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                               ON CONFLICT (business_id, idempotency_key) DO NOTHING""",
+                            (
+                                business_id,
+                                destination,
+                                f"Solicitud de atención humana - {settings['business_name'] or business['name']}",
+                                encrypted,
+                                key,
+                            ),
+                        )
+                        queued += max(0, inserted.rowcount)
+                except Exception:
+                    logger.exception(
+                        "No se pudo encolar aviso de atención humana business_id=%s session_id=%s",
+                        business_id,
+                        session["id"],
+                    )
+
+        connection.commit()
+        return {"created": created, "found": True, "queued": queued}
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 

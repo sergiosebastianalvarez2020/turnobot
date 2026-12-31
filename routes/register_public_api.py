@@ -21,8 +21,10 @@ from routes.public_api import (
     business_api_servicios,
     business_api_turnos,
     business_chat,
+    business_public_confirm_human_handoff,
     business_public_current_conversation_messages,
     chat,
+    public_confirm_human_handoff,
     public_conversation_messages,
     public_current_conversation_messages,
     public_manage_turno,
@@ -45,6 +47,18 @@ def register(app):
         endpoint="public_current_conversation_messages",
         view_func=public_current_conversation_messages,
         methods=["GET"],
+    )
+    app.add_url_rule(
+        "/api/conversations/current/handoff",
+        endpoint="public_confirm_human_handoff",
+        view_func=public_confirm_human_handoff,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/api/conversations/current/handoff",
+        endpoint="business_public_confirm_human_handoff",
+        view_func=business_public_confirm_human_handoff,
+        methods=["POST"],
     )
     app.add_url_rule(
         "/b/<slug>/api/conversations/current/messages",

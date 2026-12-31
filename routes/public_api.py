@@ -32,7 +32,7 @@ import logging
 import secrets
 from typing import TYPE_CHECKING
 
-from flask import abort, g, jsonify, render_template, request, session
+from flask import abort, current_app, g, jsonify, render_template, request, session
 
 from application.frontend import build_public_frontend_config
 from application.requests import contact_limit_response
@@ -56,7 +56,11 @@ from services.appointments import (
     reschedule_appointment,
     validate_email,
 )
-from services.conversations import get_conversation_messages_by_public_token_scoped
+from services.conversations import (
+    confirm_human_handoff_scoped,
+    get_conversation_messages_by_public_token_scoped,
+    get_public_conversation_session_scoped,
+)
 from services.notifications import notifications_enabled
 
 if TYPE_CHECKING:
@@ -239,6 +243,10 @@ def _ai_chat_response(
     )
     _update_anonymous_chat_token(business_key, visitor_tokens, public_token)
     payload = {"success": True, "response": response}
+    current_session = get_public_conversation_session_scoped(public_token, business_id)
+    payload["offer_human_handoff"] = bool(
+        current_session and current_session["status"] == "needs_human"
+    )
     from services.ai_router import router as provider_router
 
     current = getattr(g, "current_business", None) or {}
@@ -382,6 +390,46 @@ def public_current_conversation_messages():
 def business_public_current_conversation_messages(slug):
     _set_business_context(slug)
     return public_current_conversation_messages()
+
+
+def public_confirm_human_handoff():
+    """Confirma un handoff solo para la sesión pública firmada del visitante."""
+    from app import get_current_business_id
+
+    business_id = get_current_business_id()
+    visitor_token = _anonymous_chat_tokens().get(str(business_id)) if business_id else None
+    if business_id is None or not isinstance(visitor_token, str):
+        return jsonify({"success": False, "error": _CONVERSATION_NOT_FOUND}), 404
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("confirmed") is not True:
+        return jsonify({"success": False, "error": "Confirmá si necesitás atención humana."}), 400
+
+    result = confirm_human_handoff_scoped(
+        visitor_token, business_id, str(current_app.config.get("PUBLIC_BASE_URL") or "")
+    )
+    if not result["found"]:
+        return jsonify({"success": False, "error": _CONVERSATION_NOT_FOUND}), 404
+    if result["created"]:
+        return jsonify(
+            {
+                "success": True,
+                "registered": True,
+                "response": "Tu solicitud quedó registrada para que el comercio la revise en su panel. El envío de un correo de aviso no se confirma desde aquí.",
+            }
+        )
+    return jsonify(
+        {
+            "success": True,
+            "registered": True,
+            "response": "Tu solicitud ya estaba registrada para que el comercio la revise en su panel.",
+        }
+    )
+
+
+def business_public_confirm_human_handoff(slug):
+    _set_business_context(slug)
+    return public_confirm_human_handoff()
 
 
 # ============================================================
