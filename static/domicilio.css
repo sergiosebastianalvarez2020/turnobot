@@ -1,6 +1,6 @@
 * { box-sizing: border-box; }
 body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; color: #172033; background: #f4f6fa; }
-main { max-width: 52rem; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: .75rem; }
+main { box-sizing: border-box; width: 100%; min-width: 0; max-width: 52rem; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: .75rem; overflow-wrap: anywhere; }
 form, fieldset { display: grid; gap: .75rem; }
 fieldset { min-width: 0; border: 1px solid #a8b2c2; border-radius: .5rem; }
 label { font-weight: 600; }
