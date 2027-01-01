@@ -44,9 +44,14 @@ def calendar_availability(connection, business_id, resource_id, day, timezone, *
     upper = int((midnight + timedelta(days=1)).replace(fold=1).timestamp())
     sql = """
         SELECT h.fresh_until, h.window_start, h.window_end, h.cached_generation,
-               c.generation, c.sync_enabled, b.starts_at, b.ends_at
+               c.generation, c.sync_enabled, b.starts_at, b.ends_at,
+               p.id AS professional_id, t.local_to_domicilio,
+               t.domicilio_to_local, t.domicilio_to_domicilio
         FROM google_calendar_hybrid h
         LEFT JOIN google_calendar_connections c ON c.business_id = h.business_id
+        LEFT JOIN domicilio_professionals p ON p.business_id = h.business_id
+            AND p.resource_id = h.resource_id AND p.active = TRUE
+        LEFT JOIN domicilio_travel_settings t ON t.business_id = h.business_id
         LEFT JOIN google_calendar_busy b ON b.business_id = h.business_id
             AND b.starts_at < ? AND b.ends_at > ?
         WHERE h.business_id = ? AND (CAST(? AS BIGINT) IS NULL OR h.resource_id = ?)
@@ -70,7 +75,18 @@ def calendar_availability(connection, business_id, resource_id, day, timezone, *
         or header["fresh_until"] <= int(time())
     ):
         return CalendarAvailability(midnight, 0, 0, ())
+    travel_margin = 0
+    if header["professional_id"] is not None:
+        travel_margin = (
+            max(
+                int(header[field] or 0)
+                for field in ("local_to_domicilio", "domicilio_to_local", "domicilio_to_domicilio")
+            )
+            * 60
+        )
     intervals = tuple(
-        (row["starts_at"], row["ends_at"]) for row in rows if row["starts_at"] is not None
+        (row["starts_at"] - travel_margin, row["ends_at"] + travel_margin)
+        for row in rows
+        if row["starts_at"] is not None
     )
     return CalendarAvailability(midnight, header["window_start"], header["window_end"], intervals)

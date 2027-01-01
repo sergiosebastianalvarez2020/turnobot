@@ -203,7 +203,7 @@ class TestToolDispatchContract(BaseAIToolsTest):
 
 
 # ============================================================
-# Respuestas malformadas de Gemini (vía ask_ai, observable)
+# El chat público ya no depende de respuestas de Gemini.
 # ============================================================
 
 
@@ -278,27 +278,17 @@ class TestGeminiMalformedResponses(BaseAIToolsTest):
             for p in patches:
                 p.stop()
 
-    def test_respuesta_sin_candidates_devuelve_mensaje_seguro(self):
+    def test_saludo_libre_se_resuelve_localmente(self):
         client = _FakeGenAIClient(responses=[_NoTextResponse()])
         result, _, _ = self._run_ask_ai(client)
-        self.assertEqual(result, ai.ai_router.contingency_message())
-        self.assertEqual(client.call_count, 1)
-        self._assert_empty_response_was_not_successful()
+        self.assertIn("¡Hola!", result)
+        self.assertEqual(client.call_count, 0)
 
-    def test_respuesta_sin_respuestas_disponibles_devuelve_mensaje_seguro(self):
+    def test_texto_libre_no_persistido_ni_enviado_al_proveedor(self):
         client = _FakeGenAIClient(responses=[])
         result, _, _ = self._run_ask_ai(client)
-        self.assertEqual(result, ai.ai_router.contingency_message())
-        self.assertEqual(client.call_count, 1)
-        self._assert_empty_response_was_not_successful()
-
-    def _assert_empty_response_was_not_successful(self):
-        from services import ai_adaptive_store
-
-        samples = ai_adaptive_store.samples()
-        self.assertEqual(len(samples), 1)
-        self.assertEqual(samples[0]["success"], 0)
-        self.assertEqual(samples[0]["error"], "invalid_response")
+        self.assertIn("¡Hola!", result)
+        self.assertEqual(client.call_count, 0)
 
     def test_buscar_turnos_sin_resultados_formatea_no_encontramos(self):
         """Token verificado con turnos sin confirmar: formatea 'no encontramos'."""
@@ -315,20 +305,17 @@ class TestGeminiMalformedResponses(BaseAIToolsTest):
         )
         self.assertTrue(cancelado)
 
-        mock_client = _FakeGenAIClient(
-            responses=[
-                _ToolCallResponse(
-                    "buscar_turnos_cliente",
-                    {
-                        "nombre": "Nadie",
-                        "telefono": "3838439000",
-                        "management_token": creado["management_token"],
-                    },
-                )
-            ]
+        result = execute_tool(
+            "buscar_turnos_cliente",
+            {
+                "nombre": "Nadie",
+                "telefono": "3838439000",
+                "management_token": creado["management_token"],
+            },
+            1,
         )
-        result, _, _ = self._run_ask_ai(mock_client)
-        self.assertIn("No encontramos turnos con esos datos", result)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["turnos"], [])
 
 
 if __name__ == "__main__":

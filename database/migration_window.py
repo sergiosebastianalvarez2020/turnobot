@@ -1,6 +1,6 @@
 """Preparación y validación de la ventana de migraciones 001-010 (A-11.45 / C8-C12).
 
-``migrations_pg/`` contiene 011 a 018, fuera de la ventana autorizada de
+``migrations_pg/`` contiene 011 a 043, fuera de la ventana autorizada de
 la migración 010. Este módulo construye un directorio controlado
 con exactamente las diez migraciones 001-010, verifica sus nombres y checksums,
 genera un manifiesto y permite que el runner valide ese manifiesto antes de
@@ -52,6 +52,19 @@ EXCLUDED_NAMES: dict[int, str] = {
     28: "028_business_billing.sql",
     29: "029_subscription_portal.sql",
     30: "030_billing_notices.sql",
+    31: "031_domicilio.sql",
+    32: "032_domicilio_agenda.sql",
+    33: "033_domicilio_reservas.sql",
+    34: "034_domicilio_visits.sql",
+    35: "035_domicilio_saved_addresses.sql",
+    36: "036_domicilio_visit_confirmations.sql",
+    37: "037_domicilio_confirmation_notices.sql",
+    38: "038_domicilio_confirmation_enabled_boolean.sql",
+    39: "039_domicilio_preparation_lists.sql",
+    40: "040_domicilio_group_bookings.sql",
+    41: "041_domicilio_technical_visits.sql",
+    42: "042_domicilio_route_estimation.sql",
+    43: "043_domicilio_distance_pricing.sql",
 }
 WINDOW_VERSIONS: tuple[int, ...] = tuple(range(1, 11))
 APPROVED_SHA256_010 = "4df164a74da221478092080249ee4d848233eac446dace35cfe6d5939fd5b556"
@@ -100,7 +113,8 @@ def _validate_source(source_dir: Path) -> dict[int, Path]:
         raise MigrationWindowError(
             f"La ventana debe contener exactamente las versiones {list(WINDOW_VERSIONS)}"
         )
-    # 011 a 018 pueden no existir en un checkout parcial; si existen, se excluyen.
+    # Las migraciones conocidas fuera de 001-010 se enumeran explícitamente
+    # como excluidas; cualquier nombre nuevo continúa fallando de forma cerrada.
     _ = excluded_present
     return found
 

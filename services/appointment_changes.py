@@ -21,13 +21,24 @@ def enqueue_change(
     previous: tuple[str, str] | None = None,
 ) -> None:
     """Never commit here: rollback must also discard the notification."""
+    if kind in {"appointment_cancelled", "appointment_rescheduled"}:
+        from services.domicilio_visit_confirmations import invalidate_confirmation
+
+        current = conn.execute(
+            "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
+            (appointment_id, business_id),
+        ).fetchone()
+        if current and (
+            kind == "appointment_cancelled" or previous != (str(current[0]), str(current[1])[:5])
+        ):
+            invalidate_confirmation(conn, business_id, appointment_id)
     settings = conn.execute(
         "SELECT notifications_enabled FROM business_settings WHERE business_id=?", (business_id,)
     ).fetchone()
     if not settings or not settings[0]:
         return
     row = conn.execute(
-        "SELECT customer_email,service,appointment_date,appointment_time,status "
+        "SELECT customer_email,service,appointment_date,appointment_time,status,modality "
         "FROM appointments WHERE id=? AND business_id=?",
         (appointment_id, business_id),
     ).fetchone()
@@ -46,6 +57,7 @@ def enqueue_change(
             "time": str(row[3])[:5],
             "status": row[4],
             "previous": previous,
+            "modality": row[5],
         },
         ensure_ascii=False,
     )
@@ -80,6 +92,17 @@ def dispatch_change(task: dict[str, Any]) -> tuple[bool, str | None]:
             f"Tu turno de {data['service']} fue reprogramado. "
             f"Horario anterior: {slot(*previous)}. Nuevo horario: {when}."
         )
+    if data.get("modality") == "domicilio":
+        from database.database import get_connection
+        from services.domicilio_preparation import included_in_notices
+
+        conn = get_connection()
+        try:
+            instructions = included_in_notices(conn, task["business_id"], data["service"])
+        finally:
+            conn.close()
+        if instructions:
+            text += "\nPreparación para la visita:\n" + "\n".join(instructions)
     ok, reason = _send_and_log_notification(
         data["appointment_id"],
         task["business_id"],

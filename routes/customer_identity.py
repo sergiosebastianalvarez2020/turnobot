@@ -276,15 +276,85 @@ def session_action(slug: str | None = None):
         db.close()
 
 
+def _visit_confirmation_summary(db, bid, appointment_id, customer_id):
+    from services.domicilio_visit_confirmations import get_confirmation
+
+    result = get_confirmation(db, bid, appointment_id, customer_id)
+    if result is None:
+        return None
+    responded = result["responded_at"]
+    return {
+        "status": result["status"],
+        "responded_at": responded.isoformat() if hasattr(responded, "isoformat") else responded,
+    }
+
+
+def _preparation_summary(db, bid, service_name):
+    from services.domicilio_preparation import public_for_service_name
+
+    return public_for_service_name(db, bid, service_name)
+
+
+def _group_summary(db, bid, appointment_id, customer_id):
+    from services.domicilio_group_bookings import group_for_customer
+
+    group = group_for_customer(db, bid, appointment_id, customer_id)
+    if group is None:
+        return None
+    return {
+        "participant_count": group["participant_count"],
+        "service_total_cents": group["service_total_cents"],
+        "travel_cents": group["travel_cents"],
+        "total_cents": group["service_total_cents"] + group["travel_cents"],
+        "currency": group["currency"],
+        "participants": group["participants"],
+    }
+
+
+def _technical_visit_summary(db, bid, appointment_id, customer_id):
+    from services.domicilio_technical_visits import visit_for_customer
+
+    visit = visit_for_customer(db, bid, appointment_id, customer_id)
+    if not visit:
+        return None
+    for estimate in visit["estimates"]:
+        for field in ("valid_until", "created_at", "responded_at"):
+            value = estimate.get(field)
+            if hasattr(value, "isoformat"):
+                estimate[field] = value.isoformat()
+        for item in estimate["items"]:
+            item["quantity"] = str(item["quantity"])
+    for field in ("created_at", "appointment_date", "appointment_time"):
+        value = visit.get(field)
+        if value is not None and hasattr(value, "isoformat"):
+            visit[field] = value.isoformat()
+    execution = dict(visit["execution"]) if visit.get("execution") else None
+    if execution:
+        for field in ("appointment_date", "appointment_time", "appointment_end"):
+            value = execution.get(field)
+            if value is not None and hasattr(value, "isoformat"):
+                execution[field] = value.isoformat()
+    return {
+        "status": visit["status"],
+        "problem_description": visit["problem_description"],
+        "visit_fee_cents": visit["visit_fee_cents"],
+        "currency": visit["currency"],
+        "estimates": visit["estimates"],
+        "execution": execution,
+    }
+
+
 def appointments(slug: str):
     db = get_connection()
     try:
         bid = business_id()
+        if bid is None:
+            return _error("business_not_found", 404)
         principal = customer(db, bid)
         if principal is None:
             return _error("verification_required")
         rows = db.execute(
-            "SELECT id,service,appointment_date,appointment_time,appointment_end,status FROM appointments WHERE business_id=? AND customer_id=? ORDER BY appointment_date DESC,appointment_time DESC LIMIT 100",
+            "SELECT id,service,appointment_date,appointment_time,appointment_end,status,modality,duration FROM appointments WHERE business_id=? AND customer_id=? ORDER BY appointment_date DESC,appointment_time DESC LIMIT 100",
             (bid, principal.customer_id),
         ).fetchall()
         return jsonify(
@@ -302,6 +372,17 @@ def appointments(slug: str):
                         if isinstance(row[4], time)
                         else row[4],
                         "status": row[5],
+                        "duration": row[7],
+                        "preparation_instructions": _preparation_summary(db, bid, row[1])
+                        if row[6] == "domicilio"
+                        else [],
+                        "group_booking": _group_summary(db, bid, row[0], principal.customer_id),
+                        "visit_confirmation": _visit_confirmation_summary(
+                            db, bid, row[0], principal.customer_id
+                        ),
+                        "technical_visit": _technical_visit_summary(
+                            db, bid, row[0], principal.customer_id
+                        ),
                     }
                     for row in rows
                 ],
@@ -323,22 +404,46 @@ def available_reschedule_times(slug: str, appointment_id: int):
     db = get_connection()
     try:
         bid = business_id()
+        if bid is None:
+            return _error("business_not_found", 404)
         principal = customer(db, bid)
         if principal is None:
             return _error("verification_required")
         row = db.execute(
-            "SELECT service,duration,resource_id FROM appointments "
+            "SELECT service,duration,resource_id,modality FROM appointments "
             "WHERE id=? AND business_id=? AND customer_id=? AND status='confirmed'",
             (appointment_id, bid, principal.customer_id),
         ).fetchone()
         if row is None:
             return _error("not_found", 404)
         service, duration, resource_id = row[0], row[1], row[2]
+        modality = row[3] or "local"
+        from services.domicilio_group_bookings import group_for_customer
+
+        group = group_for_customer(db, bid, appointment_id, principal.customer_id)
+        technical_execution = None
+        if not group:
+            from services.domicilio_technical_visits import (
+                execution_for_booking,
+                visit_for_customer,
+            )
+
+            technical = visit_for_customer(db, bid, appointment_id, principal.customer_id)
+            if technical and technical["estimates"]:
+                latest_estimate = technical["estimates"][0]
+                if latest_estimate["status"] == "accepted":
+                    technical_execution = execution_for_booking(
+                        db, bid, int(latest_estimate["id"]), principal.customer_id
+                    )
+                    if technical_execution:
+                        duration = int(technical_execution["execution_duration_minutes"])
         current = db.execute(
             "SELECT duration FROM services WHERE business_id=? AND name=? AND active=true",
             (bid, service),
         ).fetchone()
-        if current is None or current[0] != duration:
+        if current is None or (
+            not group and technical_execution is None and current[0] != duration
+        ):
             return jsonify(
                 {
                     "success": False,
@@ -352,7 +457,32 @@ def available_reschedule_times(slug: str, appointment_id: int):
         db.close()
     from services.appointments import get_available_times
 
-    slots = get_available_times(raw_date, bid, service=service, resource_id=resource_id)
+    slots = get_available_times(
+        raw_date,
+        bid,
+        service=service,
+        resource_id=resource_id,
+        modality=modality,
+        duration=duration,
+    )
+    if group:
+        from services.domicilio_group_bookings import service_intervals_fit
+
+        conn = get_connection()
+        try:
+            summary = {
+                "participants": [
+                    {"service": item["service_name"], "duration": item["duration"]}
+                    for item in group["participants"]
+                ]
+            }
+            slots = [
+                value
+                for value in slots
+                if service_intervals_fit(conn, bid, raw_date, value, resource_id, summary)
+            ]
+        finally:
+            conn.close()
     return jsonify({"success": True, "date": raw_date, "times": slots})
 
 
@@ -425,7 +555,155 @@ def operation(slug: str):
     return jsonify({"success": True}), 200
 
 
+def visit_confirmation(slug: str, appointment_id: int):
+    from services.domicilio_visit_confirmations import confirm_for_principal, get_confirmation
+
+    db = get_connection()
+    try:
+        bid = business_id()
+        if bid is None:
+            return _error("not_found", 404)
+        principal = customer(db, bid, write=request.method == "POST")
+        if principal is None:
+            return _error("verification_required")
+        # Session resolution can write idle timestamps. Finish that transaction
+        # before the confirmation service takes its own write lock.
+        db.commit()
+        if request.method == "POST":
+            result = confirm_for_principal(db, bid, appointment_id, principal)
+        else:
+            result = get_confirmation(db, bid, appointment_id, principal.customer_id)
+        if result is None:
+            return _error("not_found", 404)
+        return jsonify(
+            {
+                "success": True,
+                "confirmation": {
+                    "status": result["status"],
+                    "responded_at": result["responded_at"],
+                },
+            }
+        )
+    except AuthorizationError as exc:
+        return _error(str(exc), 403)
+    except ValueError:
+        return _error("confirmation_unavailable", 409)
+    finally:
+        db.close()
+
+
+def technical_estimate_response(slug: str, appointment_id: int):
+    from services.domicilio_technical_visits import respond_to_estimate
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or type(data.get("estimate_id")) is not int:
+        return _error("invalid_request", 400)
+    db = get_connection()
+    try:
+        bid = business_id()
+        if bid is None:
+            return _error("not_found", 404)
+        principal = customer(db, bid, write=True)
+        if principal is None:
+            return _error("verification_required")
+        db.commit()
+        result = respond_to_estimate(
+            bid,
+            appointment_id,
+            principal.customer_id,
+            data["estimate_id"],
+            data.get("action", ""),
+            data.get("clarification", ""),
+        )
+        return jsonify({"success": True, "estimate": result})
+    except AuthorizationError as exc:
+        return _error(str(exc), 403)
+    except ValueError as exc:
+        return _error(str(exc), 409)
+    finally:
+        db.close()
+
+
+def reserve_technical_execution(slug: str, appointment_id: int):
+    from services.appointments import create_appointment
+    from services.domicilio_technical_visits import execution_for_booking, visit_for_customer
+
+    data = request.get_json(silent=True)
+    if (
+        not isinstance(data, dict)
+        or type(data.get("estimate_id")) is not int
+        or not isinstance(data.get("date"), str)
+        or not isinstance(data.get("time"), str)
+        or not isinstance(data.get("idempotency_key"), str)
+    ):
+        return _error("invalid_request", 400)
+    db = get_connection()
+    try:
+        bid = business_id()
+        if bid is None:
+            return _error("not_found", 404)
+        principal = customer(db, bid, write=True)
+        if principal is None:
+            return _error("verification_required")
+        visit = visit_for_customer(db, bid, appointment_id, principal.customer_id)
+        estimate = execution_for_booking(db, bid, data["estimate_id"], principal.customer_id)
+        if (
+            visit is None
+            or estimate is None
+            or int(estimate["diagnostic_appointment_id"]) != appointment_id
+        ):
+            return _error("accepted_estimate_required", 409)
+        source = db.execute(
+            "SELECT customer_name,phone,customer_email,service,resource_id FROM appointments "
+            "WHERE id=? AND business_id=? AND customer_id=? AND status='confirmed'",
+            (appointment_id, bid, principal.customer_id),
+        ).fetchone()
+        if source is None:
+            return _error("not_found", 404)
+        db.commit()
+        result = create_appointment(
+            source["customer_name"],
+            source["phone"],
+            source["service"],
+            data["date"],
+            data["time"],
+            bid,
+            email=source["customer_email"],
+            resource_id=source["resource_id"],
+            idempotency_key=data["idempotency_key"],
+            modality="domicilio",
+            accepted_total_cents=int(estimate["total_cents"]),
+            authenticated_customer_id=principal.customer_id,
+            technical_execution_estimate_id=data["estimate_id"],
+        )
+        if not result.get("success"):
+            return _error(str(result.get("reason") or "execution_unavailable"), 409)
+        return jsonify({"success": True, "appointment_id": result["appointment_id"]})
+    except AuthorizationError as exc:
+        return _error(str(exc), 403)
+    finally:
+        db.close()
+
+
 def register(app: Any) -> None:
+    app.add_url_rule(
+        "/b/<slug>/cliente/turnos/<int:appointment_id>/presupuesto",
+        endpoint="customer_technical_estimate_response",
+        view_func=technical_estimate_response,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/cliente/turnos/<int:appointment_id>/presupuesto/ejecutar",
+        endpoint="customer_technical_execution_reserve",
+        view_func=reserve_technical_execution,
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/cliente/turnos/<int:appointment_id>/confirmacion-visita",
+        endpoint="customer_visit_confirmation",
+        view_func=visit_confirmation,
+        methods=["GET", "POST"],
+    )
     app.add_url_rule(
         "/b/<slug>/cliente", endpoint="customer_account", view_func=account, methods=["GET"]
     )

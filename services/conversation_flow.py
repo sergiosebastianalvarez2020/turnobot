@@ -1,5 +1,6 @@
 """Local multi-turn scheduling. No history, state or Calendar data enters an LLM."""
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -23,6 +24,7 @@ from services.conversations import (
 
 FLOW_TTL_SECONDS = 1800
 _MANAGEMENT_INTENTS = frozenset({"lookup", "reschedule", "cancel"})
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -48,6 +50,7 @@ def _intent(message: str) -> str | None:
     if "/turno/" in message:
         return "reschedule"
     for pattern, intent in (
+        (r"\b(estado de (?:mi |la )?visita|ya llego|esta en camino)\b", "lookup"),
         (r"\b(consultar|ver|buscar) mis turnos\b", "lookup"),
         (r"\b(reprogramar|reprogramacion|mover|cambiar mi turno)\b", "reschedule"),
         (r"\b(cancelar|cancelacion|anular)\b", "cancel"),
@@ -118,6 +121,11 @@ def _management(message: str, state: FlowState, slug: str) -> tuple[str, dict[st
         if appointment is not None:
             state.pending = "handoff"
             action["url"] = f"/b/{quote(slug, safe='')}/turno/{match[2]}?id={int(ids[0])}"
+            if state.intent == "lookup" and appointment.get("modality") == "domicilio":
+                return (
+                    "Abrí el turno verificado para consultar el estado actual de la visita.",
+                    action,
+                )
             return (
                 "El enlace de gestión fue verificado. Continuá en el formulario para revisar y confirmar la operación.",
                 action,
@@ -202,6 +210,32 @@ def _advance_booking(state: FlowState, message: str, slug: str) -> tuple[str, di
             )
             return text, _book_action(state, slug, None)
         message = ""
+    from services.ai import _booking_modes
+
+    modes = _booking_modes(state.business_id, service["name"])
+    if modes == {"domicilio"} or (
+        state.pending == "modality"
+        and message in {"domicilio", "a domicilio"}
+        and "domicilio" in modes
+    ):
+        state.pending = "handoff"
+        return (
+            "Completá el domicilio, elegí un horario y confirmá en el formulario seguro.",
+            {
+                "kind": "book",
+                "label": "Abrir formulario seguro",
+                "url": f"/b/{quote(slug, safe='')}/reservar?"
+                + urlencode({"servicio": service["name"], "modalidad": "domicilio"}),
+            },
+        )
+    if modes == {"local", "domicilio"} and state.pending in {"service", "modality"}:
+        if message not in {"local", "en el local"}:
+            state.pending = "modality"
+            return "¿Preferís atención en el local o a domicilio?", _book_action(
+                state, slug, service
+            )
+        message = ""
+        state.pending = "resource"
     message, prompt = _resource_step(state, message, resources)
     if prompt:
         return prompt, _book_action(state, slug, service)
@@ -252,7 +286,19 @@ def handle_local_turn(
 ) -> LocalReply | None:
     """Identity comes exclusively from the route's signed cookie, never phone/body IDs."""
     state = load_state(business_id, visitor_token)
-    intent = _intent(_normalize(message))
+    normalized = _normalize(message)
+    intent = _intent(normalized)
+    if re.search(r"\b(cancelar|anular|reprogramar|cambiar|mover)\b.*\bvisita\b", normalized):
+        intent = "cancel" if re.search(r"\b(cancelar|anular)\b", normalized) else "reschedule"
+    if (
+        (state is None or state.pending != "modality")
+        and intent not in _MANAGEMENT_INTENTS
+        and re.search(
+            r"\b(a domicilio|cobertura|mi barrio|tarifa de traslado|cuanto cuesta el traslado)\b",
+            normalized,
+        )
+    ):
+        return None
     if (state is None or state.intent == "idle") and intent is None:
         return None
     session = get_or_create_public_conversation_session_scoped(business_id, visitor_token)
@@ -276,6 +322,7 @@ def handle_local_turn(
     try:
         return _local_reply(state, message, slug, prefix, session["public_token"])
     except Exception:
+        logger.exception("Local scheduling flow failed")
         # Preserve the opaque session even when a new state's first save fails.
         raise LocalFlowUnavailable(session["public_token"]) from None
 

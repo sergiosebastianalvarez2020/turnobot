@@ -27,7 +27,7 @@ import time
 from typing import Any
 
 from services.ai_config import get_ai_provider_by_name, get_decrypted_api_key, list_ai_providers
-from services.ai_data_boundary import contains_local_agenda_data
+from services.ai_data_boundary import contains_local_agenda_data, is_safe_provider_request
 from services.ai_encryption import is_configured as encryption_is_configured
 from services.ai_providers.base import AIProvider, ProviderError, classify_provider_error
 from services.ai_providers.gemini import GeminiProvider
@@ -455,6 +455,8 @@ class AIProviderRouter:
         provider_timeout,
         deadline,
     ):
+        if contains_local_agenda_data(contents) or not is_safe_provider_request(contents, config):
+            return None, 0, ProviderError("data_policy", "UnsafeOutboundPayload")
         token = single_attempt.set(True)
         try:
             return provider.generate(
@@ -543,6 +545,8 @@ class AIProviderRouter:
         """
         if contains_local_agenda_data(contents):
             return None, 0, ProviderError("data_policy", "LocalAgendaData")
+        if not is_safe_provider_request(contents, config):
+            return None, 0, ProviderError("data_policy", "UnsafeOutboundPayload")
         timeout_config, adaptive_enabled, adaptive_result = self._try_adaptive_generation(
             contents, config, business_id, request_id, idempotency_key, model
         )

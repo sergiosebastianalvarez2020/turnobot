@@ -4,6 +4,8 @@ Proporciona helpers scoped para gestionar y consultar la base de conocimiento
 específica de cada negocio. Todas las operaciones están aisladas por business_id.
 """
 
+import re
+
 from database.database import get_backend, get_connection
 
 TYPE_FAQ = "faq"
@@ -70,7 +72,12 @@ def search_knowledge_scoped(business_id, query, limit=5):
         """
         params = (fts_query, business_id, fts_query, limit)
     else:
-        # SQLite: FTS5 virtual table con MATCH y rank (BM25)
+        # SQLite: FTS5 MATCH interpreta la puntuación del usuario como sintaxis.
+        # Cada término se cita para buscar texto libre sin errores de sintaxis.
+        tokens = re.findall(r"\w+", fts_query, flags=re.UNICODE)
+        if not tokens:
+            return []
+        fts_query = " ".join(f'"{token}"' for token in tokens)
         pg_query = """
             SELECT bk.id, bk.business_id, bk.type, bk.question, bk.answer,
                    bk.tags, bk.active, bk.created_at, bk.updated_at,

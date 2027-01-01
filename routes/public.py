@@ -25,6 +25,21 @@ from application.requests import contact_limit_response, register_form_render
 from routes.booking_abuse import enforce_public_booking_abuse_checks
 
 _RESERVAR_WIZARD_TEMPLATE = "reservar_wizard.html"
+
+
+def _domicilio_public_config(business_id):
+    from database.database import get_connection
+    from services.domicilio_booking import public_config
+
+    if not business_id:
+        return {"enabled": False, "services": [], "zones": [], "resources": []}
+    conn = get_connection()
+    try:
+        return public_config(conn, business_id)
+    finally:
+        conn.close()
+
+
 _INVALID_REQUEST = "Solicitud inválida"
 
 
@@ -152,6 +167,7 @@ def business_reservar_wizard(slug):
         step=1,
         public_frontend_config=_public_frontend_config_for(business_id),
         identity_verification_enabled=_identity_verification_enabled(business_id),
+        domicilio_public=_domicilio_public_config(business_id),
     )
 
 
@@ -186,6 +202,7 @@ def business_reservar_wizard_fecha(slug):
             error="Seleccioná un servicio para continuar.",
             public_frontend_config=_public_frontend_config_for(business_id),
             identity_verification_enabled=_identity_verification_enabled(business_id),
+            domicilio_public=_domicilio_public_config(business_id),
         )
 
     return render_template(
@@ -196,6 +213,7 @@ def business_reservar_wizard_fecha(slug):
         step=2,
         public_frontend_config=_public_frontend_config_for(business_id),
         identity_verification_enabled=_identity_verification_enabled(business_id),
+        domicilio_public=_domicilio_public_config(business_id),
     )
 
 
@@ -234,6 +252,7 @@ def business_reservar_wizard_datos(slug):
             error="Seleccioná fecha y horario para continuar.",
             public_frontend_config=_public_frontend_config_for(business_id),
             identity_verification_enabled=_identity_verification_enabled(business_id),
+            domicilio_public=_domicilio_public_config(business_id),
         )
 
     # Honeypot: nombre de campo aleatorio por render para evitar detección fácil.
@@ -263,6 +282,7 @@ def business_reservar_wizard_datos(slug):
         form_rendered_at=form_rendered_at,
         public_frontend_config=_public_frontend_config_for(business_id),
         identity_verification_enabled=_identity_verification_enabled(business_id),
+        domicilio_public=_domicilio_public_config(business_id),
     )
 
 
@@ -297,6 +317,15 @@ def business_reservar_wizard_confirmar(slug):
 
 
 _WIZARD_REASON_ERRORS = {
+    "location_unavailable": (
+        "location_unavailable",
+        "La reserva a domicilio no está disponible en este momento.",
+    ),
+    "price_changed": ("price_changed", "La tarifa cambió. Revisá el total antes de confirmar."),
+    "invalid_location_or_coverage": (
+        "invalid_location_or_coverage",
+        "La dirección o zona no tiene cobertura automática.",
+    ),
     **{
         reason: (reason, "Verificá tu identidad y consentimiento para continuar.")
         for reason in [
@@ -412,6 +441,26 @@ def _validate_wizard_booking_payload(data, business_id):
     fecha = (data.get("fecha") or "").strip()
     hora = (data.get("hora") or "").strip()
     resource_id_raw = data.get("resource_id")
+    group_services = data.get("group_services")
+    if group_services is not None and (
+        not isinstance(group_services, list)
+        or not 2 <= len(group_services) <= 10
+        or any(not isinstance(item, str) or not item.strip() for item in group_services)
+    ):
+        return None, (
+            jsonify({"success": False, "error": "Participantes grupales inválidos."}),
+            400,
+        )
+    technical_visit_description = data.get("technical_visit_description")
+    if technical_visit_description is not None and (
+        not isinstance(technical_visit_description, str)
+        or not 10 <= len(technical_visit_description.strip()) <= 3000
+        or group_services is not None
+    ):
+        return None, (
+            jsonify({"success": False, "error": "Solicitud de visita técnica inválida."}),
+            400,
+        )
 
     field_error = _wizard_booking_field_error(nombre, telefono, email, servicio, fecha, hora)
     if field_error is not None:
@@ -449,6 +498,11 @@ def _validate_wizard_booking_payload(data, business_id):
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
             "terms_version": data.get("terms_version", "").strip(),
+            "modality": data.get("modality", "local"),
+            "domicilio_location": data.get("domicilio_location"),
+            "accepted_total_cents": data.get("accepted_total_cents"),
+            "group_services": group_services,
+            "technical_visit_description": technical_visit_description,
         },
         None,
     )
@@ -529,7 +583,11 @@ def _wizard_booking_response(resultado, business_id, application):
         "success": True,
         "appointment_id": resultado.get("appointment_id"),
         "management_token": resultado.get("management_token"),
-        "message": "El turno fue reservado correctamente.",
+        "message": (
+            f"La reserva grupal para {resultado['group_participant_count']} participantes fue confirmada."
+            if resultado.get("group_participant_count")
+            else "El turno fue reservado correctamente."
+        ),
     }
     if resultado.get("resource_id"):
         from database.database import get_resource_scoped
@@ -587,6 +645,11 @@ def _handle_wizard_booking_post(data, business_id, application):
         idempotency_key=values["idempotency_key"],
         verification_id=_current_verification_id(business_id),
         terms_acceptance=terms_acceptance,
+        modality=values["modality"],
+        domicilio_location=values["domicilio_location"],
+        accepted_total_cents=values["accepted_total_cents"],
+        group_services=values["group_services"],
+        technical_visit_description=values["technical_visit_description"],
     )
 
     if not resultado.get("success"):
@@ -625,6 +688,7 @@ def _render_wizard_summary(business, business_id, application):
         form_rendered_at=register_form_render(),
         public_frontend_config=_public_frontend_config_for(business_id),
         identity_verification_enabled=_identity_verification_enabled(business_id),
+        domicilio_public=_domicilio_public_config(business_id),
     )
 
 

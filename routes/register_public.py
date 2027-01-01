@@ -23,6 +23,21 @@ def register(app):
     from routes.customer_identity import register as register_identity
 
     register_identity(app)
+    from routes.domicilio_saved_addresses import collection as saved_address_collection
+    from routes.domicilio_saved_addresses import item as saved_address_item
+
+    app.add_url_rule(
+        "/b/<slug>/cliente/domicilios",
+        endpoint="customer_saved_addresses",
+        view_func=saved_address_collection,
+        methods=["GET", "POST"],
+    )
+    app.add_url_rule(
+        "/b/<slug>/cliente/domicilios/<int:address_id>",
+        endpoint="customer_saved_address_item",
+        view_func=saved_address_item,
+        methods=["PUT", "DELETE"],
+    )
     app.add_url_rule("/privacidad", endpoint="privacy", view_func=privacy, methods=["GET"])
     app.add_url_rule("/terminos", endpoint="terms", view_func=terms, methods=["GET"])
     # Public routes - landing page y contexto de negocio

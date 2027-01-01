@@ -45,6 +45,7 @@ from services.google_calendar import (
 from services.google_calendar_hybrid import process_hybrid_calendar
 from services.google_calendar_outbox import process_calendar_outbox
 from services.notifications_queue import (
+    MAX_QUEUE_ATTEMPTS,
     claim_next_queued_task,
     enqueue_notification_task,
     mark_task_error,
@@ -370,6 +371,75 @@ def _dispatch_email(connection, task: dict[str, Any]) -> tuple[bool, str | None]
 
     Devuelve (ok, error_message).
     """
+    if task["notification_type"] == "domicilio_confirmation":
+        from services.domicilio_confirmation_notices import (
+            account_url,
+            preparation_instructions_for_appointment,
+            validate_email_task,
+        )
+        from services.domicilio_confirmation_notices import message as confirmation_message
+        from services.notifications import _send_email
+
+        appointment, error = validate_email_task(connection, task)
+        if error or appointment is None:
+            return False, error or "confirmation_notice_invalid"
+        from html import escape
+
+        url = account_url(connection, task["business_id"])
+        instructions = preparation_instructions_for_appointment(
+            connection, task["business_id"], appointment
+        )
+        text = confirmation_message(url, instructions)
+        body = (
+            "<p>"
+            + escape(confirmation_message(instructions=instructions)).replace("\n", "<br>")
+            + "</p>"
+        )
+        if url:
+            body += (
+                '<p><a href="' + escape(url, quote=True) + '">Abrir mi cuenta verificada</a></p>'
+            )
+        ok, reason = _send_email(task["destination"], "Confirmación previa de visita", body, text)
+        return (True, None) if ok else (False, reason or "send_failed")
+    if task["notification_type"] in {"domicilio_en_route", "domicilio_arrived"}:
+        from services.domicilio_confirmation_notices import preparation_instructions_for_appointment
+        from services.domicilio_visits import validate_email_task
+        from services.notifications import _send_email
+
+        appointment, error = validate_email_task(connection, task)
+        if error or appointment is None:
+            return False, error or "invalid_visit_payload"
+        import html
+
+        customer = html.escape(str(appointment["customer_name"] or "Cliente"))
+        business = connection.execute(
+            "SELECT name FROM businesses WHERE id=?", (task["business_id"],)
+        ).fetchone()
+        business_name = html.escape(str(business["name"]))
+        if task["notification_type"] == "domicilio_en_route":
+            message = f"Tu profesional de {business_name} está en camino."
+        else:
+            message = f"Tu profesional de {business_name} llegó al domicilio."
+        instructions = preparation_instructions_for_appointment(
+            connection, task["business_id"], appointment
+        )
+        extra_text = ""
+        extra_html = ""
+        if instructions:
+            extra_text = "\nPreparación para la visita:\n" + "\n".join(instructions)
+            extra_html = (
+                "<p>Preparación para la visita:<br>"
+                + "<br>".join(html.escape(value) for value in instructions)
+                + "</p>"
+            )
+        ok, reason = _send_email(
+            task["destination"],
+            "Aviso de tu visita",
+            f"<p>Hola, {customer}.</p><p>{message}</p>{extra_html}",
+            f"Hola, {appointment['customer_name']}. {html.unescape(message)}{extra_text}",
+        )
+        return (True, None) if ok else (False, reason or "send_failed")
+
     if task["notification_type"] in {"appointment_cancelled", "appointment_rescheduled"}:
         from services.appointment_changes import dispatch_change
 
@@ -839,7 +909,16 @@ def process_one_task() -> bool:
                 sent_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
             )
         else:
-            new_status = mark_task_error(task_id, error or "send_failed", attempts)
+            terminal = notification_type in {"domicilio_en_route", "domicilio_arrived"} and (
+                (error or "").startswith("visit_") or (error or "").startswith("invalid_visit_")
+            )
+            terminal = terminal or (
+                notification_type == "domicilio_confirmation"
+                and (error or "").startswith("confirmation_notice_")
+            )
+            new_status = mark_task_error(
+                task_id, error or "send_failed", MAX_QUEUE_ATTEMPTS if terminal else attempts
+            )
             _write_notification_history(
                 connection,
                 business_id,
@@ -957,6 +1036,12 @@ def _process_iteration(once: bool) -> bool:
         logger.exception("Customer session cleanup unavailable")
     _process_reports()
     _process_billing_notices()
+    try:
+        from services.domicilio_confirmation_notices import generate_due
+
+        generate_due()
+    except Exception:
+        logger.exception("No se pudieron planificar confirmaciones de visitas")
     requeue_errored_tasks()
     processed_calendar = process_calendar_outbox()
     processed_hybrid = process_hybrid_calendar()

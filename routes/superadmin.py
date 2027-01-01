@@ -1000,7 +1000,11 @@ def superadmin_ia_probar(provider_id):
             return _ia_redirect(error="No se pudo descifrar la credencial del proveedor.")
 
         instance = provider_cls()
-        contents = [{"role": "user", "parts": [{"text": "Responde únicamente con la palabra OK."}]}]
+        from services.ai_data_boundary import SAFE_PROVIDER_PROBE, is_safe_provider_request
+
+        contents = [{"role": "user", "parts": [{"text": SAFE_PROVIDER_PROBE}]}]
+        if not is_safe_provider_request(contents, None):
+            return _ia_redirect(error="La solicitud de prueba no cumple la política de datos.")
         response, _attempt, error_info = instance.generate(
             contents, None, api_key=api_key, model=provider.get("model") or None, timeout_s=10.0
         )

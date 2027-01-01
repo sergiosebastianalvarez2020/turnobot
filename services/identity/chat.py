@@ -311,6 +311,33 @@ def reply(business_id: int, message: str) -> str | None:
         if principal is None:
             return None
         lower = message.lower().strip()
+        visit_query = re.fullmatch(r"estado de (?:mi |la )?visita(?:\s+(\d{1,9}))?[.!?]?", lower)
+        if visit_query:
+            visit_id = int(visit_query[1]) if visit_query[1] else None
+            query = (
+                "SELECT a.id,a.appointment_date,a.appointment_time,v.state FROM appointments a "
+                "LEFT JOIN domicilio_visit_state v ON v.appointment_id=a.id "
+                "AND v.business_id=a.business_id AND v.appointment_date=a.appointment_date "
+                "AND v.appointment_time=a.appointment_time "
+                "WHERE a.business_id=? AND a.customer_id=? AND a.modality='domicilio' "
+                "AND a.status='confirmed'"
+            )
+            if visit_id is not None:
+                rows = db.execute(
+                    query + " AND a.id=?", (business_id, principal.customer_id, visit_id)
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    query + " ORDER BY a.appointment_date DESC LIMIT 2",
+                    (business_id, principal.customer_id),
+                ).fetchall()
+            if not rows:
+                return "No encontré una visita confirmada que puedas consultar."
+            if len(rows) != 1:
+                return "Indicá el número de turno que figura en Mis turnos."
+            row = rows[0]
+            label = {"en_route": "En camino", "arrived": "Llegó"}.get(row[3], "Confirmada")
+            return f"Visita {row[0]} del {row[1]} a las {str(row[2])[:5]}. Estado: {label}."
         pending_reply = _handle_pending_operation(
             db, principal, business_id, session.get("customer_chat_operation"), lower
         )

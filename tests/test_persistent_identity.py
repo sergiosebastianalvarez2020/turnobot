@@ -33,9 +33,20 @@ def identity_env(db_connect, monkeypatch):  # noqa:F811
     import application.tenant as tenant
     import routes.customer_identity as routes
     import routes.customer_identity_admin as controls
+    from services import domicilio
     from services.identity import chat
 
-    for module in [database, appointments, config, routes, tenant, controls, chat, application]:
+    for module in [
+        database,
+        appointments,
+        config,
+        routes,
+        tenant,
+        controls,
+        chat,
+        application,
+        domicilio,
+    ]:
         monkeypatch.setattr(module, "get_connection", db_connect)
     monkeypatch.setenv("TURNOBOT_OTP_SECRET", "synthetic-otp-secret-not-production")
     with closing(db_connect()) as db:

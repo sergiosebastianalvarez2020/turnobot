@@ -25,10 +25,24 @@
         }
 
         .wizard-container {
+            box-sizing: border-box;
+            width: 100%;
             max-width: 640px;
             margin: 24px auto;
             padding: 0 16px;
         }
+        .wizard-header, .wizard-step, .step-content { box-sizing: border-box; min-width: 0; max-width: 100%; }
+        .wizard-title { min-width: 0; overflow-wrap: anywhere; }
+
+        #domicilioOptions, #domicilioAddress, #domicilioMode { min-width: 0; max-width: 100%; }
+        #domicilioOptions * { box-sizing: border-box; }
+        #domicilioAddress label { display: block; margin: 12px 0; overflow-wrap: anywhere; }
+        #domicilioAddress input, #domicilioAddress select, #domicilioAddress textarea {
+            display: block; width: 100%; max-width: 100%; min-width: 0;
+            padding: 10px; border: 1px solid var(--border); border-radius: 8px;
+        }
+        #domicilioMode label { display: block; margin: 6px 0; }
+        #domicilioMode input { width: auto; }
 
         .wizard-header {
             display: flex;
@@ -154,21 +168,23 @@
 
         .calendar-grid {
             display: grid;
-            grid-template-columns: repeat(7, 1fr);
+            grid-template-columns: repeat(7, minmax(0, 1fr));
             gap: 6px;
             margin-bottom: 16px;
         }
 
         .calendar-header {
+            min-width: 0;
             font-size: 11px;
             font-weight: 700;
             color: var(--text-secondary);
             text-align: center;
-            padding: 8px 4px;
+            padding: 8px 0;
             text-transform: uppercase;
         }
 
         .calendar-day {
+            min-width: 0;
             aspect-ratio: 1;
             display: flex;
             align-items: center;
@@ -422,6 +438,57 @@
         <div class="wizard-step" id="step2" data-step="2">
             <div class="step-content">
                 <div class="step-title">Seleccioná fecha y horario</div>
+                <section id="domicilioOptions" hidden aria-label="Atención a domicilio">
+                    <fieldset id="domicilioMode"><legend>Modalidad</legend>
+                        <label><input type="radio" name="booking_modality" value="local" checked> En el local</label>
+                        <label><input type="radio" name="booking_modality" value="domicilio"> A domicilio</label>
+                    </fieldset>
+                    <div id="domicilioAddress" hidden>
+                        <section id="domGroupPanel" hidden aria-label="Reserva grupal a domicilio">
+                            <label for="domGroupCount">Participantes del grupo</label>
+                            <select id="domGroupCount"><option value="1">Solo mi turno</option></select>
+                            <div id="domGroupServices"></div>
+                            <p id="domGroupSummary" role="status">Los servicios se atienden consecutivamente con un profesional.</p>
+                        </section>
+                        <section id="domTechnicalPanel" hidden aria-label="Visita técnica">
+                            <label><input type="checkbox" id="domTechnicalVisit"> Solicitar visita técnica de diagnóstico</label>
+                            <p id="domTechnicalFee"></p>
+                            <label for="domTechnicalDescription">Describí el problema
+                                <textarea id="domTechnicalDescription" maxlength="3000" minlength="10"></textarea>
+                            </label>
+                        </section>
+                        <div id="domSavedControls" hidden>
+                        <label>Domicilio guardado (opcional) <select id="domSavedAddress"><option value="">Ingresar otro domicilio sin guardar</option></select></label>
+                        <label>Nombre para guardarlo <input id="domSavedLabel" maxlength="80" autocomplete="off"></label>
+                        <label><input id="domSaveConsent" type="checkbox"> Acepto guardar este domicilio para futuras reservas</label>
+                        <button type="button" id="domSaveAddress">Guardar domicilio</button>
+                        <button type="button" id="domUpdateAddress">Editar seleccionado</button>
+                        <button type="button" id="domDefaultAddress">Hacer predeterminado</button>
+                        <button type="button" id="domDeleteAddress">Eliminar seleccionado</button>
+                        <p id="domSavedStatus" role="status"></p>
+                        </div>
+                        <p>La cobertura se confirma por localidad y zona declaradas. No hay geocercado automático.</p>
+                        <label>Localidad <input id="domLocality" maxlength="100" autocomplete="address-level2"></label>
+                        <label>Barrio o zona <select id="domZone"><option value="">Seleccioná una zona</option></select></label>
+                        <label>Calle y número, si existe <input id="domStreet" maxlength="160" autocomplete="street-address"></label>
+                        <label>Referencia para llegar <input id="domReference" maxlength="240"></label>
+                        <label>Piso o departamento <input id="domFloor" maxlength="80"></label>
+                        <label>Indicaciones adicionales <textarea id="domInstructions" maxlength="500"></textarea></label>
+                        <button type="button" id="domGps">Usar mi ubicación GPS</button>
+                        <button type="button" id="domGpsClear">Quitar GPS</button>
+                        <p id="domGpsStatus" role="status">GPS opcional. Confirmá las coordenadas antes de reservar.</p>
+                        <label>Latitud <input id="domLat" type="number" min="-90" max="90" step="any"></label>
+                        <label>Longitud <input id="domLon" type="number" min="-180" max="180" step="any"></label>
+                        <section id="domPreparation" hidden aria-label="Preparación para la visita">
+                            <h3>Preparación opcional</h3>
+                            <p>Podés marcar estas indicaciones para tenerlas presentes. No son obligatorias.</p>
+                            <div id="domPreparationItems"></div>
+                        </section>
+                        <label>Profesional <select id="domResource"><option value="">Elegí un profesional</option></select></label>
+                        <button type="button" id="domCheckCoverage">Consultar cobertura y tarifa</button>
+                        <p id="domQuote" role="status"></p>
+                    </div>
+                </section>
                 <div class="step-subtitle" id="step2Subtitle">
                     Servicio: <span id="selectedServiceName"></span>
                 </div>
@@ -530,6 +597,7 @@
                         <span class="summary-label">Servicio</span>
                         <span class="summary-value" id="confirmService"></span>
                     </div>
+                    <div class="summary-row" id="domSummary" hidden><span class="summary-label">Domicilio y total</span><span class="summary-value" id="domSummaryText"></span></div>
                     <div class="summary-row">
                         <span class="summary-label">Fecha</span>
                         <span class="summary-value" id="confirmDate"></span>
@@ -576,6 +644,7 @@
 
     <footer class="privacy-footer"><a href="{{ url_for('privacy') }}">Política de privacidad</a> · <a href="{{ url_for('terms') }}">Términos y condiciones</a></footer>
 
+    <script>window.DOMICILIO_PUBLIC = {{ (domicilio_public or {'enabled': false, 'services': [], 'zones': [], 'resources': []})|tojson }};</script>
     <script src="{{ url_for('static', filename='landing.js') }}"></script>
     <script>
         const BUSINESS_SLUG = "{{ business.slug }}";

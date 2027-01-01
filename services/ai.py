@@ -5,6 +5,7 @@ import socket
 import threading
 from datetime import datetime
 from time import monotonic
+from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -19,6 +20,7 @@ from database.database import (
     get_resources_scoped,
     get_weekly_schedule_scoped,
 )
+from services.ai_data_boundary import SAFE_SYSTEM_INSTRUCTION, safe_message
 from services.ai_providers.base import ProviderError, classify_status_code
 from services.ai_request_budget import remaining, single_attempt, within_budget
 from services.ai_router import router as ai_router
@@ -1012,6 +1014,11 @@ consultar_disponibilidad_declaration = types.FunctionDeclaration(
                     "Debe coincidir con un recurso de 'RECURSOS ACTIVOS'."
                 ),
             },
+            "modalidad": {
+                "type": "string",
+                "enum": ["local", "domicilio"],
+                "description": "Modalidad solicitada; domicilio solo si el servidor la ofrece.",
+            },
         },
         "required": ["fecha"],
         "additionalProperties": False,
@@ -1083,6 +1090,7 @@ reservar_turno_declaration = types.FunctionDeclaration(
                     "la reserva original en lugar de crear una nueva."
                 ),
             },
+            "modalidad": {"type": "string", "enum": ["local", "domicilio"]},
         },
         "required": ["nombre", "telefono", "servicio", "fecha", "hora"],
         "additionalProperties": False,
@@ -1253,6 +1261,18 @@ def _execute_solicitar_atencion_humana(
 
 BARBERIA_TOOL = types.Tool(
     function_declarations=[
+        types.FunctionDeclaration(
+            name="consultar_cotizacion_domicilio",
+            description="Consulta cobertura y precio por localidad y zona, sin dirección.",
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    key: {"type": "string"} for key in ("servicio", "localidad", "zona")
+                },
+                "required": ["servicio", "localidad", "zona"],
+                "additionalProperties": False,
+            },
+        ),
         consultar_disponibilidad_declaration,
         consultar_recursos_declaration,
         reservar_turno_declaration,
@@ -1290,7 +1310,32 @@ def _execute_consultar_disponibilidad(
     resource_id = arguments.get("resource_id")
 
     try:
-        horarios = get_available_times(fecha, business_id, servicio, resource_id)
+        modalidad = arguments.get("modalidad")
+        if modalidad or servicio:
+            modes = _booking_modes(business_id, servicio)
+            if modalidad is None and len(modes) > 1:
+                return {"message": "¿Preferís atención en el local o a domicilio?"}
+            modalidad = modalidad or next(iter(modes), "local")
+            if modalidad not in {"local", "domicilio"} or (
+                modalidad == "domicilio" and modalidad not in modes
+            ):
+                return {"message": "La modalidad solicitada no está disponible."}
+        if modalidad == "domicilio":
+            from contextlib import closing
+
+            from services.booking_eligibility import booking_allowed
+            from services.domicilio import get_connection
+
+            with closing(get_connection()) as conn:
+                if not booking_allowed(conn, business_id):
+                    return {
+                        "message": "Las reservas a domicilio no están disponibles en este momento."
+                    }
+            horarios = get_available_times(
+                fecha, business_id, servicio, resource_id, modality=modalidad
+            )
+        else:
+            horarios = get_available_times(fecha, business_id, servicio, resource_id)
 
         return {"success": True, "fecha": fecha, "horarios_disponibles": horarios}
 
@@ -1312,6 +1357,20 @@ def _reserva_error_response(resultado):
 
 
 def _execute_reservar_turno(arguments, business_id, session_id=None, idempotency_key=None):
+    modalidad = arguments.get("modalidad")
+    if modalidad == "domicilio" or arguments.get("servicio"):
+        modes = _booking_modes(business_id, arguments.get("servicio"))
+        if modalidad is None and len(modes) > 1:
+            return {"success": False, "message": "¿Preferís atención en el local o a domicilio?"}
+        modalidad = modalidad or next(iter(modes), None)
+        if modalidad == "domicilio" and modalidad in modes:
+            return {
+                "success": False,
+                "reason": "secure_wizard",
+                "message": _wizard_message(business_id, arguments.get("servicio")),
+            }
+        if modalidad not in modes:
+            return {"success": False, "message": "El servicio o la modalidad no está disponible."}
     from services.identity.chat import tool_guard
 
     private_guard = tool_guard(business_id)
@@ -1571,6 +1630,9 @@ def _execute_reprogramar_turno(arguments, business_id, session_id=None, idempote
 
 
 _TOOL_HANDLERS = {
+    "consultar_cotizacion_domicilio": lambda arguments, business_id, *_: _home_quote(
+        arguments, business_id
+    ),
     "consultar_recursos": _execute_consultar_recursos,
     "consultar_disponibilidad": _execute_consultar_disponibilidad,
     "reservar_turno": _execute_reservar_turno,
@@ -1596,14 +1658,10 @@ def execute_tool(name, arguments, business_id=None, session_id=None, idempotency
 # ============================================================
 
 
-def build_contents(message):
-    """Visual history is untrusted: it may contain locally rendered Calendar data.
-
-    Do not replay it, including after disconnecting Calendar or switching modes.
-    This deliberately applies to all businesses and to both user/assistant roles;
-    client flags and current connection state cannot establish historical provenance.
-    """
-    return [types.Content(role="user", parts=[types.Part.from_text(text=message)])]
+def build_contents(message, business_id=None):
+    """Build one canonical intent for any business; never replay client history."""
+    safe = safe_message(message)
+    return [types.Content(role="user", parts=[types.Part.from_text(text=safe)])] if safe else []
 
 
 def truncate_history_by_total_chars(contents, max_total_chars=MAX_HISTORY_TOTAL_CHARS):
@@ -1792,6 +1850,28 @@ def _get_request_id():
         return None
 
 
+_LOCATION_TEXT_PATTERNS = (
+    re.compile(r"\b(?:referencia|indicaciones|coordenadas)\s*:\s*[^\n]+", re.I),
+    re.compile(r"(?:^|[\n,])\s*(?:[^\W\d_]+\s+){1,5}\d{2,5}(?=\s*(?:,|$))", re.I),
+    re.compile(r"\b(?:calle|av(?:enida)?\.?|pasaje|ruta)\s+[^,\n]{2,80}", re.I),
+    re.compile(r"\b(?:entre\s+calles?|esquina\s+(?:de\s+)?|piso\s+\d|depto\.?\s*\w+)", re.I),
+    re.compile(
+        r"\b(?:lat(?:itud)?\s*[:=]?\s*-?\d{1,2}\.\d+|lon(?:gitud)?\s*[:=]?\s*-?\d{1,3}\.\d+)", re.I
+    ),
+    re.compile(r"\b(?:\d{1,2}[,.]\d{4,}\s*[,;/ ]\s*-?\d{1,3}[,.]\d{4,})\b"),
+    re.compile(
+        r"\b(?:mi\s+direcci[oó]n\s+es|vivo\s+en|domicilio\s*:|direcci[oó]n\s*:)[^\n]{3,160}", re.I
+    ),
+)
+
+
+def _sanitize_customer_location(message):
+    safe = message
+    for pattern in _LOCATION_TEXT_PATTERNS:
+        safe = pattern.sub("[domicilio omitido; usá el formulario seguro]", safe)
+    return safe
+
+
 def _persist_user_message(
     message, business_id, customer_phone, customer_name, customer_email, public_token
 ):
@@ -1807,8 +1887,9 @@ def _persist_user_message(
     session_id = session["id"]
     if not customer_phone or public_token:
         public_token = session.get("public_token")
-    add_conversation_message_scoped(session_id, business_id, "user", message)
-    track_question_scoped(business_id, message)
+    safe_message = _sanitize_customer_location(message)
+    add_conversation_message_scoped(session_id, business_id, "user", safe_message)
+    track_question_scoped(business_id, safe_message)
     human_intent_detected = _detect_human_intent(message)
     if human_intent_detected:
         request_human_handoff_scoped(session_id, business_id)
@@ -1826,6 +1907,124 @@ def _build_knowledge_text(business_id, message):
     return "\n\n--- CONOCIMIENTO DEL NEGOCIO ---\n\n" + "\n\n".join(lines)
 
 
+def _booking_modes(business_id, service):
+    from contextlib import closing
+
+    from services import domicilio
+
+    with closing(domicilio.get_connection()) as conn:
+        rows = conn.execute(
+            "SELECT id,name FROM services WHERE business_id=? AND active=TRUE", (business_id,)
+        ).fetchall()
+        return {
+            mode
+            for row in rows
+            if service is None or row["name"] == service
+            for mode in ("local", "domicilio")
+            if domicilio.mode_permitted(conn, business_id, row["id"], mode)
+        }
+
+
+def _wizard_message(business_id, service=None):
+    from contextlib import closing
+
+    from services import domicilio
+
+    with closing(domicilio.get_connection()) as conn:
+        row = conn.execute("SELECT slug FROM businesses WHERE id=?", (business_id,)).fetchone()
+    url = "/b/" + quote(row["slug"], safe="") + "/reservar"
+    params = {"modalidad": "domicilio"}
+    if service:
+        params["servicio"] = service
+    return f"Completá el domicilio y confirmá el turno en el formulario seguro: {url}?{urlencode(params)}"
+
+
+def _home_quote(arguments, business_id):
+    from contextlib import closing
+
+    from services import domicilio, domicilio_booking
+
+    fields = [arguments.get(key) for key in ("servicio", "localidad", "zona")]
+    if not all(isinstance(value, str) and 0 < len(value) <= 100 for value in fields):
+        return {
+            "message": "Indicá servicio, localidad y zona. Usá el formulario para la dirección."
+        }
+    service, locality, zone = fields
+    if "domicilio" not in _booking_modes(business_id, service):
+        return {"message": "Ese servicio no está disponible a domicilio."}
+    with closing(domicilio.get_connection()) as conn:
+        from services import domicilio_distance_pricing
+
+        if domicilio_distance_pricing.settings(conn, business_id)["enabled"]:
+            return {
+                "message": "La tarifa avanzada se calcula con el domicilio completo en el formulario seguro. "
+                + _wizard_message(business_id, service)
+            }
+        try:
+            price = domicilio_booking.quote_zone(conn, business_id, service, locality, zone)
+        except domicilio_booking.DomicilioBookingError:
+            return {
+                "message": "No pude cotizar esa zona. Revisá la localidad y la zona en el selector."
+            }
+    currency = price["currency"]
+    costs = ", ".join(
+        f"{label} {currency} {price[key] / 100:.2f}"
+        for label, key in (
+            ("Servicio", "service_cents"),
+            ("Traslado", "travel_cents"),
+            ("Total", "total_cents"),
+        )
+    )
+    return {"message": f"Zona cubierta. {costs}. " + _wizard_message(business_id, service)}
+
+
+def _domicilio_prompt_context(business_id):
+    """Expose only active modalities and public zones; never customer locations."""
+    from services import domicilio
+
+    connection = domicilio.get_connection()
+    try:
+        if not domicilio.feature_active(connection, business_id):
+            return ""
+        settings = domicilio.get_settings(business_id)
+        allowed = []
+        services = []
+        for service in settings["services"]:
+            modes = domicilio.MODES.get(service["mode"], frozenset())
+            if not service["active"]:
+                continue
+            if "local" in modes:
+                allowed.append("local")
+            if settings["effective"] and "domicilio" in modes:
+                allowed.append("domicilio")
+            services.append(
+                f"{service['name']}: "
+                + ", ".join(
+                    sorted(modes & ({"local", "domicilio"} if settings["effective"] else {"local"}))
+                )
+            )
+        modalities = ", ".join(sorted(set(allowed))) or "ninguna configurada"
+        zones = []
+        if settings["effective"]:
+            rows = connection.execute(
+                "SELECT locality,name,fee_cents,currency FROM domicilio_zones "
+                "WHERE business_id=? AND active=TRUE ORDER BY locality,name",
+                (business_id,),
+            ).fetchall()
+            zones = [f"{row['locality']} / {row['name']}" for row in rows]
+        return (
+            "\n\n--- MODALIDADES Y DOMICILIO (datos actuales del servidor) ---\n"
+            f"Modalidades disponibles: {modalities}.\n"
+            f"Modalidad por servicio: {'; '.join(services) or 'sin servicios activos'}.\n"
+            f"Zonas domiciliarias activas: {', '.join(zones) if zones else 'ninguna'}.\n"
+            "No infieras cobertura ni precios. Para total y cobertura de una ubicación usá "
+            "consultar_cotizacion_domicilio. Para horarios usá consultar_disponibilidad indicando modalidad. "
+            "Nunca pidas calle, referencias o coordenadas por chat: compartí el selector seguro de reserva."
+        )
+    finally:
+        connection.close()
+
+
 def _business_prompt_context(business_id, message, human_intent_detected):
     settings = get_business_settings_scoped(business_id)
     timezone_name = settings["timezone"] if settings else DEFAULT_TIMEZONE
@@ -1838,78 +2037,35 @@ def _business_prompt_context(business_id, message, human_intent_detected):
     human_note = ""
     if human_intent_detected:
         human_note = "\n\n--- NOTA: El cliente ha solicitado hablar con una persona. La derivación ya fue registrada. Informa al cliente que una persona se pondrá en contacto con él. ---"
+    domicilio_text = _domicilio_prompt_context(business_id)
+    domicilio_active = bool(domicilio_text)
     return {
         "business_name": settings["business_name"] if settings else "Mi negocio",
         "business_type": settings["business_type"] if settings else "Negocio",
-        "business_description": settings["business_description"] if settings else "",
+        "business_description": (
+            "" if domicilio_active else (settings["business_description"] if settings else "")
+        ),
         "timezone_name": timezone_name,
         "current_date": now.strftime("%Y-%m-%d"),
         "current_day": now.strftime("%A"),
         "services_text": get_services_prompt(business_id),
         "business_hours_text": get_business_hours_prompt(business_id),
-        "knowledge_text": _build_knowledge_text(business_id, message),
+        "knowledge_text": ("" if domicilio_active else _build_knowledge_text(business_id, message)),
         "human_intent_note": human_note,
+        "domicilio_text": domicilio_text,
     }
 
 
-def _build_instructions(context):
-    return f"""
-{SYSTEM_PROMPT}
-
-============================================================
-NOMBRE DEL NEGOCIO
-============================================================
-
-{context["business_name"]}
-
-TIPO DE NEGOCIO
-
-{context["business_type"]}
-
-DESCRIPCIÓN DEL NEGOCIO
-
-{context["business_description"]}
-
-============================================================
-SERVICIOS ACTUALES
-============================================================
-
-{context["services_text"]}
-
-============================================================
-HORARIOS ACTUALES
-============================================================
-
-{context["business_hours_text"]}
-{context["knowledge_text"]}
-{context["human_intent_note"]}
-
-============================================================
-FECHA ACTUAL
-============================================================
-
-{context["current_date"]}
-
-DÍA ACTUAL:
-
-{context["current_day"]}
-
-ZONA HORARIA:
-
-{context["timezone_name"]}
-
-Utilizá esta fecha para interpretar:
-"hoy", "mañana", "pasado mañana",
-días de la semana y fechas relativas.
-"""
+def _build_instructions(_context=None):
+    """Return a fixed prompt with no merchant or customer supplied content."""
+    return SAFE_SYSTEM_INSTRUCTION
 
 
-def _build_generate_config(instructions):
+def _build_generate_config(instructions=None):
     return types.GenerateContentConfig(
-        system_instruction=instructions,
-        tools=[BARBERIA_TOOL],
+        system_instruction=SAFE_SYSTEM_INSTRUCTION,
         temperature=0.2,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
+        max_output_tokens=128,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
 
@@ -2038,6 +2194,10 @@ def _invalid_mutation_response(tool_name, result, session_id, public_token):
 
 
 def _read_only_tool_result(tool_name, result, session_id, public_token):
+    if tool_name == "consultar_cotizacion_domicilio" or (
+        tool_name == "consultar_disponibilidad" and result.get("message")
+    ):
+        return {"return": (result["message"], session_id, public_token)}
     if tool_name == "consultar_disponibilidad":
         if result.get("success") is True:
             slots = result.get("horarios_disponibles") or []
@@ -2118,9 +2278,20 @@ def _execute_function_call(
         result.get("success"),
         result.get("reason"),
     )
-    return _tool_result_response(
+    outcome = _tool_result_response(
         tool_name, arguments, result, business_id, session_id, public_token, confirmed_mutations
     )
+    from services.domicilio import is_active
+
+    if "part" in outcome and is_active(business_id):
+        return {
+            "return": (
+                "Continuemos en el formulario seguro para proteger tus datos.",
+                session_id,
+                public_token,
+            )
+        }
+    return outcome
 
 
 def _record_tool_health(success: bool) -> None:
@@ -2242,29 +2413,27 @@ def ask_ai(
     public_token=None,
     idempotency_key=None,
 ):
-    request_id = _get_request_id()
+    """Resolve public chat locally; provider-bound data is never free text."""
     if business_id is None:
-        return "Disculpá, no se pudo identificar el negocio solicitado.", None, None
-    conversation = conversation or []
-    session_id, public_token, human_intent_detected = _persist_user_message(
-        message, business_id, customer_phone, customer_name, customer_email, public_token
-    )
-    context = _business_prompt_context(business_id, message, human_intent_detected)
-    contents = truncate_history_by_total_chars(build_contents(message))
-    config = _build_generate_config(_build_instructions(context))
-    response = _generate_with_router(contents, config, request_id, business_id, idempotency_key, "")
-    if response is None:
-        return ai_router.contingency_message(), session_id, public_token
-    return _run_tool_loop(
-        response,
-        contents,
-        config,
-        request_id,
-        business_id,
-        session_id,
-        public_token,
-        idempotency_key,
-    )
+        return "Disculp?, no se pudo identificar el negocio solicitado.", None, None
+
+    canonical = safe_message(message)
+    session_id = None
+    if canonical is not None:
+        # Persist only a canonical public choice, never the raw message or contacts.
+        session_id, public_token, human_requested = _persist_user_message(
+            canonical, business_id, "", "", "", public_token
+        )
+        if human_requested:
+            return (
+                "Una persona del comercio va a continuar la conversaci?n.",
+                session_id,
+                public_token,
+            )
+
+    from services.local_public_chat import answer
+
+    return answer(business_id, message), session_id, public_token
 
 
 def _detect_needs_human(text):

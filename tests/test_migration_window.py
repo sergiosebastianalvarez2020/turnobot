@@ -42,6 +42,9 @@ def test_prepare_exactly_ten_with_manifest_and_no_011_to_015(tmp_path):
     assert manifest["window"] == "001-010"
     assert [item["version"] for item in manifest["files"]] == list(range(1, 11))
     assert manifest["approved_sha256"]["010"] == mw.APPROVED_SHA256_010
+    assert [item["version"] for item in manifest["excluded"]] == list(
+        range(11, max(mw.EXCLUDED_NAMES) + 1)
+    )
     assert (destination / mw.MANIFEST_FILENAME).is_file()
 
     sql_names = {path.name for path in destination.glob("*.sql")}
@@ -123,7 +126,7 @@ def test_manifest_detects_tampered_checksum(tmp_path):
         mw.validate_window_manifest(destination, manifest_path)
 
 
-@pytest.mark.parametrize("version", [11, 12, 13, 14, 15, 22])
+@pytest.mark.parametrize("version", [11, 12, 13, 14, 15, 22, *range(35, 44)])
 def test_manifest_detects_extra_sql(tmp_path, version):
     destination = tmp_path / "window"
     mw.prepare_migration_window(destination, source_dir=SOURCE)

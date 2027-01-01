@@ -66,12 +66,18 @@ def probe(identifier: int) -> bool:
                 store.discard(sample)
                 return False
             attempt_limit = min(limit, time.monotonic() + timeout)
+            probe_contents = [
+                types.Content(
+                    role="user", parts=[types.Part.from_text(text="Responde solamente OK.")]
+                )
+            ]
+            from services.ai_data_boundary import is_safe_provider_request
+
+            if not is_safe_provider_request(probe_contents, config):
+                store.discard(sample)
+                return False
             response, attempts, error = provider.generate(
-                [
-                    types.Content(
-                        role="user", parts=[types.Part.from_text(text="Responde solamente OK.")]
-                    )
-                ],
+                probe_contents,
                 config,
                 api_key=key,
                 model=row[1],
