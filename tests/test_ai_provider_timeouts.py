@@ -101,7 +101,11 @@ def test_router_uses_gemini_minimum_with_installed_sdk(sqlite_temp_db, monkeypat
     try:
         with SimulatedAIProviders(gemini_provider_record(model="gemini-3.5-flash-lite")):
             response, attempts, error = AIProviderRouter().generate(
-                [types.Content(role="user", parts=[types.Part.from_text(text="Responde OK.")])],
+                [
+                    types.Content(
+                        role="user", parts=[types.Part.from_text(text="Responde solamente OK.")]
+                    )
+                ],
                 types.GenerateContentConfig(max_output_tokens=64),
                 business_id=1,
             )

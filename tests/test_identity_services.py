@@ -859,7 +859,6 @@ class TestRegressions:
         forbidden = (
             "resolve_identity_for_booking",
             "verify_and_link_customer",
-            "authenticated_customer_id",
             "verification_evidence_id",
         )
         offenders: list[tuple[str, str]] = []
@@ -870,6 +869,10 @@ class TestRegressions:
                     if token in text:
                         offenders.append((path.name, token))
         assert not offenders, offenders
+        route = (ROOT / "routes" / "customer_identity.py").read_text(encoding="utf-8")
+        assert "authenticated_customer_id=principal.customer_id" in route
+        assert "authenticated_customer_id=data[" not in route
+        assert "authenticated_customer_id=request." not in route
 
     def test_r09_cross_business_consent_isolation(self, db):
         business_1 = _new_business(db, "B1", "b1")

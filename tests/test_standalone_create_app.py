@@ -305,8 +305,8 @@ class StandaloneCreateAppTests(unittest.TestCase):
         # Identidad con el mapa de la fachada y con el contrato histórico
         self.assertEqual(payload["rules"], self._expectations["rules"])
         self.assertEqual(payload["endpoints"], self._expectations["endpoints"])
-        self.assertEqual(payload["rules"], 335)
-        self.assertEqual(payload["endpoints"], 291)
+        self.assertEqual(payload["rules"], 360)
+        self.assertEqual(payload["endpoints"], 306)
         # Fingerprint completo del conjunto de rutas
         self.assertTrue(payload["has_rule_fingerprint"])
 

@@ -125,6 +125,7 @@ def test_cli_carga_valores_de_un_dotenv(monkeypatch, tmp_path):
     """Los valores del ``.env`` deben quedar en el entorno del proceso."""
     env_file = tmp_path / ".env"
     env_file.write_text("TURNOBOT_D8_SENTINEL=from_dotenv\n", encoding="utf-8")
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     real_load = dotenv.load_dotenv
 
     def fake_load(*args, **kwargs):

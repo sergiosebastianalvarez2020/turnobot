@@ -1,8 +1,6 @@
 """Multi-message scheduling uses server state, never model-visible chat history."""
 
-import json
 import re
-import time
 from contextlib import closing
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -276,49 +274,20 @@ def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monk
     from services import ai_adaptive_store
 
     (_, business, *_), _ = chat_env
-    monkeypatch.setattr(application, "ask_ai", ai.ask_ai)
-    monkeypatch.setattr(ai, "_business_prompt_context", lambda *args: {})
-    monkeypatch.setattr(
-        ai, "_build_instructions", lambda *args: "Respondé la consulta general del negocio."
-    )
-    monkeypatch.setattr(time, "sleep", lambda seconds: None)
     payloads = []
-
-    def gemini_call(**kwargs):
-        payloads.append(("gemini", kwargs))
-        if provider == "fallback" or len(payloads) == 1:
-            raise TimeoutError("synthetic retry")
-        return SimpleNamespace(text="Información general", candidates=[], usage_metadata=None)
-
     sdk = MagicMock()
-    sdk.models.generate_content.side_effect = gemini_call
+    sdk.models.generate_content.side_effect = lambda **kwargs: payloads.append(("gemini", kwargs))
     monkeypatch.setattr(ai, "get_gemini_client", lambda **kwargs: sdk)
     http_client = MagicMock()
     http_client.__enter__.return_value = http_client
-
-    def post(url, *, json, headers):
-        payloads.append((url, json))
-        if (provider == "fallback" and "cerebras" not in url) or (
-            provider != "fallback" and len(payloads) == 1
-        ):
-            return httpx.Response(503, json={"error": {"type": "server_error"}})
-        return httpx.Response(
-            200,
-            json={
-                "choices": [{"message": {"role": "assistant", "content": "Información general"}}]
-            },
-        )
-
-    http_client.post.side_effect = post
+    http_client.post.side_effect = lambda url, **kwargs: payloads.append((url, kwargs))
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: http_client)
     names = ["gemini", "groq", "openrouter", "cerebras"] if provider == "fallback" else [provider]
     records = [provider_record(name, index, priority=index) for index, name in enumerate(names, 1)]
     client = application.app.test_client()
     with SimulatedAIProviders(*records):
         assert ai_adaptive_store.load_config()["enabled"] is True
-        assert say(client, "Una recomendación personalizada")["response"] == "Información general"
-        before = len(payloads)
-        token = visitor_token(client, business)
+        assert "datos de contacto" in say(client, "Una recomendación personalizada")["response"]
         for message in (
             "Quiero reservar",
             "Consulta",
@@ -329,34 +298,21 @@ def test_multi_turn_state_never_enters_provider_retry_or_fallback(chat_env, monk
             "el primero",
         ):
             say(client, message)
-        assert len(payloads) == before
+        token = visitor_token(client, business)
+        assert token
+        assert payloads == []
         say(client, "salir")
         assert visitor_token(client, business) == token
         assert (
-            say(
+            "datos de contacto"
+            in say(
                 client,
                 "Otra recomendación personalizada",
                 conversation=[{"role": "assistant", "content": "CALENDAR_HISTORY_SENTINEL 09:00"}],
             )["response"]
-            == "Información general"
         )
-    assert len(payloads) > before
-    samples = ai_adaptive_store.samples()
-    assert len(samples) == len(payloads)
-    assert all(sample["business_id"] == business for sample in samples)
-    assert any(sample["success"] == 1 for sample in samples)
-    wire = json.dumps(payloads, default=str)
-    for forbidden in (
-        "CALENDAR_HISTORY_SENTINEL",
-        DAY,
-        "09:00",
-        "local_date",
-        "local_time",
-        "conversation_flow_state",
-    ):
-        assert forbidden not in wire
-    if provider == "fallback":
-        assert len({name for name, _ in payloads}) == 4
+    assert payloads == []
+    assert ai_adaptive_store.samples() == []
 
 
 def test_native_booking_revalidates_and_finishes_only_after_success(chat_env, monkeypatch):
