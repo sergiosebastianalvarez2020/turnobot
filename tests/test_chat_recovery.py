@@ -2,7 +2,6 @@ import unittest
 from unittest import mock
 
 import pytest
-from google.genai import types
 
 import database.database as database
 from app import app
@@ -24,35 +23,36 @@ class TestChatRecovery(unittest.TestCase):
 
     def test_chat_does_not_expose_anonymous_session_bearer(self):
         """La identidad anónima queda en la cookie firmada del servidor."""
-        with mock.patch("app.ask_ai", return_value=("Hola!", 1, "token-abc")):
-            resp = self.client.post("/chat", json={"message": "hola"})
-            self.assertEqual(resp.status_code, 200)
-            data = resp.get_json()
-            self.assertTrue(data["success"])
-            self.assertNotIn("session_id", data)
-            self.assertNotIn("public_token", data)
-            with self.client.session_transaction() as cookie_session:
-                token = cookie_session["anonymous_chat_tokens"]["1"]
-            self.assertEqual(token, "token-abc")
+        resp = self.client.post("/chat", json={"message": "reservar turno"})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertNotIn("session_id", data)
+        self.assertNotIn("public_token", data)
+        with self.client.session_transaction() as cookie_session:
+            token = cookie_session["anonymous_chat_tokens"]["1"]
+        self.assertTrue(token)
 
     def test_chat_reuses_session_with_token(self):
         """La cookie firmada conserva la sesión aunque el cliente altere session_id."""
         received_tokens = []
 
-        def persist_message(message, _history, business_id, public_token=None, **_kwargs):
+        from services.conversation_flow import LocalReply
+
+        def persist_message(business_id, message, public_token):
             received_tokens.append(public_token)
             current = get_or_create_public_conversation_session_scoped(
                 business_id, visitor_token=public_token
             )
             add_conversation_message_scoped(current["id"], business_id, "user", message)
-            return "ok", current["id"], current["public_token"]
+            return LocalReply("ok", current["public_token"], None)
 
-        with mock.patch("app.ask_ai", side_effect=persist_message):
-            first = self.client.post("/chat", json={"message": "hola"})
+        with mock.patch("routes.public_api._local_scheduling_reply", side_effect=persist_message):
+            first = self.client.post("/chat", json={"message": "reservar turno"})
             with self.client.session_transaction() as cookie_session:
                 token = cookie_session["anonymous_chat_tokens"]["1"]
             second = self.client.post(
-                "/chat", json={"message": "seguimiento", "session_id": "token-ajeno"}
+                "/chat", json={"message": "consultar horarios", "session_id": "token-ajeno"}
             )
 
         self.assertEqual(first.status_code, 200)
@@ -60,58 +60,47 @@ class TestChatRecovery(unittest.TestCase):
         self.assertIsNone(received_tokens[0])
         self.assertEqual(received_tokens[1], token)
         history = get_conversation_messages_by_public_token_scoped(token, 1)
-        self.assertEqual([item["content"] for item in history], ["hola", "seguimiento"])
+        self.assertEqual(
+            [item["content"] for item in history], ["reservar turno", "consultar horarios"]
+        )
 
     def test_ask_ai_preserves_cookie_token_across_messages(self):
-        response = types.GenerateContentResponse(
-            candidates=[
-                types.Candidate(
-                    content=types.Content(
-                        role="model", parts=[types.Part.from_text(text="Respuesta")]
-                    )
-                )
-            ]
-        )
-        with (
-            simulated_gemini_provider(),
-            app.app_context(),
-            mock.patch("services.ai._call_gemini_with_retry", return_value=(response, 1, None)),
-        ):
-            first = ai.ask_ai("primer mensaje", business_id=1)
-            second = ai.ask_ai("segundo mensaje", business_id=1, public_token=first[2])
+        with simulated_gemini_provider(), app.app_context():
+            first = ai.ask_ai("reservar turno", business_id=1)
+            second = ai.ask_ai("consultar horarios", business_id=1, public_token=first[2])
 
         self.assertEqual(first[1], second[1])
         self.assertEqual(first[2], second[2])
         messages = get_conversation_messages_by_public_token_scoped(first[2], 1)
         self.assertEqual(
-            [item["content"] for item in messages],
-            ["primer mensaje", "Respuesta", "segundo mensaje", "Respuesta"],
+            [item["content"] for item in messages], ["reservar turno", "consultar horarios"]
         )
 
     def test_two_visitors_and_businesses_have_cookie_scoped_histories(self):
         visitor_a = app.test_client()
         visitor_b = app.test_client()
+        from services.conversation_flow import LocalReply
 
-        def persist_message(message, _history, business_id, public_token=None, **_kwargs):
+        def persist_message(business_id, message, public_token):
             current = get_or_create_public_conversation_session_scoped(
                 business_id, visitor_token=public_token
             )
             add_conversation_message_scoped(current["id"], business_id, "user", message)
-            return "ok", current["id"], current["public_token"]
+            return LocalReply("ok", current["public_token"], None)
 
-        with mock.patch("app.ask_ai", side_effect=persist_message):
-            visitor_a.post("/chat", json={"message": "historial A"})
+        with mock.patch("routes.public_api._local_scheduling_reply", side_effect=persist_message):
+            visitor_a.post("/chat", json={"message": "reservar turno"})
             with visitor_a.session_transaction() as cookie_session:
                 token_a = cookie_session["anonymous_chat_tokens"]["1"]
-            visitor_b.post("/chat", json={"message": "historial B"})
+            visitor_b.post("/chat", json={"message": "reservar turno"})
             with visitor_b.session_transaction() as cookie_session:
                 token_b = cookie_session["anonymous_chat_tokens"]["1"]
 
             self.assertNotEqual(token_a, token_b)
             own_a = visitor_a.get("/api/conversations/current/messages").get_json()["messages"]
             own_b = visitor_b.get("/api/conversations/current/messages").get_json()["messages"]
-            self.assertEqual([item["content"] for item in own_a], ["historial A"])
-            self.assertEqual([item["content"] for item in own_b], ["historial B"])
+            self.assertEqual([item["content"] for item in own_a], ["reservar turno"])
+            self.assertEqual([item["content"] for item in own_b], ["reservar turno"])
             self.assertEqual(
                 visitor_a.get(f"/api/conversations/{token_b}/messages").status_code, 404
             )
@@ -150,8 +139,8 @@ class TestChatRecovery(unittest.TestCase):
         add_conversation_message_scoped(session_id, 1, "user", "Hola")
         add_conversation_message_scoped(session_id, 1, "assistant", "¡Hola!")
 
-        with mock.patch("app.ask_ai", return_value=("continuación", session_id, public_token)):
-            self.client.post("/chat", json={"message": "continuación"})
+        with self.client.session_transaction() as cookie_session:
+            cookie_session["anonymous_chat_tokens"] = {"1": public_token}
 
         resp = self.client.get(f"/api/conversations/{public_token}/messages")
         self.assertEqual(resp.status_code, 200)

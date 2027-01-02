@@ -1,0 +1,271 @@
+﻿<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TurnoBot Domicilio</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='domicilio.css') }}">
+</head>
+<body>
+<main>
+  <a href="{{ (admin_prefix or '') }}/admin">Volver al panel</a>
+  <h1>TurnoBot Domicilio</h1>
+  <p>Configurá horarios, cobertura y tarifas para atención a domicilio.</p>
+  <p>Plataforma · {{ 'Habilitada' if config.global_enabled else 'Deshabilitada' }}<br>
+     Autorización · {{ 'Concedida' if config.authorized else 'Pendiente' }}</p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  {% if config.global_enabled and config.authorized %}
+  {% if config.enabled %}
+  <section class="panel"><h2>Visitas técnicas de diagnóstico</h2>
+    <p>Configuración por servicio. El cliente describe el problema y paga solo la tarifa de visita informada; el presupuesto posterior no se acepta ni cobra automáticamente.</p>
+    {% for item in technical_visit_settings %}
+    <form method="post" action="{{ url_for('admin_domicilio_technical_visits', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="service_id" value="{{ item.id }}">
+      <strong>{{ item.name }}</strong>
+      <label><input type="checkbox" name="enabled" value="1" {% if item.enabled %}checked{% endif %}> Activar visita técnica</label>
+      <label>Tarifa de diagnóstico (centavos) <input type="number" name="visit_fee_cents" min="0" value="{{ item.visit_fee_cents }}" required></label>
+      <label>Duración estimada de la visita (minutos) <input type="number" name="duration_minutes" min="15" max="480" value="{{ item.duration_minutes }}" required></label>
+      <label>Moneda <input name="currency" minlength="3" maxlength="3" value="{{ item.currency }}" required></label>
+      <button>Guardar visita técnica</button>
+    </form>
+    {% else %}<p>Primero habilitá un servicio con modalidad a domicilio.</p>{% endfor %}
+  </section>
+  <section class="panel"><h2>Reservas grupales</h2>
+    <p>Una reserva usa el domicilio compartido y un profesional durante la suma de las duraciones. El responsable confirma con su identidad verificada.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_group', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label><input type="checkbox" name="enabled" value="1" {% if group_preferences.enabled %}checked{% endif %}> Activar reservas grupales</label>
+      <label>Límite de participantes <input type="number" name="max_participants" min="2" max="10" value="{{ group_preferences.max_participants }}" required></label>
+      <p>El límite permitido es de 2 a 10 participantes. No se guardan nombres de participantes separados.</p>
+      <button>Guardar reservas grupales</button>
+    </form>
+  </section>
+  <section class="panel"><h2>Preparación para la visita</h2>
+    <p>Las instrucciones se muestran al reservar y en la cuenta del cliente. Las casillas son opcionales y no bloquean la reserva.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_preparation_settings', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label><input type="checkbox" name="enabled" value="1" {% if preparation_preferences.enabled %}checked{% endif %}> Activar listas de preparación</label>
+      <label><input type="checkbox" name="include_in_notices" value="1" {% if preparation_preferences.include_in_notices %}checked{% endif %}> Incluir instrucciones en avisos existentes</label>
+      <p>No se crean avisos adicionales. Esta opción agrega el texto configurado al aviso que ya corresponda.</p>
+      <button>Guardar preferencias</button>
+    </form>
+    {% if preparation_preferences.enabled %}
+      {% for item in preparation_items %}
+      <form method="post" action="{{ url_for('admin_domicilio_preparation_item', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="item_id" value="{{ item.id }}">
+        <label>Servicio <select name="service_id" required>{% for service in config.services if service.active %}<option value="{{ service.id }}" {% if item.service_id == service.id %}selected{% endif %}>{{ service.name }}</option>{% endfor %}</select></label>
+        <label>Instrucción <input name="instruction" maxlength="240" value="{{ item.instruction }}" required></label>
+        <label>Orden <input type="number" name="position" min="0" max="1000" value="{{ item.position }}" required></label>
+        <button>Guardar instrucción</button><button name="operation" value="delete" formnovalidate>Eliminar</button>
+      </form>
+      {% endfor %}
+      <form method="post" action="{{ url_for('admin_domicilio_preparation_item', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>Servicio <select name="service_id" required>{% for service in config.services if service.active %}<option value="{{ service.id }}">{{ service.name }}</option>{% endfor %}</select></label>
+        <label>Nueva instrucción <input name="instruction" maxlength="240" required placeholder="Tener una silla disponible"></label>
+        <label>Orden <input type="number" name="position" min="0" max="1000" value="0" required></label>
+        <button>Agregar instrucción</button>
+      </form>
+    {% endif %}
+  </section>
+  <section class="panel"><h2>Confirmación previa del cliente</h2>
+    <p>El aviso solicita una respuesta desde la cuenta verificada. Si el cliente no responde, la reserva se conserva. Los avisos vencen al comenzar el turno.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_confirmation', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label><input type="checkbox" name="enabled" value="1" {% if confirmation_preferences.enabled %}checked{% endif %}> Activar confirmación previa</label>
+      <label>Anticipación del aviso (minutos) <input type="number" name="advance_minutes" min="15" max="10080" value="{{ confirmation_preferences.advance_minutes }}" required></label>
+      <label>Canal de confirmación previa <select name="channel">
+        {% for value,label in [('none','Sin aviso'),('email','Correo encolado'),('whatsapp_manual','WhatsApp manual'),('both','Correo y WhatsApp manual')] %}
+        <option value="{{ value }}" {% if confirmation_preferences.channel == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+      <p>WhatsApp requiere abrir el enlace desde la reserva y enviar el mensaje manualmente. Anticipación permitida: 15 minutos a 7 días. Requiere identidad de clientes habilitada.</p>
+      <button>Guardar confirmación previa</button>
+    </form>
+  </section>
+  <section class="panel"><h2>Avisos de visita</h2>
+    <p>Elegí el canal para cada cambio de estado. WhatsApp manual abre un mensaje para que lo revises y envíes; no se envía automáticamente. Los avisos caducan dos horas después del inicio del turno.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_avisos', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% for event,label in [('en_route','En camino'),('arrived','Llegó')] %}
+      <label>{{ label }} <select name="{{ event }}_channel">
+        {% for value,name in [('none','Sin aviso'),('whatsapp_manual','WhatsApp manual'),('email','Correo'),('both','WhatsApp manual y correo')] %}
+        <option value="{{ value }}" {% if visit_preferences[event ~ '_channel'] == value %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select></label>
+      {% endfor %}
+      <button>Guardar avisos</button>
+    </form>
+  </section>
+  {% endif %}
+  <section class="panel"><h2>Cobertura y tarifas</h2>
+    <p>La cobertura se valida por localidad y zona declaradas. La selección manual no equivale a geocercado.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_zones', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="kind" value="pricing">
+      <label>Tipo de traslado <select name="tariff_mode">{% for value,label in [('free','Gratuito'),('fixed','Fijo por visita'),('zone','Según zona')] %}<option value="{{ value }}" {% if coverage.pricing.tariff_mode == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Tarifa fija <input name="fee" type="number" min="0" step="0.01" value="{{ '%.2f'|format(coverage.pricing.fixed_fee_cents / 100) }}"></label>
+      <label>Moneda <input name="currency" maxlength="3" value="{{ coverage.pricing.currency }}"></label>
+      <button>Guardar tarifa</button>
+    </form>
+    <section class="panel">
+      <h3>Tarifa avanzada por distancia</h3>
+      <p>Actívala solo si el estimador y su origen privado están configurados. Una estimación simulada nunca se cobra: se usa el respaldo elegido o se pide cotización manual. La tarifa base será fija o de zona, nunca ambas; el adicional se calcula una sola vez sobre los kilómetros que exceden lo incluido.</p>
+      <form method="post" action="{{ url_for('admin_domicilio_distance_pricing', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label><input type="checkbox" name="enabled" value="1" {% if distance_pricing.enabled %}checked{% endif %}> Usar tarifa avanzada cuando la distancia sea facturable</label>
+        <label>Tarifa base <select name="base_mode"><option value="fixed" {% if distance_pricing.base_mode == 'fixed' %}selected{% endif %}>Fija</option><option value="zone" {% if distance_pricing.base_mode == 'zone' %}selected{% endif %}>De zona</option></select></label>
+        <label>Distancia incluida (km) <input type="number" name="included_km" min="0" max="1000" step="0.001" value="{{ '%.3f'|format(distance_pricing.included_meters / 1000) }}" required></label>
+        <label>Adicional por km <input type="number" name="rate_per_km" min="0" max="1000000" step="0.01" value="{{ '%.2f'|format(distance_pricing.rate_cents_per_km / 100) }}" required></label>
+        <label>Máximo total de traslado (0 = sin máximo) <input type="number" name="max_fee" min="0" max="1000000" step="0.01" value="{{ '%.2f'|format(distance_pricing.max_fee_cents / 100) }}" required></label>
+        <label>Respaldo sin distancia facturable <select name="fallback_policy"><option value="fixed" {% if distance_pricing.fallback_policy == 'fixed' %}selected{% endif %}>Tarifa fija</option><option value="zone" {% if distance_pricing.fallback_policy == 'zone' %}selected{% endif %}>Tarifa de zona</option><option value="manual" {% if distance_pricing.fallback_policy == 'manual' %}selected{% endif %}>Cotización manual</option></select></label>
+        <p>Origen del comercio (coordenadas cifradas para el estimador)</p>
+        <label>Latitud <input name="origin_latitude" type="number" min="-90" max="90" step="any" value="{{ distance_pricing.origin_latitude }}"></label>
+        <label>Longitud <input name="origin_longitude" type="number" min="-180" max="180" step="any" value="{{ distance_pricing.origin_longitude }}"></label>
+        <fieldset><legend>Zonas habilitadas</legend>{% for zone in coverage.zones if zone.active %}<label><input type="checkbox" name="zone_ids" value="{{ zone.id }}" {% if zone.id in distance_pricing.zone_ids %}checked{% endif %}>{{ zone.locality }} · {{ zone.name }}</label>{% else %}<p>Creá primero una zona activa.</p>{% endfor %}</fieldset>
+        <button>Guardar tarifa por distancia</button>
+      </form>
+      <form method="get" action="{{ url_for('admin_domicilio_distance_preview', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+        <label>Vista previa · distancia de ejemplo (km) <input type="number" name="distance_km" min="0" max="10000" step="0.001" value="10" required></label>
+        <label>Zona <select name="zone_id" required>{% for zone in coverage.zones if zone.active and zone.id in distance_pricing.zone_ids %}<option value="{{ zone.id }}">{{ zone.locality }} · {{ zone.name }}</option>{% endfor %}</select></label>
+        <button>Ver cotización de ejemplo</button>
+      </form>
+    </section>
+    <h3>Zonas</h3>
+    {% for zone in coverage.zones %}
+    <form method="post" action="{{ url_for('admin_domicilio_zones', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="kind" value="zone"><input type="hidden" name="zone_id" value="{{ zone.id }}">
+      <label>Localidad <input name="locality" maxlength="100" value="{{ zone.locality }}" required></label>
+      <label>Barrio o zona <input name="name" maxlength="100" value="{{ zone.name }}" required></label>
+      <label>Tarifa <input name="fee" type="number" min="0" step="0.01" value="{{ '%.2f'|format(zone.fee_cents / 100) }}"></label>
+      <label>Moneda <input name="currency" maxlength="3" value="{{ zone.currency }}"></label>
+      <label><input type="checkbox" name="active" value="1" {% if zone.active %}checked{% endif %}> Activa</label>
+      <button>Guardar zona</button>
+    </form>
+    {% endfor %}
+    <h3>Nueva zona</h3>
+    <form method="post" action="{{ url_for('admin_domicilio_zones', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="kind" value="zone">
+      <label>Localidad <input name="locality" maxlength="100" required></label><label>Barrio o zona <input name="name" maxlength="100" required></label>
+      <label>Tarifa <input name="fee" type="number" min="0" step="0.01" value="0"></label><label>Moneda <input name="currency" maxlength="3" value="ARS"></label>
+      <label><input type="checkbox" name="active" value="1" checked> Activa</label><button>Crear zona</button>
+    </form>
+  </section>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <section class="panel">
+      <h2>Modalidades habilitadas</h2>
+      <label><input type="checkbox" name="enabled" value="1" {% if config.enabled %}checked{% endif %}> Activar configuración</label>
+      <label for="mode">Modalidad del comercio</label>
+      <select id="mode" name="mode">
+        {% for key, label in [('local','Solo local'),('domicilio','Solo domicilio'),('ambas','Ambas')] %}
+        <option value="{{ key }}" {% if config.mode == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <fieldset>
+        <legend>Modalidades por servicio</legend>
+        <p>Cada servicio debe usar una modalidad incluida en la del comercio.</p>
+        {% for service in config.services %}
+        <label for="service_{{ service.id }}">{{ service.name }}</label>
+        <select id="service_{{ service.id }}" name="service_{{ service.id }}">
+          {% for key, label in [('local','Local'),('domicilio','Domicilio'),('ambas','Ambas')] %}
+          <option value="{{ key }}" {% if service.mode == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        {% else %}<p>No hay servicios configurados.</p>{% endfor %}
+      </fieldset>
+    </section>
+
+    <section class="panel">
+      <h2>Profesionales y recursos</h2>
+      <p>Cada profesional usa un recurso reservable estable. Una persona no puede asociarse a dos recursos del comercio.</p>
+      {% if agenda.resources %}
+        {% for resource in agenda.resources %}
+        <div class="professional-row">
+          <label for="professional_{{ resource.id }}">{{ resource.name }}</label>
+          {% set selected = namespace(user_id='') %}
+          {% for professional in agenda.professionals %}
+            {% if professional.resource_id == resource.id %}{% set selected.user_id = professional.user_id %}{% endif %}
+          {% endfor %}
+          <select id="professional_{{ resource.id }}" name="professional_{{ resource.id }}">
+            <option value="">Sin asignar</option>
+            {% for member in agenda.members %}
+            <option value="{{ member.user_id }}" {% if selected.user_id == member.user_id %}selected{% endif %}>
+              {{ member.email }} · {{ member.role }}
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        {% endfor %}
+      {% else %}
+        <p>Creá recursos reservables y asigná membresías activas antes de configurar profesionales.</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <h2>Horarios semanales</h2>
+      <p>Escribí franjas HH:MM-HH:MM separadas por coma. Un día vacío queda cerrado. Las franjas deben estar dentro del horario general del comercio.</p>
+      {% for resource in agenda.resources %}
+      <details class="resource-hours">
+        <summary>{{ resource.name }}</summary>
+        <div class="schedule-grid">
+          {% for modality, label in [('local','Local'),('domicilio','Domicilio')] %}
+          <fieldset>
+            <legend>{{ label }}</legend>
+            {% for day, day_name in [(0,'Lunes'),(1,'Martes'),(2,'Miércoles'),(3,'Jueves'),(4,'Viernes'),(5,'Sábado'),(6,'Domingo')] %}
+            <label for="hours_{{ resource.id }}_{{ modality }}_{{ day }}">{{ day_name }}</label>
+            <input id="hours_{{ resource.id }}_{{ modality }}_{{ day }}" name="hours_{{ resource.id }}_{{ modality }}_{{ day }}" type="text" inputmode="text" placeholder="09:00-13:00, 16:00-20:00" value="{{ agenda.schedules.get((resource.id, modality, day), '') }}">
+            {% endfor %}
+          </fieldset>
+          {% endfor %}
+        </div>
+      </details>
+      {% else %}<p>Agregá recursos para definir horarios por profesional.</p>{% endfor %}
+    </section>
+
+    <section class="panel">
+      <h2>Márgenes de traslado</h2>
+      <p>Se aplican una sola vez entre turnos consecutivos del mismo profesional y permanecen como margen mínimo seguro.</p>
+      <label for="local_to_domicilio">Local → domicilio, minutos</label>
+      <input id="local_to_domicilio" name="local_to_domicilio" type="number" min="0" max="360" step="1" value="{{ agenda.travel.local_to_domicilio }}">
+      <label for="domicilio_to_local">Domicilio → local, minutos</label>
+      <input id="domicilio_to_local" name="domicilio_to_local" type="number" min="0" max="360" step="1" value="{{ agenda.travel.domicilio_to_local }}">
+      <label for="domicilio_to_domicilio">Domicilio → domicilio, minutos</label>
+      <input id="domicilio_to_domicilio" name="domicilio_to_domicilio" type="number" min="0" max="360" step="1" value="{{ agenda.travel.domicilio_to_domicilio }}">
+      <p>Local → local no agrega margen.</p>
+    </section>
+
+    <button type="submit">Guardar agenda</button>
+  </form>
+<section class="panel">
+    <h2>Estimación avanzada de rutas</h2>
+    <p>Desactivada por defecto. En este entorno solo está disponible el proveedor simulado, que usa coordenadas protegidas en memoria y no transmite ubicaciones a terceros. Si faltan coordenadas o falla, se conserva el margen fijo.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_route_estimation', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="route_estimation_enabled"><input id="route_estimation_enabled" type="checkbox" name="enabled" value="1" {% if route_estimation_settings.enabled %}checked{% endif %}> Usar estimaciones al validar traslados entre domicilios</label>
+      <label for="route_cache_ttl">Caché privada (60 a 3600 segundos)</label>
+      <input id="route_cache_ttl" type="number" name="cache_ttl_seconds" min="60" max="3600" step="1" value="{{ route_estimation_settings.cache_ttl_seconds }}">
+      <button type="submit">Guardar estimación</button>
+    </form>
+  </section>
+  {% else %}
+  <p>La agenda permanece bloqueada hasta que la plataforma conceda autorización.</p>
+  {% endif %}
+
+  <section class="panel">
+    <h2>Domicilios frecuentes</h2>
+    <p>Los clientes verificados pueden guardar domicilios con consentimiento. La reserva sin guardar sigue disponible.</p>
+    <form method="post" action="{{ url_for('admin_domicilio_saved_addresses', **({'slug': request.view_args.slug} if request.view_args and request.view_args.get('slug') else {})) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <p>Estado: {{ 'Activo' if saved_addresses_enabled else 'Inactivo' }}</p>
+      <button type="submit" name="enabled" value="0">Desactivar</button>
+      <button type="submit" name="enabled" value="1">Activar</button>
+    </form>
+  </section>
+  <h2>Historial</h2>
+  <ul>{% for entry in entries %}<li>{{ entry.created_at }} · {{ entry.actor_type }} {{ entry.actor_id }} · {{ entry.action }}</li>
+  {% else %}<li>Sin cambios registrados.</li>{% endfor %}</ul>
+</main>
+</body>
+</html>

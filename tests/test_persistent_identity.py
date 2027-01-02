@@ -33,9 +33,20 @@ def identity_env(db_connect, monkeypatch):  # noqa:F811
     import application.tenant as tenant
     import routes.customer_identity as routes
     import routes.customer_identity_admin as controls
+    from services import domicilio
     from services.identity import chat
 
-    for module in [database, appointments, config, routes, tenant, controls, chat, application]:
+    for module in [
+        database,
+        appointments,
+        config,
+        routes,
+        tenant,
+        controls,
+        chat,
+        application,
+        domicilio,
+    ]:
         monkeypatch.setattr(module, "get_connection", db_connect)
     monkeypatch.setenv("TURNOBOT_OTP_SECRET", "synthetic-otp-secret-not-production")
     with closing(db_connect()) as db:
@@ -383,6 +394,11 @@ def test_private_appointments_have_real_values_and_preserve_scope(identity_env):
                 "time": "12:00",
                 "end": "12:30",
                 "status": "cancelled",
+                "duration": 30,
+                "group_booking": None,
+                "preparation_instructions": [],
+                "technical_visit": None,
+                "visit_confirmation": None,
             },
             {
                 "id": owned_id,
@@ -391,6 +407,11 @@ def test_private_appointments_have_real_values_and_preserve_scope(identity_env):
                 "time": "09:00",
                 "end": "09:30",
                 "status": "confirmed",
+                "duration": 30,
+                "group_booking": None,
+                "preparation_instructions": [],
+                "technical_visit": None,
+                "visit_confirmation": None,
             },
         ],
     }

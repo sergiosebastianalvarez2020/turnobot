@@ -2175,7 +2175,7 @@ def get_appointment_by_token_scoped(business_id, appointment_id, management_toke
             """
             SELECT id, customer_name, phone, customer_email, service,
                    appointment_date, appointment_time, appointment_end,
-                   duration, status, business_id
+                   duration, status, business_id, modality
             FROM appointments
             WHERE id = ? AND business_id = ? AND management_token_hash = ?
             """,

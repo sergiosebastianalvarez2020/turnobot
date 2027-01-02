@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vista previa de tarifa · TurnoBot</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='domicilio.css') }}">
+</head>
+<body>
+<main>
+  <section class="panel">
+    <h1>Vista previa de traslado</h1>
+    <p>Ejemplo ilustrativo calculado en el servidor. No reserva un turno ni inicia un cobro.</p>
+    <dl>
+      <dt>Distancia de ejemplo</dt><dd>{{ '%.3f'|format(quote.distance_km) }} km</dd>
+      <dt>Tarifa base</dt><dd>{{ quote.currency }} {{ '%.2f'|format(quote.base_fee_cents / 100) }}</dd>
+      <dt>Adicional por distancia</dt><dd>{{ quote.currency }} {{ '%.2f'|format(quote.distance_fee_cents / 100) }}</dd>
+      <dt>Traslado total</dt><dd>{{ quote.currency }} {{ '%.2f'|format(quote.travel_cents / 100) }}</dd>
+    </dl>
+    <p>La tarifa real se vuelve a calcular en el servidor. Las distancias simuladas activan el respaldo configurado o la cotización manual.</p>
+    <a href="{{ url_for('admin_domicilio') }}">Volver a Domicilio</a>
+  </section>
+</main>
+</body>
+</html>

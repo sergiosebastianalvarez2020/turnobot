@@ -181,14 +181,16 @@ class TestBusinessLandingChat:
         }
         received_business_ids = []
 
-        def fake_ask_ai(_message, _conversation, *, business_id, **_kwargs):
+        from services.conversation_flow import LocalReply
+
+        def fake_local_reply(business_id, _message, _visitor_token):
             received_business_ids.append(business_id)
-            return "Respuesta", 1, f"token-{business_id}"
+            return LocalReply("Respuesta", f"token-{business_id}", None)
 
         clients = {"barberia-a": app.test_client(), "barberia-b": app.test_client()}
         with (
             mock.patch("app.resolve_business", side_effect=businesses.get),
-            mock.patch("app.ask_ai", side_effect=fake_ask_ai),
+            mock.patch("routes.public_api._local_scheduling_reply", side_effect=fake_local_reply),
             mock.patch("app.is_chat_request_allowed", return_value=True),
             mock.patch(
                 "routes.public_api.get_conversation_messages_by_public_token_scoped",
@@ -226,17 +228,18 @@ class TestBusinessLandingChat:
 
         assert response.status_code == 404
 
-    def test_assistant_error_is_reported_without_claiming_success(self):
+    def test_local_fact_error_does_not_claim_a_price(self):
         business = {"id": 2, "name": "Otro", "slug": "otro"}
         with (
             mock.patch("app.resolve_business", return_value=business),
             mock.patch("app.is_chat_request_allowed", return_value=True),
-            mock.patch("app.ask_ai", side_effect=RuntimeError("AI provider unavailable")),
+            mock.patch(
+                "services.ai.get_services_prompt", side_effect=RuntimeError("facts unavailable")
+            ),
         ):
-            response = self.client.post("/b/otro/chat", json={"message": "Hola"})
+            response = self.client.post("/b/otro/chat", json={"message": "precios"})
 
-        assert response.status_code == 500
-        assert response.get_json() == {
-            "success": False,
-            "error": "No se pudo procesar la consulta.",
-        }
+        assert response.status_code == 200
+        assert response.get_json()["success"] is True
+        assert "No pude consultar" in response.get_json()["response"]
+        assert "facts unavailable" not in response.get_json()["response"]

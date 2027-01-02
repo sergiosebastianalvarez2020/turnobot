@@ -59,6 +59,9 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes.domicilio import register_admin
+
+    register_admin(app)
     from routes.whatsapp import (
         disconnect_channel,
         flow_endpoint,

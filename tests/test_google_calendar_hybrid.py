@@ -11,7 +11,7 @@ import pytest
 
 from database import database
 from database.pg_pool import PgConnectionProxy, create_pg_pool
-from services import appointments, calendar_availability
+from services import appointments, calendar_availability, domicilio
 from services import calendar_hybrid_settings as settings
 from services import google_calendar_hybrid as hybrid
 from services import google_calendar_outbox as outbox
@@ -52,7 +52,7 @@ def db_connect(request, tmp_path, monkeypatch):
 
 @pytest.fixture
 def tenant(db_connect, monkeypatch):
-    for module in (database, appointments, hybrid, settings):
+    for module in (database, appointments, hybrid, settings, domicilio):
         monkeypatch.setattr(module, "get_connection", db_connect)
     for module in (settings, calendar_availability, hybrid):
         monkeypatch.setattr(module, "time", lambda: NOW)
@@ -155,6 +155,50 @@ def test_mode_scope_ownership_and_unverified_availability(tenant, monkeypatch):
     assert settings.configure_calendar_mode(business, "basic", None)
     assert _read(tenant, resource) is None
     assert settings.calendar_mode_status(business) is None
+
+
+def test_external_calendar_busy_uses_domicilio_transition_margin(tenant, monkeypatch):
+    connect, business, resource, *_ = tenant
+    monkeypatch.setenv("TURNOBOT_DOMICILIO_ENABLED", "1")
+    with closing(connect()) as db:
+        user_id = _insert(
+            db,
+            "INSERT INTO users (email,password_hash,active) VALUES (?,'hash',TRUE)",
+            ("dom-calendar@example.test",),
+        )
+        db.execute(
+            "INSERT INTO business_users(user_id,business_id,role_id) "
+            "SELECT ?,?,id FROM roles WHERE name='staff'",
+            (user_id, business),
+        )
+        db.execute(
+            "INSERT INTO domicilio_settings(business_id,authorized,module_active,mode) "
+            "VALUES(?,1,1,'ambas') ON CONFLICT(business_id) DO UPDATE SET "
+            "authorized=1,module_active=1,mode='ambas'",
+            (business,),
+        )
+        db.execute(
+            "INSERT INTO domicilio_professionals(business_id,user_id,resource_id) VALUES(?,?,?)",
+            (business, user_id, resource),
+        )
+        db.execute(
+            "INSERT INTO domicilio_travel_settings "
+            "(business_id,local_to_domicilio,domicilio_to_local,domicilio_to_domicilio) "
+            "VALUES(?,15,30,10)",
+            (business,),
+        )
+        db.commit()
+    assert settings.configure_calendar_mode(business, "hybrid", resource)
+    monkeypatch.setattr(
+        hybrid, "_request", lambda *args, **kwargs: _response(_event("10:00", "10:30"))
+    )
+    assert hybrid.process_hybrid_calendar()
+    availability = _read(tenant, resource)
+    assert availability is not None
+    assert availability.permits(540, 570)
+    assert not availability.permits(570, 600)
+    assert not availability.permits(630, 660)
+    assert availability.permits(660, 690)
 
 
 def test_expanded_pages_private_fields_own_legacy_and_release(tenant, monkeypatch):

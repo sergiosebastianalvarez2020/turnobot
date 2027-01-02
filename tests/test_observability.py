@@ -202,8 +202,8 @@ class TestGlobalErrorHandlers(unittest.TestCase):
         self.assertEqual(data["code"], "RATE_LIMITED")
 
     def test_handler_500_no_stack_trace(self):
-        with mock.patch.object(
-            application, "ask_ai", side_effect=RuntimeError("internal test error")
+        with mock.patch(
+            "services.local_public_chat.answer", side_effect=RuntimeError("internal test error")
         ):
             client = application.app.test_client()
             application.app.config["PROPAGATE_EXCEPTIONS"] = False
@@ -233,8 +233,9 @@ class TestGlobalErrorHandlers(unittest.TestCase):
         self.assertNotIn("Traceback", body)
 
     def test_error_does_not_expose_sql(self):
-        with mock.patch.object(
-            application, "ask_ai", side_effect=RuntimeError("SELECT * FROM users WHERE id=1")
+        with mock.patch(
+            "services.local_public_chat.answer",
+            side_effect=RuntimeError("SELECT * FROM users WHERE id=1"),
         ):
             client = application.app.test_client()
             application.app.config["PROPAGATE_EXCEPTIONS"] = False
@@ -450,7 +451,7 @@ class TestGeminiMetrics(unittest.TestCase):
                     ]
                     self.assertGreaterEqual(len(attempt_records), 1)
 
-    def test_tool_iterations_logged(self):
+    def test_local_chat_does_not_create_tool_iteration_metrics(self):
         mock_client = _MockGenAIClient(responses=[_MockResponse(text="respuesta final")])
         with (
             simulated_gemini_provider(),
@@ -482,8 +483,8 @@ class TestGeminiMetrics(unittest.TestCase):
             with _LogCapture("el_corte") as cap:
                 ai.ask_ai("hola", business_id=1)
                 iter_records = [r for r in cap.records if "tool_iterations=" in r.getMessage()]
-                self.assertGreater(len(iter_records), 0)
-                self.assertIn("tool_iterations=1", iter_records[0].getMessage())
+                self.assertEqual(iter_records, [])
+                self.assertEqual(mock_client.call_count, 0)
 
     def test_usage_metadata_logged_when_present(self):
         usage = mock.Mock(prompt_token_count=120, candidates_token_count=35, total_token_count=155)
@@ -582,13 +583,11 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai(
                 "Gestionar mi turno", business_id=1, idempotency_key="same-operation"
             )
-        self.assertIn("token de gestión", result)
+        self.assertIn("selector de turnos", result)
         mutate.assert_not_called()
-        self.assertEqual(client.call_count, 1)
+        self.assertEqual(client.call_count, 0)
         samples = ai_adaptive_store.samples()
-        self.assertEqual(len(samples), 1)
-        self.assertEqual(samples[0]["success"], 1)
-        self.assertEqual(samples[0]["error"], "")
+        self.assertEqual(samples, [])
         with ai_adaptive_store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ai_router_alerts").fetchone()[0], 0)
 
@@ -622,7 +621,7 @@ class TestToolResultControl(unittest.TestCase):
                 stack.enter_context(patch)
             execute = stack.enter_context(mock.patch.object(ai, "execute_tool"))
             result, _, _ = ai.ask_ai("Cancelar", business_id=1)
-        self.assertEqual(result, ai.ai_router.contingency_message())
+        self.assertIn("Mis turnos", result)
         execute.assert_not_called()
 
     def _common_patches(self, mock_client, tool_result=None):
@@ -697,7 +696,7 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reservar", business_id=1)
             self.assertNotIn("reservado correctamente", result)
-            self.assertIn("Disculpá", result)
+            self.assertIn("selector de turnos", result)
         finally:
             for p in patches:
                 p.stop()
@@ -759,7 +758,7 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reprogramar", business_id=1)
             self.assertNotIn("reprogramado correctamente", result)
-            self.assertIn("Disculpá", result)
+            self.assertIn("Mis turnos", result)
         finally:
             for p in patches:
                 p.stop()
@@ -796,7 +795,9 @@ class TestToolResultControl(unittest.TestCase):
             p.start()
         try:
             result, _, _ = ai.ask_ai("reservar", business_id=1)
-            self.assertIn("reservado correctamente", result)
+            self.assertNotIn("reservado correctamente", result)
+            self.assertIn("selector de turnos", result)
+            ai.execute_tool.assert_not_called()
         finally:
             for p in patches:
                 p.stop()
@@ -812,8 +813,8 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai("reservar", business_id=1)
             self.assertNotIn("reservado correctamente", result)
             self.assertNotIn("reservado", result)
-            self.assertIn("no se pudo confirmar la operación", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertIn("selector de turnos", result)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -829,8 +830,8 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai("cancelar", business_id=1)
             self.assertNotIn("cancelado correctamente", result)
             self.assertNotIn("cancelado", result)
-            self.assertIn("no se pudo confirmar la operación", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertIn("Mis turnos", result)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -846,8 +847,8 @@ class TestToolResultControl(unittest.TestCase):
             result, _, _ = ai.ask_ai("reprogramar", business_id=1)
             self.assertNotIn("reprogramado correctamente", result)
             self.assertNotIn("reprogramado", result)
-            self.assertIn("no se pudo confirmar la operación", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertIn("Mis turnos", result)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -866,9 +867,9 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reservar", business_id=1)
             self.assertNotIn("reservado correctamente", result)
-            self.assertIn("Horarios disponibles: 10:00", result)
+            self.assertNotIn("Horarios disponibles: 10:00", result)
             self.assertIn("selector de turnos", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -882,8 +883,8 @@ class TestToolResultControl(unittest.TestCase):
             p.start()
         try:
             result, _, _ = ai.ask_ai("hola", business_id=1)
-            self.assertEqual(result, "Claro, ¿qué horarios tenés disponibles para mañana?")
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertIn("servicios, precios, horarios y reservas", result)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -913,8 +914,8 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reservar", business_id=1)
             self.assertNotIn("reservado", result)
-            self.assertIn("no se pudo confirmar la operación", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertIn("selector de turnos", result)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -941,7 +942,9 @@ class TestToolResultControl(unittest.TestCase):
             p.start()
         try:
             result, _, _ = ai.ask_ai("cancelar", business_id=1)
-            self.assertIn("cancelado correctamente", result)
+            self.assertNotIn("cancelado correctamente", result)
+            self.assertIn("Mis turnos", result)
+            ai.execute_tool.assert_not_called()
         finally:
             for p in patches:
                 p.stop()
@@ -973,7 +976,9 @@ class TestToolResultControl(unittest.TestCase):
             p.start()
         try:
             result, _, _ = ai.ask_ai("reprogramar", business_id=1)
-            self.assertIn("reprogramado correctamente", result)
+            self.assertNotIn("reprogramado correctamente", result)
+            self.assertIn("Mis turnos", result)
+            ai.execute_tool.assert_not_called()
         finally:
             for p in patches:
                 p.stop()
@@ -1025,9 +1030,9 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("cancelar", business_id=1)
             self.assertNotIn("no se pudo cancelar", result)
-            self.assertIn("token de gestión", result)
+            self.assertIn("Mis turnos", result)
             self.assertNotIn("cancelado correctamente", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -1064,9 +1069,9 @@ class TestToolResultControl(unittest.TestCase):
         try:
             result, _, _ = ai.ask_ai("reprogramar", business_id=1)
             self.assertNotIn("no se pudo reprogramar", result)
-            self.assertIn("token de gestión", result)
+            self.assertIn("Mis turnos", result)
             self.assertNotIn("reprogramado correctamente", result)
-            self.assertEqual(mock_client.call_count, 1)
+            self.assertEqual(mock_client.call_count, 0)
         finally:
             for p in patches:
                 p.stop()
@@ -1126,7 +1131,7 @@ class TestErrorFormatStandardization(unittest.TestCase):
         self.assertIn("request_id", data)
 
     def test_500_response_has_consistent_format(self):
-        with mock.patch.object(application, "ask_ai", side_effect=RuntimeError("boom")):
+        with mock.patch("services.local_public_chat.answer", side_effect=RuntimeError("boom")):
             client = application.app.test_client()
             application.app.config["PROPAGATE_EXCEPTIONS"] = False
             resp = client.post("/chat", json={"message": "test"})
@@ -1384,7 +1389,7 @@ class TestLogFileAndHealth(unittest.TestCase):
 class TestGeminiTechnicalRobustness(unittest.TestCase):
     """Verifica max_output_tokens y unicidad de constantes."""
 
-    def test_max_output_tokens_configured(self):
+    def test_local_chat_does_not_configure_provider_generation(self):
         self.assertTrue(hasattr(ai, "MAX_OUTPUT_TOKENS"))
         self.assertGreater(ai.MAX_OUTPUT_TOKENS, 0)
         captured_config = []
@@ -1424,8 +1429,7 @@ class TestGeminiTechnicalRobustness(unittest.TestCase):
             mock.patch.object(ai, "get_or_create_conversation_session_scoped", return_value=None),
         ):
             ai.ask_ai("hola", business_id=1)
-            self.assertGreater(len(captured_config), 0)
-            self.assertEqual(captured_config[0].max_output_tokens, ai.MAX_OUTPUT_TOKENS)
+            self.assertEqual(captured_config, [])
 
     def test_max_tool_iterations_defined_once(self):
         import inspect

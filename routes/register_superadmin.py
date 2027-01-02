@@ -34,6 +34,9 @@ def register(app):
     Args:
         app: Instancia de Flask application.
     """
+    from routes.domicilio import register_platform
+
+    register_platform(app)
     from routes import superadmin_delegation, superadmin_onboarding, superadmin_visual_workspace
     from routes.ai_monitoring import monitoring
     from routes.customer_identity_admin import register as register_customer_identity

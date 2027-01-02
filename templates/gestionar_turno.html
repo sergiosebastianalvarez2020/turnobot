@@ -90,6 +90,10 @@
             <table class="list">
                 <tr><td>Cliente</td><td>{{ appointment.customer_name }}</td></tr>
                 <tr><td>Servicio</td><td>{{ appointment.service }}</td></tr>
+                {% if domicile_detail %}<tr><td>Modalidad</td><td>A domicilio</td></tr>
+                {% if visit_status %}<tr><td>Estado de visita</td><td>{{ visit_status }}</td></tr>{% endif %}
+                <tr><td>Dirección</td><td>{{ domicile_detail.location.locality }} · {{ domicile_detail.location.zone }} · {{ domicile_detail.location.street or domicile_detail.location.reference }}</td></tr>
+                <tr><td>Total aceptado</td><td>{{ domicile_detail.currency }} {{ '%.2f'|format(domicile_detail.total_cents / 100) }} (servicio {{ '%.2f'|format(domicile_detail.service_cents / 100) }} + traslado {{ '%.2f'|format(domicile_detail.travel_cents / 100) }})</td></tr>{% endif %}
                 <tr><td>Fecha</td><td>{{ (appointment.appointment_date|string)[8:10] }}/{{ (appointment.appointment_date|string)[5:7] }}/{{ (appointment.appointment_date|string)[:4] }}</td></tr>
                 <tr><td>Hora</td>
                     <td>{{ appointment.appointment_time }}{% if appointment.appointment_end and appointment.appointment_end != appointment.appointment_time %} a {{ appointment.appointment_end }}{% endif %}</td></tr>
@@ -114,6 +118,21 @@
                         <input type="date" name="fecha" required aria-label="Nueva fecha del turno">
                         <input type="time" name="hora" required aria-label="Nueva hora del turno">
                     </div>
+                    {% if domicile_detail and domicile_detail.location %}
+                    <fieldset><legend>Domicilio de esta reserva</legend>
+                      <label>Localidad <input name="locality" value="{{ domicile_detail.location.locality }}" required></label>
+                      <label>Zona <input name="zone" value="{{ domicile_detail.location.zone }}" required></label>
+                      <label>Calle y número <input name="street" value="{{ domicile_detail.location.street }}"></label>
+                      <label>Referencia <input name="reference" value="{{ domicile_detail.location.reference }}"></label>
+                      <label>Piso/departamento <input name="floor" value="{{ domicile_detail.location.floor }}"></label>
+                      <label>Indicaciones <input name="instructions" value="{{ domicile_detail.location.instructions }}"></label>
+                      <label>Latitud <input name="latitude" value="{{ domicile_detail.location.latitude or '' }}"></label>
+                      <label>Longitud <input name="longitude" value="{{ domicile_detail.location.longitude or '' }}"></label>
+                    </fieldset>
+                    <input name="accepted_total_cents" value="{{ domicile_detail.total_cents }}" type="hidden">
+                    <button type="button" class="btn" data-check-domicilio>Consultar nuevo total</button>
+                    <p role="status" data-domicilio-total>Actual: {{ domicile_detail.currency }} {{ '%.2f'|format(domicile_detail.total_cents / 100) }}</p>
+                    {% endif %}
                     <button type="submit" class="btn primary block">Reprogramar</button>
                 </form>
             {% else %}
@@ -149,5 +168,25 @@
                 {% endfor %}
             </section>
             {% endif %}
+<script>
+document.querySelector('[data-check-domicilio]')?.addEventListener('click', async function () {
+  const form = this.closest('form');
+  const location = {};
+  for (const key of ['locality','zone','street','reference','floor','instructions','latitude','longitude']) {
+    location[key] = form.elements.namedItem(key)?.value || '';
+  }
+  const status = form.querySelector('[data-domicilio-total]');
+  const response = await fetch('/b/{{ business.slug }}/api/domicilio/quote', {
+    method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin',
+    body:JSON.stringify({service:{{ appointment.service|tojson if appointment else 'null' }},location,
+      appointment_id:{{ appointment.id if appointment else 'null' }},management_token:{{ management_code|tojson if management_code else 'null' }}})
+  });
+  const result = await response.json();
+  if (!result.success) { status.textContent = result.error || 'No hay cobertura automática.'; return; }
+  form.elements.namedItem('accepted_total_cents').value = result.total_cents;
+  status.textContent = 'Nuevo total: ' + result.currency + ' ' + (result.total_cents/100).toFixed(2) +
+    ' (servicio ' + (result.service_cents/100).toFixed(2) + ' + traslado ' + (result.travel_cents/100).toFixed(2) + ')';
+});
+</script>
 </body>
 </html>

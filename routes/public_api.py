@@ -28,6 +28,7 @@ registran vía app.add_url_rule() en routes/__init__.py preservando
 los endpoint names globales.
 """
 
+import json
 import logging
 import secrets
 from typing import TYPE_CHECKING
@@ -40,6 +41,7 @@ from database.database import (
     ensure_loyalty_settings_scoped,
     get_active_services_scoped,
     get_business_settings_scoped,
+    get_connection,
     get_resource_scoped,
     get_resources_scoped,
 )
@@ -250,6 +252,15 @@ def _ai_chat_response(
     from services.ai_router import router as provider_router
 
     current = getattr(g, "current_business", None) or {}
+    if current.get("slug") and isinstance(response, str) and "formulario seguro: " in response:
+        from urllib.parse import quote
+
+        base = "/b/" + quote(current["slug"], safe="") + "/reservar"
+        payload["booking_action"] = {
+            "kind": "book",
+            "label": "Abrir formulario seguro",
+            "url": base + "?modalidad=domicilio",
+        }
     if response == provider_router.contingency_message() and current.get("slug"):
         from urllib.parse import quote
 
@@ -262,8 +273,10 @@ def _ai_chat_response(
 
 
 def _process_chat_message(data, message, conversation, business_id):
+    from urllib.parse import quote
+
     from app import is_chat_phone_request_allowed
-    from services.identity.chat import authenticated, redact_for_provider
+    from services.ai import _sanitize_customer_location
 
     customer_phone, customer_name, customer_email = _chat_customer_identity(data)
     if customer_phone and not is_chat_phone_request_allowed(customer_phone, business_id):
@@ -274,27 +287,44 @@ def _process_chat_message(data, message, conversation, business_id):
     private_response = _private_identity_chat_response(business_id, message)
     if private_response is not None:
         return private_response
-    if authenticated(business_id):
-        message = redact_for_provider(business_id, message)
-        customer_phone = customer_name = customer_email = ""
-        conversation = []
+    if _sanitize_customer_location(message) != message:
+        payload = {
+            "success": True,
+            "response": "Continuemos mediante el formulario seguro y sus opciones. No compartas datos privados por chat.",
+        }
+        current = getattr(g, "current_business", None) or {}
+        if current.get("slug"):
+            payload["booking_action"] = {
+                "kind": "book",
+                "label": "Abrir formulario seguro",
+                "url": "/b/" + quote(current["slug"], safe="") + "/reservar?modalidad=domicilio",
+            }
+        return jsonify(payload)
     local_response = _local_chat_response(
         business_id, business_key, visitor_token, visitor_tokens, message
     )
     if local_response is not None:
         return local_response
-    return _ai_chat_response(
-        data,
-        business_id,
-        business_key,
-        visitor_token,
-        visitor_tokens,
-        message,
-        conversation,
-        customer_phone,
-        customer_name,
-        customer_email,
-    )
+    # Public queries not handled by the booking flow use business-scoped local
+    # facts only. The raw message/history never reaches an external provider.
+    from services.local_public_chat import answer
+
+    response = answer(business_id, message)
+    payload = {"success": True, "response": response, "offer_human_handoff": False}
+    current = getattr(g, "current_business", None) or {}
+    if current.get("slug") and "formulario seguro" in response.casefold():
+        payload["booking_action"] = {
+            "kind": "book",
+            "label": "Abrir formulario seguro",
+            "url": "/b/" + quote(current["slug"], safe="") + "/reservar?modalidad=domicilio",
+        }
+    elif current.get("slug") and "selector" in response.casefold():
+        payload["booking_action"] = {
+            "kind": "book",
+            "label": "Abrir selector de turnos",
+            "url": "/b/" + quote(current["slug"], safe="") + "/reservar",
+        }
+    return jsonify(payload)
 
 
 def chat():
@@ -583,9 +613,87 @@ def _get_public_availability_response(fecha, business_id):
             return jsonify({"success": False, "error": "resource_id inválido."}), 400
 
     try:
+        modality = request.args.get("modality", "local")
+        duration = None
+        group_summary = None
+        if modality not in {"local", "domicilio"}:
+            return jsonify({"success": False, "error": "Modalidad inválida."}), 400
+        if modality == "domicilio":
+            from services import (
+                domicilio_booking,
+                domicilio_group_bookings,
+                domicilio_technical_visits,
+            )
+
+            group_services = None
+            raw_group = request.args.get("group_services")
+            technical_visit = request.args.get("technical_visit") == "1"
+            if raw_group:
+                try:
+                    group_services = json.loads(raw_group)
+                except (TypeError, ValueError):
+                    return jsonify({"success": False, "error": "Grupo inválido."}), 400
+            if technical_visit and group_services is not None:
+                return jsonify(
+                    {"success": False, "error": "Una visita técnica no puede ser grupal."}
+                ), 400
+
+            conn = get_connection()
+            try:
+                location = {
+                    "locality": request.args.get("locality", ""),
+                    "zone": request.args.get("zone", ""),
+                    "reference": "Consulta de cobertura",
+                }
+                if group_services is not None:
+                    group_summary = domicilio_group_bookings.quote_group(
+                        conn, business_id, group_services, location
+                    )
+                    duration = group_summary["duration"]
+                elif technical_visit:
+                    config = domicilio_technical_visits.configuration_for_booking(
+                        conn, business_id, request.args.get("servicio", "")
+                    )
+                    if config is None:
+                        return jsonify(
+                            {"success": False, "error": "Visita técnica no disponible."}
+                        ), 400
+                    domicilio_booking.quote(
+                        conn, business_id, request.args.get("servicio"), location
+                    )
+                    duration = int(config["duration_minutes"])
+                else:
+                    domicilio_booking.quote(
+                        conn, business_id, request.args.get("servicio"), location
+                    )
+            except (domicilio_booking.DomicilioBookingError, ValueError):
+                return jsonify({"success": False, "error": "Zona fuera de cobertura."}), 400
+            finally:
+                conn.close()
         horarios = get_available_times(
-            fecha, business_id, request.args.get("servicio"), resource_id
+            fecha,
+            business_id,
+            request.args.get("servicio"),
+            resource_id,
+            modality=modality,
+            duration=duration,
         )
+        if group_summary is not None:
+            from services.domicilio_group_bookings import service_intervals_fit
+
+            if not resource_id:
+                return jsonify({"success": True, "fecha": fecha, "horarios_disponibles": []})
+            conn = get_connection()
+            try:
+                horarios = [
+                    time_value
+                    for time_value in horarios
+                    if service_intervals_fit(
+                        conn, business_id, fecha, time_value, resource_id, group_summary
+                    )
+                ]
+            finally:
+                conn.close()
         return jsonify({"success": True, "fecha": fecha, "horarios_disponibles": horarios})
     except Exception:
         logger.exception("Error consultando disponibilidad")
@@ -752,6 +860,15 @@ def business_api_turnos(slug):
 
 
 _BOOKING_REASON_ERRORS = {
+    "location_unavailable": (
+        "location_unavailable",
+        "La reserva a domicilio no está disponible en este momento.",
+    ),
+    "price_changed": ("price_changed", "La tarifa cambió. Revisá el total antes de confirmar."),
+    "invalid_location_or_coverage": (
+        "invalid_location_or_coverage",
+        "La dirección o zona no tiene cobertura automática.",
+    ),
     **{
         reason: (reason, "Verificá tu identidad y consentimiento para continuar.")
         for reason in [
@@ -891,6 +1008,9 @@ def _validate_booking_payload(data, business_id):
             "resource_id": resource_id,
             "idempotency_key": idempotency_key,
             "terms_version": data.get("terms_version", "").strip(),
+            "modality": data.get("modality", "local"),
+            "domicilio_location": data.get("domicilio_location"),
+            "accepted_total_cents": data.get("accepted_total_cents"),
         },
         None,
     )
@@ -1016,6 +1136,9 @@ def _create_public_appointment_response(business_id):
             idempotency_key=idempotency_key,
             terms_acceptance=terms_acceptance,
             verification_id=_current_verification_id(business_id),
+            modality=values["modality"],
+            domicilio_location=values["domicilio_location"],
+            accepted_total_cents=values["accepted_total_cents"],
         )
 
         # ----------------------------------------------------
@@ -1109,6 +1232,24 @@ def _handle_reschedule_action(appointment_id, appointment, business_id, token):
 
     nueva_fecha = (request.form.get("fecha") or "").strip()
     nueva_hora = (request.form.get("hora") or "").strip()
+    domicile_location = None
+    accepted_total = None
+    if appointment.get("modality") == "domicilio":
+        domicile_location = {
+            field: request.form.get(field, "")
+            for field in (
+                "locality",
+                "zone",
+                "street",
+                "reference",
+                "floor",
+                "instructions",
+                "latitude",
+                "longitude",
+            )
+        }
+        raw_total = request.form.get("accepted_total_cents", "")
+        accepted_total = int(raw_total) if raw_total.isdecimal() else None
     res = reschedule_appointment(
         appointment_id,
         nueva_fecha,
@@ -1116,6 +1257,8 @@ def _handle_reschedule_action(appointment_id, appointment, business_id, token):
         appointment.get("phone") or "",
         business_id,
         management_token=token,
+        domicilio_location=domicile_location,
+        accepted_total_cents=accepted_total,
     )
     if not res.get("success"):
         return (
@@ -1204,6 +1347,30 @@ def public_manage_turno(slug, token):
             appointment_id, appointment, business_id, token
         )
 
+    domicile_detail = None
+    visit_status = None
+    if appointment and appointment.get("modality") == "domicilio":
+        from services.domicilio_booking import private_detail
+
+        conn = get_connection()
+        try:
+            domicile_detail = private_detail(conn, business_id, appointment_id)
+            if appointment["status"] == "confirmed":
+                visit = conn.execute(
+                    "SELECT state FROM domicilio_visit_state WHERE business_id=? AND appointment_id=? "
+                    "AND appointment_date=? AND appointment_time=?",
+                    (
+                        business_id,
+                        appointment_id,
+                        appointment["appointment_date"],
+                        str(appointment["appointment_time"])[:5],
+                    ),
+                ).fetchone()
+                visit_status = {"en_route": "En camino", "arrived": "Llegó"}.get(
+                    visit["state"] if visit else "", "Confirmada"
+                )
+        finally:
+            conn.close()
     return render_template(
         _MANAGE_TURNO_TEMPLATE,
         business=business,
@@ -1212,6 +1379,8 @@ def public_manage_turno(slug, token):
         message=message,
         loyalty=_loyalty_public_context(business_id, appointment),
         management_code=token,
+        domicile_detail=domicile_detail,
+        visit_status=visit_status,
         public_frontend_config=frontend_config,
     )
 

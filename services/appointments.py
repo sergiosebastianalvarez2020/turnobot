@@ -21,6 +21,7 @@ from database.database import (
     get_weekly_schedule_scoped,
 )
 from email_validation import is_valid_email
+from services import domicilio, domicilio_booking
 from services.booking_eligibility import booking_allowed
 from services.booking_eligibility import lock_business as lock_billing_business
 from services.calendar_availability import calendar_availability
@@ -464,7 +465,48 @@ def _slots_for_block(start, end, service_duration, step):
     return slots
 
 
-def get_available_slots(date, business_id, service=None, duration=None, connection=None):
+def _business_blocks(schedule):
+    if not schedule or not schedule["is_open"]:
+        return []
+    return [
+        (start, end)
+        for start, end in (
+            (schedule["morning_start"], schedule["morning_end"]),
+            (schedule["afternoon_start"], schedule["afternoon_end"]),
+        )
+        if start and end
+    ]
+
+
+def _intersect_blocks(left, right):
+    intersections = []
+    for left_start, left_end in left:
+        for right_start, right_end in right:
+            start = max(_to_minutes(left_start), _to_minutes(right_start))
+            end = min(_to_minutes(left_end), _to_minutes(right_end))
+            if start < end:
+                intersections.append((_to_hhmm(start), _to_hhmm(end)))
+    return intersections
+
+
+def _service_mode_permitted(connection, business_id, service, modality):
+    row = connection.execute(
+        "SELECT id FROM services WHERE business_id=? AND name=? AND active",
+        (business_id, service["name"]),
+    ).fetchone()
+    return bool(row and domicilio.mode_permitted(connection, business_id, row["id"], modality))
+
+
+def get_available_slots(
+    date,
+    business_id,
+    service=None,
+    duration=None,
+    connection=None,
+    resource_id=None,
+    modality="local",
+    existing_home=False,
+):
     """Construye la grilla de horarios a partir de la configuración del negocio.
 
     slot_duration es la GRANULARIDAD de la grilla (paso entre comienzos),
@@ -476,31 +518,79 @@ def get_available_slots(date, business_id, service=None, duration=None, connecti
     comienzos de slots (comportamiento histórico): el paso efectivo es
     slot_duration + break_between_slots.
     """
-    appointment_date = datetime.strptime(date, "%Y-%m-%d").date()
-    schedule = get_weekly_schedule_scoped(
-        appointment_date.weekday(), business_id, connection=connection
-    )
-    settings = get_business_settings_scoped(business_id, connection=connection)
-
-    if not schedule or not schedule["is_open"]:
-        return []
-
-    slot_duration = settings["slot_duration"] if settings and settings["slot_duration"] else 60
-    break_between_slots = (
-        settings["break_between_slots"] if settings and settings["break_between_slots"] else 0
-    )
-    services = get_active_services_scoped(business_id, connection=connection)
-    service_duration = _resolve_service_duration(service, duration, services, slot_duration)
-    if service_duration is None:
-        return []
-    step = slot_duration + break_between_slots
-    slots = []
-    for start, end in (
-        (schedule["morning_start"], schedule["morning_end"]),
-        (schedule["afternoon_start"], schedule["afternoon_end"]),
-    ):
-        slots.extend(_slots_for_block(start, end, service_duration, step))
-    return slots
+    owns_connection = connection is None
+    if owns_connection:
+        connection = get_connection()
+    try:
+        appointment_date = datetime.strptime(str(date)[:10], "%Y-%m-%d").date()
+        schedule = get_weekly_schedule_scoped(
+            appointment_date.weekday(), business_id, connection=connection
+        )
+        business_blocks = _business_blocks(schedule)
+        settings = get_business_settings_scoped(business_id, connection=connection)
+        slot_duration = settings["slot_duration"] if settings and settings["slot_duration"] else 60
+        break_between_slots = (
+            settings["break_between_slots"] if settings and settings["break_between_slots"] else 0
+        )
+        services = get_active_services_scoped(business_id, connection=connection)
+        allowed_services = [
+            item
+            for item in services
+            if existing_home or _service_mode_permitted(connection, business_id, item, modality)
+        ]
+        eligible = (
+            allowed_services
+            if service is None
+            else [item for item in allowed_services if item["name"] == service]
+        )
+        if duration is not None:
+            service_duration = duration if duration > 0 else None
+        elif service is not None:
+            service_duration = eligible[0]["duration"] if eligible else None
+        else:
+            service_duration = max((item["duration"] for item in eligible), default=slot_duration)
+        if service_duration is None or not business_blocks:
+            return []
+        selected_service = next((item for item in eligible if item["name"] == service), None)
+        if selected_service is None and eligible:
+            selected_service = eligible[0]
+        service_id_row = (
+            connection.execute(
+                "SELECT id FROM services WHERE business_id=? AND name=? AND active",
+                (business_id, selected_service["name"]),
+            ).fetchone()
+            if selected_service
+            else None
+        )
+        service_id = service_id_row["id"] if service_id_row else -1
+        custom_blocks = (
+            domicilio.schedule_for_existing_home(
+                connection, business_id, resource_id, appointment_date.weekday()
+            )
+            if existing_home and modality == "domicilio"
+            else domicilio.schedule_for_booking(
+                connection,
+                business_id,
+                service_id,
+                resource_id,
+                modality,
+                appointment_date.weekday(),
+            )
+        )
+        if custom_blocks is None:
+            blocks = business_blocks
+        elif not custom_blocks:
+            return []
+        else:
+            blocks = _intersect_blocks(business_blocks, custom_blocks)
+        step = slot_duration + break_between_slots
+        slots = []
+        for start, end in blocks:
+            slots.extend(_slots_for_block(start, end, service_duration, step))
+        return slots
+    finally:
+        if owns_connection:
+            connection.close()
 
 
 # ============================================================
@@ -621,7 +711,9 @@ def hybrid_slot_is_blocked(connection, business_id, resource_id, day, start, end
     )
 
 
-def get_available_times(date, business_id=None, service=None, resource_id=None):
+def get_available_times(
+    date, business_id=None, service=None, resource_id=None, modality="local", duration=None
+):
     if business_id is None:
         raise ValueError(_BUSINESS_ID_REQUIRED)
     """
@@ -644,19 +736,30 @@ def get_available_times(date, business_id=None, service=None, resource_id=None):
 
         if not validation["valid"]:
             return []
-        service_duration = None
-        if service is not None:
-            selected = next(
-                (
-                    row
-                    for row in get_active_services_scoped(business_id, connection=connection)
-                    if row["name"] == service
-                ),
-                None,
-            )
+        active_services = get_active_services_scoped(business_id, connection=connection)
+        allowed_services = [
+            row
+            for row in active_services
+            if _service_mode_permitted(connection, business_id, row, modality)
+        ]
+        if duration is not None:
+            try:
+                service_duration = int(duration)
+            except (TypeError, ValueError):
+                return []
+            if service_duration <= 0:
+                return []
+        elif service is not None:
+            selected = next((row for row in allowed_services if row["name"] == service), None)
             if selected is None or selected["duration"] <= 0:
                 return []
             service_duration = selected["duration"]
+        else:
+            settings = get_business_settings_scoped(business_id, connection=connection)
+            service_duration = max(
+                (row["duration"] for row in allowed_services if row["duration"] > 0),
+                default=(settings and settings["slot_duration"]) or 60,
+            )
 
         resource_id_validated, _ = _validate_resource(
             resource_id, business_id, connection=connection
@@ -697,18 +800,37 @@ def get_available_times(date, business_id=None, service=None, resource_id=None):
 
         slots = [
             time
-            for time in get_available_slots(date, business_id, service, connection=connection)
+            for time in get_available_slots(
+                date,
+                business_id,
+                service,
+                duration=duration,
+                connection=connection,
+                resource_id=resource_id_validated,
+                modality=modality,
+            )
             if not any(
                 _to_minutes(time) < end_minute
-                and (
-                    service_duration is None or _to_minutes(time) + service_duration > start_minute
-                )
+                and (_to_minutes(time) + service_duration > start_minute)
                 for start_minute, end_minute in occupied_intervals
             )
         ]
-        return _calendar_slots(
+        slots = _calendar_slots(
             connection, business_id, resource_id_validated, date, slots, service_duration
         )
+        return [
+            slot
+            for slot in slots
+            if not domicilio.travel_conflict(
+                connection,
+                business_id,
+                resource_id_validated,
+                date,
+                slot,
+                _to_hhmm(_to_minutes(slot) + service_duration),
+                modality,
+            )
+        ]
 
     finally:
         connection.close()
@@ -750,6 +872,7 @@ def _idempotent_replay_response(row, business_id):
         "appointment_time": time_val,
         "appointment_end": end_val,
         "duration": row["duration"],
+        "modality": row["modality"] or "local",
         "business_id": business_id,
         "resource_id": row["resource_id"],
         "reason": "already_created",
@@ -783,6 +906,24 @@ def _acquire_day_locks(connection, business_id, *appointment_dates):
         acquire_business_write_lock(connection, business_id, key)
 
 
+def _travel_lock_dates(*appointment_dates):
+    dates = set()
+    for value in appointment_dates:
+        day = (
+            value
+            if isinstance(value, dt_date)
+            else datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+        )
+        dates.update(
+            (
+                (day - timedelta(days=1)).isoformat(),
+                day.isoformat(),
+                (day + timedelta(days=1)).isoformat(),
+            )
+        )
+    return tuple(sorted(dates))
+
+
 def _booking_error(reason, **extra):
     response = {"success": False, "appointment_id": None, "reason": reason}
     response.update(extra)
@@ -790,7 +931,13 @@ def _booking_error(reason, **extra):
 
 
 def _prepare_booking(
-    connection, business_id, service, resource_id, appointment_date, appointment_time
+    connection,
+    business_id,
+    service,
+    resource_id,
+    appointment_date,
+    appointment_time,
+    modality="local",
 ):
     """Valida servicio, recurso, fecha y horario antes de abrir la transacción.
 
@@ -828,7 +975,12 @@ def _prepare_booking(
     appointment_end = _to_hhmm(end_minutes)
 
     if appointment_time not in get_available_slots(
-        appointment_date, business_id, service, connection=connection
+        appointment_date,
+        business_id,
+        service,
+        connection=connection,
+        resource_id=resource_id_validated,
+        modality=modality,
     ):
         return _booking_error("invalid_time")
 
@@ -840,6 +992,34 @@ def _prepare_booking(
     }
 
 
+def _group_segments_fit(
+    connection, business_id, appointment_id, appointment_date, start_time, resource_id
+):
+    group = connection.execute(
+        "SELECT id FROM domicilio_group_bookings WHERE business_id=? AND appointment_id=?",
+        (business_id, appointment_id),
+    ).fetchone()
+    if group is None:
+        return True
+    participants = connection.execute(
+        "SELECT service_name AS service,duration FROM domicilio_group_participants "
+        "WHERE group_id=? AND business_id=? ORDER BY position",
+        (group["id"], business_id),
+    ).fetchall()
+    if not participants or resource_id is None:
+        return False
+    from services.domicilio_group_bookings import service_intervals_fit
+
+    return service_intervals_fit(
+        connection,
+        business_id,
+        appointment_date,
+        start_time,
+        resource_id,
+        {"participants": [dict(row) for row in participants]},
+    )
+
+
 def _find_overlap(
     connection,
     business_id,
@@ -847,6 +1027,8 @@ def _find_overlap(
     appointment_time,
     appointment_end,
     resource_id_validated,
+    modality="local",
+    exclude_appointment_id=None,
 ):
     if hybrid_slot_is_blocked(
         connection,
@@ -858,13 +1040,14 @@ def _find_overlap(
     ):
         return True
     if resource_id_validated is not None:
-        return connection.execute(
+        overlap = connection.execute(
             """
             SELECT id
             FROM appointments
             WHERE appointment_date = ?
             AND status = 'confirmed'
             AND business_id = ?
+            AND id<>COALESCE(?,0)
             AND (resource_id = ? OR resource_id IS NULL)
             AND ? < appointment_end
             AND ? > appointment_time
@@ -872,11 +1055,22 @@ def _find_overlap(
             (
                 appointment_date,
                 business_id,
+                exclude_appointment_id,
                 resource_id_validated,
                 appointment_time,
                 appointment_end,
             ),
         ).fetchone()
+        return overlap or domicilio.travel_conflict(
+            connection,
+            business_id,
+            resource_id_validated,
+            appointment_date,
+            appointment_time,
+            appointment_end,
+            modality,
+            exclude_appointment_id,
+        )
     return connection.execute(
         """
         SELECT id
@@ -896,7 +1090,7 @@ def _find_replay(connection, business_id, idempotency_key):
         """
         SELECT id, customer_name, customer_email, service,
                appointment_date, appointment_time, appointment_end,
-               duration, resource_id, customer_id
+               duration, resource_id, customer_id, modality
         FROM appointments
         WHERE business_id = ?
         AND idempotency_key = ?
@@ -980,6 +1174,7 @@ class AppointmentDraft:
     idempotency_key: str | None
     clean_external_id: str | None
     resolved_customer_id: int | None
+    modality: str = "local"
 
 
 class AppointmentSecurityOptions(TypedDict, total=False):
@@ -988,6 +1183,8 @@ class AppointmentSecurityOptions(TypedDict, total=False):
     verification_id: int | None
     authenticated_customer_id: int | None
     terms_acceptance: dict[str, Any] | None
+    technical_visit_description: str | None
+    technical_execution_estimate_id: int | None
 
 
 def _idempotent_replay_result(connection, business_id, idempotency_key):
@@ -1052,8 +1249,8 @@ def _insert_appointment_row(connection, draft: AppointmentDraft):
         (customer_name, phone, customer_email, service, appointment_date,
          appointment_time, appointment_end, duration, business_id,
          resource_id, management_token_hash, idempotency_key,
-         external_customer_id, customer_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         external_customer_id, customer_id, modality)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             draft.customer_name,
@@ -1070,6 +1267,7 @@ def _insert_appointment_row(connection, draft: AppointmentDraft):
             draft.idempotency_key or None,
             draft.clean_external_id,
             draft.resolved_customer_id,
+            draft.modality,
         ),
     )
     return cursor.lastrowid, management_token
@@ -1101,10 +1299,60 @@ def _build_appointment_result(
 
 
 def _insert_and_build_result(
-    connection, draft: AppointmentDraft, identity_resolution=None, terms_acceptance=None
+    connection,
+    draft: AppointmentDraft,
+    identity_resolution=None,
+    terms_acceptance=None,
+    domicilio_snapshot=None,
+    group_summary=None,
+    technical_visit_summary=None,
+    technical_execution_summary=None,
 ):
     """Inserta el turno y devuelve la respuesta completa (frontera de `create_appointment`)."""
     appointment_id, management_token = _insert_appointment_row(connection, draft)
+    if domicilio_snapshot is not None:
+        domicilio_booking.save_snapshot(
+            connection, draft.business_id, appointment_id, domicilio_snapshot
+        )
+    technical_visit_id = None
+    if technical_visit_summary is not None:
+        from services.domicilio_technical_visits import record_diagnostic_visit
+
+        service_row = connection.execute(
+            "SELECT id FROM services WHERE business_id=? AND name=?",
+            (draft.business_id, draft.service),
+        ).fetchone()
+        if not service_row or draft.resolved_customer_id is None:
+            raise ValueError("La visita técnica requiere servicio e identidad verificada")
+        technical_visit_id = record_diagnostic_visit(
+            connection,
+            draft.business_id,
+            appointment_id,
+            draft.resolved_customer_id,
+            int(service_row["id"]),
+            technical_visit_summary["description"],
+            technical_visit_summary["visit_fee_cents"],
+            technical_visit_summary["currency"],
+        )
+    if technical_execution_summary is not None:
+        from services.domicilio_technical_visits import record_execution
+
+        if not draft.idempotency_key:
+            raise ValueError("La reserva de ejecución requiere idempotencia")
+        record_execution(
+            connection,
+            draft.business_id,
+            technical_execution_summary,
+            appointment_id,
+            draft.idempotency_key,
+        )
+    group_id = None
+    if group_summary is not None:
+        from services.domicilio_group_bookings import insert_group
+
+        group_id = insert_group(
+            connection, draft.business_id, appointment_id, group_summary, draft.appointment_time
+        )
     if terms_acceptance is not None:
         try:
             from services.legal_acceptance import (
@@ -1134,7 +1382,19 @@ def _insert_and_build_result(
             logger.exception("No se pudo registrar la aceptación legal del turno")
             return _booking_error("legal_acceptance_failed")
     connection.commit()
-    return _build_appointment_result(appointment_id, management_token, draft, identity_resolution)
+    result = _build_appointment_result(appointment_id, management_token, draft, identity_resolution)
+    if group_id is not None:
+        result["group_id"] = group_id
+        result["group_participant_count"] = len(group_summary["participants"])
+        result["service_total_cents"] = group_summary["service_cents"]
+        result["travel_cents"] = group_summary["travel_cents"]
+        result["total_cents"] = group_summary["total_cents"]
+    if technical_visit_id is not None:
+        result["technical_visit_id"] = technical_visit_id
+        result["technical_visit_fee_cents"] = technical_visit_summary["visit_fee_cents"]
+    if technical_execution_summary is not None:
+        result["technical_execution_estimate_id"] = technical_execution_summary["estimate_id"]
+    return result
 
 
 def _handle_insert_integrity_error(connection, business_id, idempotency_key):
@@ -1201,6 +1461,7 @@ def _booking_preinsert_error(
     end_minutes,
     appointment_end,
     resource_id_validated,
+    modality="local",
 ):
     if enforce_contact_limit:
         contact_limit = enforce_contact_booking_limit(
@@ -1250,6 +1511,7 @@ def _booking_preinsert_error(
         appointment_time,
         appointment_end,
         resource_id_validated,
+        modality,
     )
     if existing:
         connection.execute("ROLLBACK")
@@ -1270,6 +1532,10 @@ def create_appointment(
     idempotency_key=None,
     enforce_contact_limit=True,
     external_customer_id=None,
+    modality="local",
+    domicilio_location=None,
+    accepted_total_cents=None,
+    group_services=None,
     **security_options: Unpack[AppointmentSecurityOptions],
 ):
     """
@@ -1345,6 +1611,8 @@ def create_appointment(
     verification_id = security_options.get("verification_id")
     authenticated_customer_id = security_options.get("authenticated_customer_id")
     terms_acceptance = security_options.get("terms_acceptance")
+    technical_visit_description = security_options.get("technical_visit_description")
+    technical_execution_estimate_id = security_options.get("technical_execution_estimate_id")
 
     # --------------------------------------------------------
     # VALIDAR NOMBRE
@@ -1360,11 +1628,157 @@ def create_appointment(
     connection = get_connection()
 
     try:
+        group_summary = None
+        technical_visit_summary = None
+        technical_execution_summary = None
+        if group_services is not None:
+            if modality != "domicilio":
+                return _booking_error("group_requires_domicilio")
+            if verification_id is None and authenticated_customer_id is None:
+                return _booking_error("verification_required")
+            if resource_id is None:
+                return _booking_error("invalid_resource")
+            from services.domicilio_group_bookings import quote_group
+
+            try:
+                group_summary = quote_group(
+                    connection, business_id, group_services, domicilio_location
+                )
+            except (ValueError, domicilio_booking.DomicilioBookingError):
+                return _booking_error("invalid_group")
+            service = group_summary["participants"][0]["service"]
+        if technical_visit_description is not None:
+            if group_services is not None or modality != "domicilio":
+                return _booking_error("technical_visit_requires_domicilio")
+            if verification_id is None and authenticated_customer_id is None:
+                return _booking_error("verification_required")
+            from services.domicilio_technical_visits import configuration_for_booking
+
+            technical_config = configuration_for_booking(connection, business_id, service)
+            if technical_config is None:
+                return _booking_error("technical_visit_unavailable")
+            if (
+                not isinstance(technical_visit_description, str)
+                or not 10 <= len(technical_visit_description.strip()) <= 3000
+            ):
+                return _booking_error("invalid_technical_description")
+            technical_visit_summary = {
+                **technical_config,
+                "description": technical_visit_description,
+                "visit_fee_cents": int(technical_config["visit_fee_cents"]),
+                "duration_minutes": int(technical_config["duration_minutes"]),
+            }
+        if technical_execution_estimate_id is not None:
+            if group_services is not None or modality != "domicilio":
+                return _booking_error("technical_execution_requires_domicilio")
+            if (
+                type(technical_execution_estimate_id) is not int
+                or authenticated_customer_id is None
+            ):
+                return _booking_error("verification_required")
+            if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+                return _booking_error("idempotency_required")
+            from services.domicilio_technical_visits import execution_for_booking
+
+            technical_execution_summary = execution_for_booking(
+                connection,
+                business_id,
+                technical_execution_estimate_id,
+                authenticated_customer_id,
+                idempotency_key,
+            )
+            if (
+                technical_execution_summary is None
+                or service != technical_execution_summary["service"]
+            ):
+                return _booking_error("technical_estimate_unavailable")
+            private = domicilio_booking.private_detail(
+                connection, business_id, technical_execution_summary["diagnostic_appointment_id"]
+            )
+            if not private or not private.get("location"):
+                return _booking_error("invalid_location_or_coverage")
+            domicilio_location = private["location"]
+            if accepted_total_cents != int(technical_execution_summary["total_cents"]):
+                return _booking_error("price_changed")
         prepared = _prepare_booking(
-            connection, business_id, service, resource_id, appointment_date, appointment_time
+            connection,
+            business_id,
+            service,
+            resource_id,
+            appointment_date,
+            appointment_time,
+            modality,
         )
         if prepared.get("success") is False:
             return prepared
+        if group_summary is not None:
+            group_duration = group_summary["duration"]
+            group_end = _to_hhmm(_to_minutes(appointment_time) + group_duration)
+            group_slots = get_available_slots(
+                appointment_date,
+                business_id,
+                service,
+                duration=group_duration,
+                connection=connection,
+                resource_id=prepared["resource_id_validated"],
+                modality="domicilio",
+            )
+            if appointment_time not in group_slots:
+                return _booking_error("invalid_time")
+            from services.domicilio_group_bookings import service_intervals_fit
+
+            if not service_intervals_fit(
+                connection,
+                business_id,
+                appointment_date,
+                appointment_time,
+                prepared["resource_id_validated"],
+                group_summary,
+            ):
+                return _booking_error("invalid_time")
+            prepared.update(
+                duration=group_duration,
+                end_minutes=_to_minutes(group_end),
+                appointment_end=group_end,
+            )
+        if technical_visit_summary is not None:
+            visit_duration = technical_visit_summary["duration_minutes"]
+            visit_slots = get_available_slots(
+                appointment_date,
+                business_id,
+                service,
+                duration=visit_duration,
+                connection=connection,
+                resource_id=prepared["resource_id_validated"],
+                modality="domicilio",
+            )
+            if appointment_time not in visit_slots:
+                return _booking_error("invalid_time")
+            visit_end = _to_hhmm(_to_minutes(appointment_time) + visit_duration)
+            prepared.update(
+                duration=visit_duration,
+                end_minutes=_to_minutes(visit_end),
+                appointment_end=visit_end,
+            )
+        if technical_execution_summary is not None:
+            execution_duration = int(technical_execution_summary["execution_duration_minutes"])
+            execution_end = _to_hhmm(_to_minutes(appointment_time) + execution_duration)
+            execution_slots = get_available_slots(
+                appointment_date,
+                business_id,
+                service,
+                duration=execution_duration,
+                connection=connection,
+                resource_id=prepared["resource_id_validated"],
+                modality="domicilio",
+            )
+            if appointment_time not in execution_slots:
+                return _booking_error("invalid_time")
+            prepared.update(
+                duration=execution_duration,
+                end_minutes=_to_minutes(execution_end),
+                appointment_end=execution_end,
+            )
         duration = prepared["duration"]
         resource_id_validated = prepared["resource_id_validated"]
         end_minutes = prepared["end_minutes"]
@@ -1377,9 +1791,16 @@ def create_appointment(
         # turnos los toman en este orden, así que no puede formarse un ciclo.
         if enforce_contact_limit:
             acquire_contact_locks(connection, business_id, contact_phone, contact_email)
-        acquire_business_write_lock(
-            connection, business_id, _appointment_day_ordinal(appointment_date)
+        travel_aware = modality == "domicilio" or domicilio.professional_for_resource(
+            connection, business_id, resource_id_validated
         )
+        if travel_aware:
+            acquire_business_write_lock(connection, business_id, 0)
+            _acquire_day_locks(connection, business_id, *_travel_lock_dates(appointment_date))
+        else:
+            acquire_business_write_lock(
+                connection, business_id, _appointment_day_ordinal(appointment_date)
+            )
 
         try:
             # ------------------------------------------------
@@ -1396,6 +1817,141 @@ def create_appointment(
             replay_result = _idempotent_replay_result(connection, business_id, idempotency_key)
             if replay_result is not None:
                 return replay_result
+
+            prepared = _prepare_booking(
+                connection,
+                business_id,
+                service,
+                resource_id_validated,
+                appointment_date,
+                appointment_time,
+                modality,
+            )
+            if prepared.get("success") is False:
+                connection.rollback()
+                return prepared
+            if group_services is not None:
+                from services.domicilio_group_bookings import quote_group
+
+                try:
+                    group_summary = quote_group(
+                        connection, business_id, group_services, domicilio_location
+                    )
+                except (ValueError, domicilio_booking.DomicilioBookingError):
+                    connection.rollback()
+                    return _booking_error("invalid_group")
+                duration = group_summary["duration"]
+                appointment_end = _to_hhmm(_to_minutes(appointment_time) + duration)
+                end_minutes = _to_minutes(appointment_end)
+                group_slots = get_available_slots(
+                    appointment_date,
+                    business_id,
+                    service,
+                    duration=duration,
+                    connection=connection,
+                    resource_id=resource_id_validated,
+                    modality="domicilio",
+                )
+                if appointment_time not in group_slots:
+                    connection.rollback()
+                    return _booking_error("invalid_time")
+                from services.domicilio_group_bookings import service_intervals_fit
+
+                if not service_intervals_fit(
+                    connection,
+                    business_id,
+                    appointment_date,
+                    appointment_time,
+                    resource_id_validated,
+                    group_summary,
+                ):
+                    connection.rollback()
+                    return _booking_error("invalid_time")
+                prepared.update(
+                    duration=duration, end_minutes=end_minutes, appointment_end=appointment_end
+                )
+            if technical_visit_summary is not None:
+                from services.domicilio_technical_visits import configuration_for_booking
+
+                current_technical_config = configuration_for_booking(
+                    connection, business_id, service
+                )
+                if current_technical_config is None:
+                    connection.rollback()
+                    return _booking_error("technical_visit_unavailable")
+                technical_visit_summary = {
+                    **current_technical_config,
+                    "description": technical_visit_description,
+                    "visit_fee_cents": int(current_technical_config["visit_fee_cents"]),
+                    "duration_minutes": int(current_technical_config["duration_minutes"]),
+                }
+                duration = technical_visit_summary["duration_minutes"]
+                appointment_end = _to_hhmm(_to_minutes(appointment_time) + duration)
+                end_minutes = _to_minutes(appointment_end)
+                slots = get_available_slots(
+                    appointment_date,
+                    business_id,
+                    service,
+                    duration=duration,
+                    connection=connection,
+                    resource_id=resource_id_validated,
+                    modality="domicilio",
+                )
+                if appointment_time not in slots:
+                    connection.rollback()
+                    return _booking_error("invalid_time")
+                prepared.update(
+                    duration=duration, end_minutes=end_minutes, appointment_end=appointment_end
+                )
+            if technical_execution_summary is not None:
+                from services.domicilio_technical_visits import execution_for_booking
+
+                if authenticated_customer_id is None:
+                    connection.rollback()
+                    return _booking_error("verification_required")
+
+                current_execution = execution_for_booking(
+                    connection,
+                    business_id,
+                    technical_execution_summary["estimate_id"],
+                    authenticated_customer_id,
+                    idempotency_key,
+                )
+                if current_execution is None or current_execution["service"] != service:
+                    connection.rollback()
+                    return _booking_error("technical_estimate_unavailable")
+                private = domicilio_booking.private_detail(
+                    connection, business_id, current_execution["diagnostic_appointment_id"]
+                )
+                if not private or not private.get("location"):
+                    connection.rollback()
+                    return _booking_error("invalid_location_or_coverage")
+                domicilio_location = private["location"]
+                technical_execution_summary = current_execution
+                if accepted_total_cents != int(current_execution["total_cents"]):
+                    connection.rollback()
+                    return _booking_error("price_changed")
+                duration = int(current_execution["execution_duration_minutes"])
+                appointment_end = _to_hhmm(_to_minutes(appointment_time) + duration)
+                end_minutes = _to_minutes(appointment_end)
+                slots = get_available_slots(
+                    appointment_date,
+                    business_id,
+                    service,
+                    duration=duration,
+                    connection=connection,
+                    resource_id=resource_id_validated,
+                    modality="domicilio",
+                )
+                if appointment_time not in slots:
+                    connection.rollback()
+                    return _booking_error("invalid_time")
+                prepared.update(
+                    duration=duration, end_minutes=end_minutes, appointment_end=appointment_end
+                )
+            duration = prepared["duration"]
+            end_minutes = prepared["end_minutes"]
+            appointment_end = prepared["appointment_end"]
 
             if not booking_allowed(connection, business_id):
                 connection.rollback()
@@ -1430,9 +1986,63 @@ def create_appointment(
                 end_minutes,
                 appointment_end,
                 resource_id_validated,
+                modality,
             )
             if preinsert_error is not None:
                 return preinsert_error
+
+            domicilio_snapshot = None
+            if modality == "domicilio":
+                if not domicilio_booking.encryption_ready():
+                    connection.rollback()
+                    return _booking_error("location_unavailable")
+                try:
+                    if group_summary is not None:
+                        domicilio_snapshot = group_summary["snapshot"]
+                    else:
+                        domicilio_snapshot = domicilio_booking.quote(
+                            connection, business_id, service, domicilio_location
+                        )
+                    if technical_visit_summary is not None:
+                        domicilio_snapshot["service_cents"] = technical_visit_summary[
+                            "visit_fee_cents"
+                        ]
+                        domicilio_snapshot["total_cents"] = technical_visit_summary[
+                            "visit_fee_cents"
+                        ] + int(domicilio_snapshot["travel_cents"])
+                        domicilio_snapshot["duration_minutes"] = duration
+                        domicilio_snapshot["currency"] = technical_visit_summary["currency"]
+                    if technical_execution_summary is not None:
+                        domicilio_snapshot["service_cents"] = int(
+                            technical_execution_summary["total_cents"]
+                        )
+                        domicilio_snapshot["travel_cents"] = 0
+                        domicilio_snapshot["total_cents"] = int(
+                            technical_execution_summary["total_cents"]
+                        )
+                        domicilio_snapshot["duration_minutes"] = duration
+                        domicilio_snapshot["currency"] = technical_execution_summary["currency"]
+                except domicilio_booking.DomicilioBookingError:
+                    connection.rollback()
+                    return _booking_error("invalid_location_or_coverage")
+                if (
+                    type(accepted_total_cents) is not int
+                    or accepted_total_cents != domicilio_snapshot["total_cents"]
+                ):
+                    connection.rollback()
+                    return _booking_error("price_changed")
+                if resource_id_validated is not None and domicilio.travel_conflict(
+                    connection,
+                    business_id,
+                    int(resource_id_validated),
+                    appointment_date,
+                    appointment_time,
+                    appointment_end,
+                    modality,
+                    candidate_location=domicilio_snapshot.get("location"),
+                ):
+                    connection.rollback()
+                    return {"success": False, "appointment_id": None, "reason": "occupied"}
 
             # Consumo OTP en la misma transacción que inserta el turno:
             # un rollback restaura la evidencia a pending. La identidad
@@ -1460,6 +2070,14 @@ def create_appointment(
             if identity_error is not None:
                 connection.rollback()
                 return identity_error
+            if technical_visit_summary is not None and resolved_customer_id is None:
+                connection.rollback()
+                return _booking_error("verification_required")
+            if technical_execution_summary is not None and (
+                resolved_customer_id != technical_execution_summary["customer_id"]
+            ):
+                connection.rollback()
+                return _booking_error("identity_mismatch")
 
             # ------------------------------------------------
             # CREAR TURNO
@@ -1479,12 +2097,17 @@ def create_appointment(
                 idempotency_key=idempotency_key,
                 clean_external_id=clean_external_id,
                 resolved_customer_id=resolved_customer_id,
+                modality=modality,
             )
             return _insert_and_build_result(
                 connection,
                 draft,
                 identity_resolution=identity_resolution,
                 terms_acceptance=terms_acceptance,
+                domicilio_snapshot=domicilio_snapshot,
+                group_summary=group_summary,
+                technical_visit_summary=technical_visit_summary,
+                technical_execution_summary=technical_execution_summary,
             )
 
         except sqlite3.IntegrityError:
@@ -1944,12 +2567,19 @@ def _find_slot_occupant(connection, business_id, appointment_date, appointment_t
 
 
 def _find_reschedule_overlap(
-    connection, business_id, appointment_id_int, new_date, new_time, new_end, resource_id
+    connection,
+    business_id,
+    appointment_id_int,
+    new_date,
+    new_time,
+    new_end,
+    resource_id,
+    modality="local",
 ):
     if hybrid_slot_is_blocked(connection, business_id, resource_id, new_date, new_time, new_end):
         return True
     if resource_id is not None:
-        return connection.execute(
+        overlap = connection.execute(
             """
             SELECT id
             FROM appointments
@@ -1963,6 +2593,17 @@ def _find_reschedule_overlap(
             """,
             (new_date, appointment_id_int, business_id, resource_id, new_time, new_end),
         ).fetchone()
+        return overlap or domicilio.travel_conflict(
+            connection,
+            business_id,
+            resource_id,
+            new_date,
+            new_time,
+            new_end,
+            modality,
+            appointment_id_int,
+            modality == "domicilio",
+        )
     return connection.execute(
         """
         SELECT id
@@ -1990,6 +2631,8 @@ def _reschedule_target_error(
     historical_resource_id,
     reschedule_phone,
     reschedule_email,
+    modality="local",
+    service=None,
 ):
     validation = validate_appointment_date(new_date, business_id, connection=connection)
 
@@ -2002,7 +2645,14 @@ def _reschedule_target_error(
     # ------------------------------------------------
 
     if new_time not in get_available_slots(
-        new_date, business_id, duration=historical_duration, connection=connection
+        new_date,
+        business_id,
+        service=service,
+        duration=historical_duration,
+        connection=connection,
+        resource_id=historical_resource_id,
+        modality=modality,
+        existing_home=modality == "domicilio",
     ):
         connection.execute("ROLLBACK")
         return {"success": False, "reason": "invalid_time"}
@@ -2047,6 +2697,7 @@ def _reschedule_target_error(
         new_time,
         new_end,
         historical_resource_id,
+        modality,
     )
 
     if existing:
@@ -2088,6 +2739,8 @@ def reschedule_appointment(
     business_id=None,
     management_token=None,
     customer_name=None,
+    domicilio_location=None,
+    accepted_total_cents=None,
 ):
     """
     Cambia la fecha y hora de un turno confirmado.
@@ -2156,6 +2809,7 @@ def reschedule_appointment(
             origen = connection.execute(
                 """
                 SELECT appointment_date, appointment_time, phone, customer_email
+                , resource_id, modality
                 FROM appointments
                 WHERE id = ?
                 AND business_id = ?
@@ -2197,7 +2851,23 @@ def reschedule_appointment(
 
             try:
                 acquire_contact_locks(connection, business_id, reschedule_phone, reschedule_email)
-                _acquire_day_locks(connection, business_id, origen["appointment_date"], new_date)
+                travel_aware = origen["modality"] == "domicilio"
+                if origen["resource_id"] is not None:
+                    if domicilio.professional_for_resource(
+                        connection, business_id, origen["resource_id"]
+                    ):
+                        travel_aware = True
+                if travel_aware:
+                    acquire_business_write_lock(connection, business_id, 0)
+                    _acquire_day_locks(
+                        connection,
+                        business_id,
+                        *_travel_lock_dates(origen["appointment_date"], new_date),
+                    )
+                else:
+                    _acquire_day_locks(
+                        connection, business_id, origen["appointment_date"], new_date
+                    )
             except sqlite3.OperationalError:
                 # `lock_timeout` agotado: el turno queda como estaba.
                 connection.execute("ROLLBACK")
@@ -2227,6 +2897,27 @@ def reschedule_appointment(
             # es idempotente. Usar las fechas/horas originales leídas ANTES de
             # adquirir locks (no la relectura post-lock).
             if _is_same_slot(original_date, original_time, new_date, new_time):
+                if domicilio_location is not None and appointment["modality"] == "domicilio":
+                    try:
+                        same_slot_snapshot = domicilio_booking.reprice_existing(
+                            connection,
+                            business_id,
+                            appointment_id_int,
+                            appointment["service"],
+                            domicilio_location,
+                            accepted_total_cents,
+                        )
+                    except domicilio_booking.DomicilioBookingError as exc:
+                        connection.rollback()
+                        return {
+                            "success": False,
+                            "reason": "price_changed"
+                            if str(exc) == "price_changed"
+                            else "invalid_location_or_coverage",
+                        }
+                    domicilio_booking.replace_snapshot(
+                        connection, business_id, appointment_id_int, same_slot_snapshot
+                    )
                 connection.commit()
                 return {
                     "success": True,
@@ -2263,9 +2954,41 @@ def reschedule_appointment(
                 historical_resource_id,
                 reschedule_phone,
                 reschedule_email,
+                appointment["modality"] or "local",
+                appointment["service"],
             )
             if target_error is not None:
                 return target_error
+            if not _group_segments_fit(
+                connection,
+                business_id,
+                appointment_id_int,
+                new_date,
+                new_time,
+                historical_resource_id,
+            ):
+                connection.rollback()
+                return {"success": False, "reason": "invalid_time"}
+
+            domicilio_snapshot = None
+            if appointment["modality"] == "domicilio":
+                try:
+                    domicilio_snapshot = domicilio_booking.reprice_existing(
+                        connection,
+                        business_id,
+                        appointment_id_int,
+                        appointment["service"],
+                        domicilio_location,
+                        accepted_total_cents,
+                    )
+                except domicilio_booking.DomicilioBookingError as exc:
+                    connection.rollback()
+                    return {
+                        "success": False,
+                        "reason": "price_changed"
+                        if str(exc) == "price_changed"
+                        else "invalid_location_or_coverage",
+                    }
 
             # ------------------------------------------------
             # ACTUALIZAR TURNO
@@ -2292,6 +3015,11 @@ def reschedule_appointment(
             if cursor.rowcount != 1:
                 connection.execute("ROLLBACK")
                 return {"success": False, "reason": "not_found"}
+
+            if domicilio_snapshot is not None:
+                domicilio_booking.replace_snapshot(
+                    connection, business_id, appointment_id_int, domicilio_snapshot
+                )
 
             from services.appointment_changes import enqueue_change
 
@@ -2332,14 +3060,29 @@ def _load_admin_reschedule_appointment(
     connection, appointment_id, new_date, business_id, resource_id
 ):
     origin = connection.execute(
-        "SELECT appointment_date FROM appointments WHERE id=? AND business_id=?",
+        "SELECT appointment_date,resource_id,modality FROM appointments "
+        "WHERE id=? AND business_id=?",
         (appointment_id, business_id),
     ).fetchone()
     if origin is None:
         return None, None, {"success": False, "reason": "not_found"}
 
     try:
-        _acquire_day_locks(connection, business_id, origin["appointment_date"], new_date)
+        travel_aware = (
+            origin["modality"] == "domicilio"
+            or domicilio.professional_for_resource(connection, business_id, origin["resource_id"])
+            or (
+                resource_id is not None
+                and domicilio.professional_for_resource(connection, business_id, resource_id)
+            )
+        )
+        if travel_aware:
+            acquire_business_write_lock(connection, business_id, 0)
+            _acquire_day_locks(
+                connection, business_id, *_travel_lock_dates(origin["appointment_date"], new_date)
+            )
+        else:
+            _acquire_day_locks(connection, business_id, origin["appointment_date"], new_date)
     except sqlite3.OperationalError:
         return None, None, {"success": False, "reason": "busy"}
 
@@ -2360,9 +3103,17 @@ def _load_admin_reschedule_appointment(
 
 
 def _validate_admin_reschedule_target(
-    connection, appointment_id, appointment, business_id, new_date, new_time, target_resource
+    connection,
+    appointment_id,
+    appointment,
+    business_id,
+    new_date,
+    new_time,
+    target_resource,
+    target_service=None,
+    target_duration=None,
 ):
-    duration = appointment["duration"]
+    duration = target_duration if target_duration is not None else appointment["duration"]
     end_minutes = _to_minutes(new_time) + duration
     new_end = _to_hhmm(end_minutes)
 
@@ -2376,14 +3127,31 @@ def _validate_admin_reschedule_target(
     if not time_valid:
         return {"success": False, "reason": time_reason}, new_end
 
-    available = get_available_slots(new_date, business_id, duration=duration, connection=connection)
+    modality = appointment["modality"] or "local"
+    available = get_available_slots(
+        new_date,
+        business_id,
+        service=target_service or appointment["service"],
+        duration=duration,
+        connection=connection,
+        resource_id=target_resource,
+        modality=modality,
+        existing_home=modality == "domicilio",
+    )
     if new_time not in available:
         return {"success": False, "reason": "invalid_time"}, new_end
     if not _fits_closing(new_date, new_time, end_minutes, business_id, connection=connection):
         return {"success": False, "reason": "invalid_time"}, new_end
 
     overlap = _find_reschedule_overlap(
-        connection, business_id, appointment_id, new_date, new_time, new_end, target_resource
+        connection,
+        business_id,
+        appointment_id,
+        new_date,
+        new_time,
+        new_end,
+        target_resource,
+        modality,
     )
     if overlap:
         return {"success": False, "reason": "occupied"}, new_end
@@ -2391,7 +3159,15 @@ def _validate_admin_reschedule_target(
 
 
 def _save_admin_reschedule(
-    connection, appointment_id, business_id, new_date, new_time, new_end, target_resource
+    connection,
+    appointment_id,
+    business_id,
+    new_date,
+    new_time,
+    new_end,
+    target_resource,
+    target_service,
+    target_duration,
 ):
     previous_slot = connection.execute(
         "SELECT appointment_date,appointment_time FROM appointments WHERE id=? AND business_id=?",
@@ -2399,9 +3175,18 @@ def _save_admin_reschedule(
     ).fetchone()
     cursor = connection.execute(
         """UPDATE appointments
-           SET appointment_date=?,appointment_time=?,appointment_end=?,resource_id=?
+           SET appointment_date=?,appointment_time=?,appointment_end=?,resource_id=?,service=?,duration=?
            WHERE id=? AND status='confirmed' AND business_id=?""",
-        (new_date, new_time, new_end, target_resource, appointment_id, business_id),
+        (
+            new_date,
+            new_time,
+            new_end,
+            target_resource,
+            target_service,
+            target_duration,
+            appointment_id,
+            business_id,
+        ),
     )
     if cursor.rowcount != 1:
         return {"success": False, "reason": "not_found"}
@@ -2419,7 +3204,14 @@ def _save_admin_reschedule(
 
 
 def reschedule_appointment_admin(
-    appointment_id, new_date, new_time, business_id=None, resource_id=None
+    appointment_id,
+    new_date,
+    new_time,
+    business_id=None,
+    resource_id=None,
+    domicilio_location=None,
+    accepted_total_cents=None,
+    new_service=None,
 ):
     """Cambia la fecha y hora de un turno confirmado desde el panel admin.
 
@@ -2448,6 +3240,73 @@ def reschedule_appointment_admin(
             connection.rollback()
             return error
 
+        target_service = new_service or appointment["service"]
+        target_duration = appointment["duration"]
+        if target_service != appointment["service"]:
+            service_row = connection.execute(
+                "SELECT id,duration FROM services WHERE business_id=? AND name=? AND active=TRUE",
+                (business_id, target_service),
+            ).fetchone()
+            if not service_row or not domicilio.mode_permitted(
+                connection, business_id, service_row["id"], appointment["modality"] or "local"
+            ):
+                connection.rollback()
+                return {"success": False, "reason": "invalid_service"}
+            target_duration = service_row["duration"]
+            if target_duration is None or target_duration <= 0:
+                connection.rollback()
+                return {"success": False, "reason": "invalid_duration"}
+
+        if (
+            appointment["modality"] == "domicilio"
+            and str(appointment["appointment_date"])[:10] == str(new_date)[:10]
+            and str(appointment["appointment_time"])[:5] == str(new_time)[:5]
+            and target_resource == appointment["resource_id"]
+            and target_service == appointment["service"]
+        ):
+            try:
+                same_slot_snapshot = domicilio_booking.reprice_existing(
+                    connection,
+                    business_id,
+                    appointment_id_int,
+                    appointment["service"],
+                    domicilio_location,
+                    accepted_total_cents,
+                )
+            except domicilio_booking.DomicilioBookingError as exc:
+                connection.rollback()
+                return {
+                    "success": False,
+                    "reason": "price_changed"
+                    if str(exc) == "price_changed"
+                    else "invalid_location_or_coverage",
+                }
+            domicilio_booking.replace_snapshot(
+                connection, business_id, appointment_id_int, same_slot_snapshot
+            )
+            connection.commit()
+            return {"success": True, "reason": "rescheduled", "resource_id": target_resource}
+
+        domicilio_snapshot = None
+        if appointment["modality"] == "domicilio":
+            try:
+                domicilio_snapshot = domicilio_booking.reprice_existing(
+                    connection,
+                    business_id,
+                    appointment_id_int,
+                    target_service,
+                    domicilio_location,
+                    accepted_total_cents,
+                )
+            except domicilio_booking.DomicilioBookingError as exc:
+                connection.rollback()
+                return {
+                    "success": False,
+                    "reason": "price_changed"
+                    if str(exc) == "price_changed"
+                    else "invalid_location_or_coverage",
+                }
+
         error, new_end = _validate_admin_reschedule_target(
             connection,
             appointment_id_int,
@@ -2456,10 +3315,24 @@ def reschedule_appointment_admin(
             new_date,
             new_time,
             target_resource,
+            target_service,
+            target_duration,
         )
         if error is not None:
             connection.rollback()
             return error
+        group_booking = connection.execute(
+            "SELECT id FROM domicilio_group_bookings WHERE business_id=? AND appointment_id=?",
+            (business_id, appointment_id_int),
+        ).fetchone()
+        if group_booking and target_service != appointment["service"]:
+            connection.rollback()
+            return {"success": False, "reason": "group_service_change_not_allowed"}
+        if group_booking and not _group_segments_fit(
+            connection, business_id, appointment_id_int, new_date, new_time, target_resource
+        ):
+            connection.rollback()
+            return {"success": False, "reason": "invalid_time"}
 
         error = _save_admin_reschedule(
             connection,
@@ -2469,10 +3342,16 @@ def reschedule_appointment_admin(
             new_time,
             new_end,
             target_resource,
+            target_service,
+            target_duration,
         )
         if error is not None:
             connection.rollback()
             return error
+        if domicilio_snapshot is not None:
+            domicilio_booking.replace_snapshot(
+                connection, business_id, appointment_id_int, domicilio_snapshot
+            )
         connection.commit()
         return {"success": True, "reason": "rescheduled", "resource_id": target_resource}
     except sqlite3.IntegrityError:

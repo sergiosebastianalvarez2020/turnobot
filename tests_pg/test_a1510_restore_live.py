@@ -122,7 +122,7 @@ def test_populated_financial_backup_restores_in_isolated_database(pg_enabled, tm
                     (business,),
                 ).fetchone() == ("confirmed", 1000)
                 assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone() == (
-                    30,
+                    43,
                 )
         finally:
             drop_test_database(pg_enabled, target_name)

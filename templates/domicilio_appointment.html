@@ -1,0 +1,77 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reserva a domicilio</title><link rel="stylesheet" href="{{ url_for('static', filename='domicilio.css') }}"></head>
+<body><main>{% set route_slug = request.view_args.slug if request.view_args and request.view_args.get('slug') else None %}<a href="{{ (admin_prefix or '') }}/admin">Volver al panel</a><h1>Reserva a domicilio</h1>
+{% if group_booking %}<section class="panel"><h2>Reserva grupal · {{ group_booking.participant_count }} participantes</h2><p>Duración total: {{ appointment.duration }} minutos. Servicios consecutivos con el mismo profesional.</p><ol>{% for participant in group_booking.participants %}<li>{{ participant.service_name }} · {{ participant.start_time }}–{{ participant.end_time }}</li>{% endfor %}</ol><p>Servicios {{ group_booking.currency }} {{ '%.2f'|format(group_booking.service_total_cents / 100) }} · traslado {{ group_booking.currency }} {{ '%.2f'|format(group_booking.travel_cents / 100) }} · total {{ group_booking.currency }} {{ '%.2f'|format((group_booking.service_total_cents + group_booking.travel_cents) / 100) }}</p></section>{% endif %}
+<p>Acceso limitado a responsables y administradores de este comercio.</p>
+{% if confirmation_whatsapp_url %}<p><a class="visit-action" href="{{ confirmation_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Solicitar confirmación por WhatsApp manual</a> Revisá el mensaje antes de enviarlo.</p>{% endif %}
+<section class="panel" aria-label="Operación de visita">
+<h2>Visita a domicilio</h2><p>Estado: {{ {'confirmed':'Confirmada','en_route':'En camino','arrived':'Llegó'}.get(visit_state,visit_state) }}</p>
+<p>{{ appointment.service }} · {{ appointment.appointment_date }} {{ appointment.appointment_time }}</p>
+{% if manual_whatsapp_url %}<p><a class="visit-action" href="{{ manual_whatsapp_url }}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp manual</a> Revisá el mensaje antes de enviarlo.</p>{% endif %}
+{% if maps_url %}<a class="visit-action" href="{{ maps_url }}" target="_blank" rel="noopener noreferrer">Cómo llegar</a><button type="button" id="copyAddress">Copiar dirección</button><span id="copyResult" role="status"></span><script>document.getElementById('copyAddress').addEventListener('click',async()=>{try{await navigator.clipboard.writeText({{ ((detail.location.street or '') ~ ', ' ~ (detail.location.locality or ''))|tojson }});document.getElementById('copyResult').textContent='Dirección copiada';}catch{document.getElementById('copyResult').textContent='No se pudo copiar';}});</script>{% endif %}
+{% if visit_expired %}<p>La actualización de esta visita caducó.</p>{% endif %}
+{% if appointment.status == 'confirmed' and not visit_expired %}
+{% if visit_state == 'confirmed' %}<form method="post" action="{{ url_for('admin_domicilio_visit',appointment_id=detail.appointment_id,**({'slug': route_slug} if route_slug else {})) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="state" value="en_route"><button>En camino</button></form>{% endif %}
+{% if visit_state != 'arrived' %}<form method="post" action="{{ url_for('admin_domicilio_visit',appointment_id=detail.appointment_id,**({'slug': route_slug} if route_slug else {})) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="state" value="arrived"><button>Ya llegué</button></form>{% endif %}
+{% endif %}
+</section>
+{% if technical_visit %}
+<section class="panel" aria-label="Visita técnica y presupuestos">
+  <h2>Visita técnica</h2>
+  <p>Problema informado por el cliente: {{ technical_visit.problem_description }}</p>
+  <p>Tarifa de visita técnica registrada: {{ technical_visit.currency }} {{ '%.2f'|format(technical_visit.visit_fee_cents / 100) }}</p>
+  <h3>Versiones del presupuesto</h3>
+  {% for estimate in technical_visit.estimates %}
+  <article class="panel">
+    <h4>Versión {{ estimate.version }} · {{ estimate.status }}</h4>
+    <p>{{ estimate.work_description }}</p>
+    <ul>{% for item in estimate.items %}<li>{{ item.description }} · {{ item.quantity }} × {{ estimate.currency }} {{ '%.2f'|format(item.unit_cents / 100) }} = {{ estimate.currency }} {{ '%.2f'|format(item.total_cents / 100) }}</li>{% endfor %}</ul>
+    <p>Mano de obra {{ estimate.currency }} {{ '%.2f'|format(estimate.labor_cents / 100) }} · materiales {{ estimate.currency }} {{ '%.2f'|format(estimate.materials_cents / 100) }} · total {{ estimate.currency }} {{ '%.2f'|format(estimate.total_cents / 100) }}</p>
+    <p>Válido hasta {{ estimate.valid_until }} · ejecución estimada {{ estimate.execution_duration_minutes }} minutos</p>
+    {% if estimate.observations %}<p>Observaciones: {{ estimate.observations }}</p>{% endif %}
+    {% if estimate.clarification %}<p>Aclaración solicitada: {{ estimate.clarification }}</p>{% endif %}
+  </article>
+  {% else %}<p>Todavía no hay presupuestos.</p>{% endfor %}
+  <h3>Crear nueva versión</h3>
+  <form method="post" action="{{ url_for('admin_domicilio_technical_estimate', appointment_id=detail.appointment_id, **({'slug': route_slug} if route_slug else {})) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Descripción del trabajo <textarea name="work_description" maxlength="3000" required></textarea></label>
+    <label>Conceptos JSON <textarea name="items_json" required>[{"type":"labor","description":"Mano de obra","quantity":1,"unit_amount":"12000.00"}]</textarea></label>
+    <label>Duración estimada de ejecución (minutos) <input type="number" name="execution_duration_minutes" min="15" max="480" value="60" required></label>
+    <label>Vigente hasta <input type="datetime-local" name="valid_until" required></label>
+    <label>Observaciones <textarea name="observations" maxlength="2000"></textarea></label>
+    <button>Publicar versión nueva</button>
+  </form>
+</section>
+{% endif %}
+<dl><dt>Localidad</dt><dd>{{ detail.location.locality if detail.location else 'Ubicación eliminada' }}</dd>
+<dt>Zona</dt><dd>{{ detail.zone_name }}</dd>
+{% if detail.location %}<dt>Calle y número</dt><dd>{{ detail.location.street }}</dd><dt>Referencia</dt><dd>{{ detail.location.reference }}</dd><dt>Piso/departamento</dt><dd>{{ detail.location.floor }}</dd><dt>Indicaciones</dt><dd>{{ detail.location.instructions }}</dd><dt>GPS confirmado</dt><dd>{{ detail.location.latitude or 'Sin GPS' }}{% if detail.location.longitude %}, {{ detail.location.longitude }}{% endif %}</dd>{% endif %}
+<dt>Servicio</dt><dd>{{ detail.currency }} {{ '%.2f'|format(detail.service_cents/100) }}</dd><dt>Traslado</dt><dd>{{ detail.currency }} {{ '%.2f'|format(detail.travel_cents/100) }}</dd><dt>Total aceptado</dt><dd>{{ detail.currency }} {{ '%.2f'|format(detail.total_cents/100) }}</dd></dl>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if appointment.status == 'confirmed' and detail.location %}
+<h2>Reprogramar o corregir domicilio</h2><form method="post" id="domicilioChange">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label>Servicio <select name="service">{% if not services %}<option value="{{ appointment.service }}">{{ appointment.service }}</option>{% endif %}{% for item in services %}<option value="{{ item.name }}" {% if item.name == appointment.service %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+<label>Fecha <input type="date" name="new_date" value="{{ (appointment.appointment_date|string)[:10] }}" required></label>
+<label>Hora <input type="time" name="new_time" value="{{ (appointment.appointment_time|string)[:5] }}" required></label>
+{% for field,label in [('locality','Localidad'),('zone','Zona'),('street','Calle y número'),('reference','Referencia'),('floor','Piso/departamento'),('instructions','Indicaciones'),('latitude','Latitud'),('longitude','Longitud')] %}
+<label>{{ label }} <input name="{{ field }}" value="{{ detail.location[field] or '' }}"></label>
+{% endfor %}
+<input type="hidden" name="accepted_total_cents" value="{{ detail.total_cents }}">
+<button type="button" id="quoteChange">Consultar nuevo precio</button><p id="quoteStatus" role="status">Total actual: {{ detail.currency }} {{ '%.2f'|format(detail.total_cents/100) }}</p>
+<button type="submit">Guardar cambio</button></form>
+<script>
+document.getElementById('quoteChange').addEventListener('click', async () => {
+ const form=document.getElementById('domicilioChange'); const location={};
+ for (const key of ['locality','zone','street','reference','floor','instructions','latitude','longitude']) location[key]=form.elements.namedItem(key).value;
+ const response=await fetch('{{ url_for('public_domicilio_quote',slug=business_slug) }}',{
+  method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',
+  body:JSON.stringify({service:form.elements.namedItem('service').value,location})});
+ const result=await response.json(); const status=document.getElementById('quoteStatus');
+ if (!result.success) {status.textContent=result.error||'Sin cobertura.';return;}
+ form.elements.namedItem('accepted_total_cents').value=result.total_cents;
+ status.textContent='Nuevo total: '+result.currency+' '+(result.total_cents/100).toFixed(2);
+});
+</script>
+{% endif %}
+</main></body></html>

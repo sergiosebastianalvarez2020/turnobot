@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autorización Domicilio</title><link rel="stylesheet" href="{{ url_for('static', filename='domicilio.css') }}"></head>
+<body><main><a href="{{ url_for('superadmin_negocios_detalle', business_id=business_id) }}">Volver al comercio</a>
+<h1>TurnoBot Domicilio · Comercio {{ business_id }}</h1>
+<p>Plataforma · {{ 'Habilitada' if config.global_enabled else 'Deshabilitada' }}</p>
+<p>Autorización · {{ 'Concedida' if config.authorized else 'Sin autorización' }}</p>
+<p>Configuración operativa · {{ 'Activa' if config.effective else 'Inactiva' }}</p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<input type="hidden" name="authorized" value="{{ '0' if config.authorized else '1' }}">
+<button type="submit" {% if not config.global_enabled and not config.authorized %}disabled{% endif %}>{{ 'Revocar autorización' if config.authorized else 'Autorizar comercio' }}</button></form>
+<h2>Historial</h2><ul>{% for entry in entries %}<li>{{ entry.created_at }} · {{ entry.actor_type }} {{ entry.actor_id }} · {{ entry.action }}</li>
+{% else %}<li>Sin cambios registrados.</li>{% endfor %}</ul></main></body></html>

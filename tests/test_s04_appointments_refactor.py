@@ -32,8 +32,8 @@ class _RowsConnection:
     ],
 )
 def test_load_admin_reschedule_outcomes(monkeypatch, scenario, expected_reason):
-    origin = {"appointment_date": "2031-02-05"}
-    appointment = {"resource_id": 3, "duration": 30}
+    origin = {"appointment_date": "2031-02-05", "resource_id": 3, "modality": "local"}
+    appointment = {"resource_id": 3, "duration": 30, "service": "Consulta", "modality": "local"}
     rows = [None] if scenario == "missing_origin" else [origin]
     if scenario not in {"missing_origin", "busy"}:
         rows.append(None if scenario == "missing_appointment" else appointment)
@@ -44,6 +44,9 @@ def test_load_admin_reschedule_outcomes(monkeypatch, scenario, expected_reason):
             raise sqlite3.OperationalError("synthetic lock conflict")
 
     monkeypatch.setattr(appointments, "_acquire_day_locks", acquire)
+    monkeypatch.setattr(
+        appointments.domicilio, "professional_for_resource", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(appointments, "booking_allowed", lambda *_args: scenario != "suspended")
     resource_error = {"success": False, "reason": "invalid_resource"}
     monkeypatch.setattr(
@@ -103,7 +106,13 @@ def test_validate_admin_reschedule_target_outcomes(monkeypatch, scenario, expect
     )
 
     error, new_end = appointments._validate_admin_reschedule_target(
-        Mock(), 9, {"duration": 30}, 2, "2031-02-06", "09:00", 7
+        Mock(),
+        9,
+        {"duration": 30, "service": "Consulta", "modality": "local"},
+        2,
+        "2031-02-06",
+        "09:00",
+        7,
     )
 
     assert new_end == "09:30"
@@ -123,7 +132,9 @@ def test_save_admin_reschedule_only_queues_after_update(monkeypatch, rowcount):
     enqueued = Mock()
     monkeypatch.setattr("services.appointment_changes.enqueue_change", enqueued)
 
-    error = appointments._save_admin_reschedule(connection, 9, 2, "2031-02-06", "09:40", "10:10", 7)
+    error = appointments._save_admin_reschedule(
+        connection, 9, 2, "2031-02-06", "09:40", "10:10", 7, "Consulta", 30
+    )
 
     if rowcount:
         assert error is None
@@ -177,7 +188,7 @@ def test_admin_reschedule_rolls_back_target_validation_rejection(monkeypatch):
     monkeypatch.setattr(
         appointments,
         "_load_admin_reschedule_appointment",
-        lambda *_args: ({"duration": 30}, 7, None),
+        lambda *_args: ({"duration": 30, "service": "Consulta", "modality": "local"}, 7, None),
     )
     rejection = {"success": False, "reason": "invalid_time"}
     monkeypatch.setattr(

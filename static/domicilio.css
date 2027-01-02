@@ -1,0 +1,24 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; color: #172033; background: #f4f6fa; }
+main { box-sizing: border-box; width: 100%; min-width: 0; max-width: 52rem; margin: 2rem auto; padding: 1.5rem; background: white; border-radius: .75rem; overflow-wrap: anywhere; }
+form, fieldset { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .75rem; }
+fieldset { min-width: 0; border: 1px solid #a8b2c2; border-radius: .5rem; }
+label { font-weight: 600; }
+select, input, button { font: inherit; min-height: 44px; padding: .5rem; max-width: 100%; }
+input[type="text"], input[type="number"] { width: 100%; border: 1px solid #8e9aac; border-radius: .35rem; }
+button { background: #174a9b; color: white; border: 0; border-radius: .4rem; cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+[role=alert] { color: #a01818; }
+.error { padding: .75rem; background: #fff0f0; border-left: .25rem solid #a01818; }
+.panel { min-width: 0; max-width: 100%; margin: 1.5rem 0; padding: 1rem; border: 1px solid #d3dae5; border-radius: .65rem; }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .35rem 1rem; }
+dt, dd { min-width: 0; overflow-wrap: anywhere; }
+dd { margin: 0; }
+.professional-row { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(12rem, 2fr); align-items: center; gap: .75rem; margin: .75rem 0; }
+.resource-hours { margin: 1rem 0; border: 1px solid #d3dae5; border-radius: .5rem; }
+.resource-hours summary { padding: .75rem; font-weight: 700; cursor: pointer; }
+.schedule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; padding: .75rem; }
+.schedule-grid fieldset { grid-template-columns: minmax(4rem, .5fr) minmax(0, 1.5fr); align-items: center; }
+@media (max-width: 600px) { main { margin: 0; padding: 1rem; border-radius: 0; } }
+@media (max-width: 600px) { dl { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .schedule-grid { grid-template-columns: minmax(0, 1fr); } .professional-row { grid-template-columns: minmax(0, 1fr); gap: .25rem; } .professional-row select { width: 100%; min-width: 0; } }

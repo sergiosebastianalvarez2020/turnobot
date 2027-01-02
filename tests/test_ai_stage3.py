@@ -838,12 +838,13 @@ class TestReservationSuccessDeterministic:
         from services.ai import _TOOL_HANDLERS
 
         # Verificar que los handlers están registrados
-        assert len(_TOOL_HANDLERS) == 7
+        assert len(_TOOL_HANDLERS) == 8
         assert "reservar_turno" in _TOOL_HANDLERS
         assert "cancelar_turno" in _TOOL_HANDLERS
         assert "reprogramar_turno" in _TOOL_HANDLERS
         assert "consultar_recursos" in _TOOL_HANDLERS
         assert "consultar_disponibilidad" in _TOOL_HANDLERS
+        assert "consultar_cotizacion_domicilio" in _TOOL_HANDLERS
         assert "buscar_turnos_cliente" in _TOOL_HANDLERS
         assert "solicitar_atencion_humana" in _TOOL_HANDLERS
 
@@ -1588,36 +1589,20 @@ class TestReservationSecurity:
         )
         assert outcome["return"][1:] == (17, "token-17")
 
-    def test_router_failure_after_tool_call_returns_full_tuple(self):
-        """Si falla el router tras una herramienta no mutadora, ask_ai conserva sesión y token."""
+    def test_unknown_chat_is_answered_locally_without_router(self):
+        """El texto libre se resuelve localmente sin entrar al router de proveedores."""
         from services.ai import ask_ai
 
-        function_call = MagicMock()
-        function_call.name = "consultar_recursos"
-        function_call.args = {}
-        part = MagicMock()
-        part.function_call = function_call
-        response = MagicMock()
-        response.candidates = [MagicMock(content=MagicMock(parts=[part]))]
-
         with (
-            patch("services.ai._get_request_id", return_value="req-1"),
-            patch("services.ai._persist_user_message", return_value=(17, "token-17", False)),
-            patch("services.ai._business_prompt_context", return_value={}),
-            patch("services.ai._build_instructions", return_value="prompt"),
-            patch("services.ai._build_generate_config", return_value=None),
-            patch("services.ai.build_contents", return_value=[]),
-            patch("services.ai.truncate_history_by_total_chars", return_value=[]),
-            patch("services.ai._generate_with_router", side_effect=[response, None]) as generate,
-            patch(
-                "services.ai.execute_tool", return_value={"success": True, "recursos": [{"id": 1}]}
-            ),
-            patch("services.ai.ai_router.contingency_message", return_value="contingencia"),
+            patch("services.ai._persist_user_message") as persist,
+            patch("services.ai._generate_with_router") as generate,
         ):
             result = ask_ai("hola", business_id=23, public_token="token-17")
 
-        assert result == ("contingencia", 17, "token-17")
-        assert generate.call_count == 2
+        assert "Hola!" in result[0]
+        assert result[1:] == (None, "token-17")
+        persist.assert_not_called()
+        generate.assert_not_called()
 
 
 HTTP_STATUS_POLICY_CASES = [

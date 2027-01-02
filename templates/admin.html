@@ -93,6 +93,7 @@
                     Recursos
                 </a>
 
+                <a href="{{ admin_prefix }}/admin/domicilio" class="nav-item">TurnoBot Domicilio</a>
                 <a href="{{ admin_prefix }}/admin/agenda" class="nav-item">Mi agenda y avisos</a>
                 {% if can_manage_memberships %}
                 <a href="{{ admin_prefix or '' }}/admin/usuarios" class="nav-item">
@@ -1554,6 +1555,8 @@
                                     <span class="service">
 
                                         {{ appointment.service }}
+
+                                        {% if appointment.modality == 'domicilio' %}<a href="{{ (admin_prefix or '') }}/admin/domicilio/turno/{{ appointment.id }}">Ver domicilio y precio</a>{% endif %}
 
                                     </span>
 

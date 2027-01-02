@@ -1,4 +1,4 @@
-(function() {
+﻿(function() {
     'use strict';
 
     const form = window.formData = {
@@ -10,6 +10,10 @@
         telefono: '',
         email: ''
     };
+    form.modality = 'local';
+    form.domicilioQuote = null;
+    form.groupServices = null;
+    form.technicalVisit = false;
 
     const reservationKey = document.querySelector('input[name="idempotency_key"]')?.value || window.crypto.randomUUID();
 
@@ -84,6 +88,10 @@
                 return;
             }
         }
+        if (step === 3 && form.modality === 'domicilio' && !form.domicilioQuote) {
+            showError('Consultá y confirmá la cobertura y la tarifa antes de elegir horario.');
+            return;
+        }
         clearError();
         if (step === 2) {
             initCalendar();
@@ -121,6 +129,7 @@
         form.fecha = null;
         form.hora = null;
         form.resourceId = null;
+        updateDomicilioModes();
 
         document.querySelectorAll('.service-option').forEach(function(el) {
             el.classList.remove('selected');
@@ -160,6 +169,16 @@
         if (nameEl) nameEl.textContent = form.nombre || '-';
         if (phoneEl) phoneEl.textContent = form.telefono || '-';
         if (emailEl) emailEl.textContent = form.email || '-';
+        const domSummary = document.getElementById('domSummary');
+        if (domSummary) {
+            domSummary.hidden = form.modality !== 'domicilio';
+            if (form.modality === 'domicilio' && form.domicilioQuote) {
+                document.getElementById('domSummaryText').textContent =
+                    form.domicilioQuote.zone + ' · servicio ' + money(form.domicilioQuote.service_cents) +
+                    ' + traslado ' + money(form.domicilioQuote.travel_cents) +
+                    ' = ' + money(form.domicilioQuote.total_cents) + ' ' + form.domicilioQuote.currency;
+            }
+        }
 
         const formServicio = document.getElementById('formServicio');
         const formFecha = document.getElementById('formFecha');
@@ -190,6 +209,7 @@
         if (!form.fecha) {
             return;
         }
+        if (form.modality === 'domicilio' && (!form.domicilioQuote || !form.resourceId)) return;
 
         const loading = document.getElementById('timeLoading');
         const timeGrid = document.getElementById('timeGrid');
@@ -203,6 +223,13 @@
 
         const availabilityParams = new URLSearchParams({servicio: form.servicio || ''});
         if (form.resourceId) availabilityParams.set('resource_id', form.resourceId);
+        if (form.modality === 'domicilio') {
+            availabilityParams.set('modality', 'domicilio');
+            availabilityParams.set('locality', document.getElementById('domLocality').value.trim());
+            availabilityParams.set('zone', document.getElementById('domZone').value);
+            if (form.groupServices) availabilityParams.set('group_services', JSON.stringify(form.groupServices));
+            if (form.technicalVisit) availabilityParams.set('technical_visit', '1');
+        }
         fetch(url + '?' + availabilityParams.toString())
             .then(function(response) {
                 if (response.status === 429) {
@@ -555,6 +582,18 @@
         if (form.resourceId) {
             payload.resource_id = form.resourceId;
         }
+        if (form.modality === 'domicilio') {
+            if (!form.domicilioQuote) {
+                showError('Consultá la tarifa antes de confirmar.');
+                if (confirmBtn) confirmBtn.disabled = false;
+                return;
+            }
+            payload.modality = 'domicilio';
+            payload.domicilio_location = domicilioLocation();
+            payload.accepted_total_cents = form.domicilioQuote.total_cents;
+            if (form.groupServices) payload.group_services = form.groupServices;
+            if (form.technicalVisit) payload.technical_visit_description = document.getElementById('domTechnicalDescription').value.trim();
+        }
 
         fetch(apiBase + '/reservar/confirmar', {
             method: 'POST',
@@ -712,7 +751,281 @@
         window.selectDate = selectDate;
     }
 
+    function money(cents) { return (cents / 100).toFixed(2); }
+
+    function domicilioLocation() {
+        const value = id => document.getElementById(id)?.value.trim() || '';
+        return {locality:value('domLocality'), zone:value('domZone'), street:value('domStreet'),
+            reference:value('domReference'), floor:value('domFloor'), instructions:value('domInstructions'),
+            latitude:value('domLat'), longitude:value('domLon')};
+    }
+
+    async function loadSavedAddresses() {
+        const select = document.getElementById('domSavedAddress');
+        if (!select) return;
+        const response = await fetch('/b/' + encodeURIComponent(getSlug()) + '/cliente/domicilios', {
+            credentials: 'same-origin'
+        });
+        if (!response.ok) return;
+        const result = await response.json();
+        if (!result.success) return;
+        document.getElementById('domSavedControls').hidden = false;
+        select.replaceChildren(new Option('Ingresar otro domicilio sin guardar', ''));
+        for (const address of result.addresses || []) {
+            const option = document.createElement('option');
+            option.value = String(address.id);
+            option.textContent = address.label + (address.is_default ? ' (predeterminado)' : '');
+            option.dataset.location = JSON.stringify(address.location);
+            select.appendChild(option);
+        }
+        select.addEventListener('change', () => {
+            if (!select.value) return;
+            const location = JSON.parse(select.selectedOptions[0].dataset.location);
+            for (const [key, id] of Object.entries({locality:'domLocality',zone:'domZone',street:'domStreet',
+                reference:'domReference',floor:'domFloor',instructions:'domInstructions',latitude:'domLat',longitude:'domLon'})) {
+                document.getElementById(id).value = location[key] || '';
+            }
+            form.domicilioQuote = null;
+        });
+    }
+
+    function savedAddressCsrf() {
+        const entry = document.cookie.split('; ').find(part => part.startsWith('tb_customer_csrf='));
+        return entry ? decodeURIComponent(entry.split('=')[1]) : '';
+    }
+
+    function updateDomicilioModes() {
+        const cfg = window.DOMICILIO_PUBLIC || {};
+        const entry = (cfg.services || []).find(item => item.name === form.servicio);
+        const panel = document.getElementById('domicilioOptions');
+        if (!panel) return;
+        const mode = entry?.mode || 'local';
+        panel.hidden = mode === 'local';
+        panel.querySelector('[value="local"]').parentElement.hidden = mode === 'domicilio';
+        panel.querySelector('[value="domicilio"]').parentElement.hidden = mode === 'local';
+        const requested = new URLSearchParams(window.location.search).get('modalidad');
+        form.modality = mode === 'domicilio' || (mode === 'ambas' && requested === 'domicilio')
+            ? 'domicilio' : 'local';
+        panel.querySelector('[value="' + form.modality + '"]').checked = true;
+        document.getElementById('domicilioAddress').hidden = form.modality !== 'domicilio';
+        const technicalPanel = document.getElementById('domTechnicalPanel');
+        const technicalControl = document.getElementById('domTechnicalVisit');
+        const technicalFee = document.getElementById('domTechnicalFee');
+        const technicalConfig = entry?.technical_visit;
+        if (technicalPanel && technicalControl) {
+            technicalPanel.hidden = form.modality !== 'domicilio' || !technicalConfig?.enabled;
+            if (!technicalConfig?.enabled) {
+                technicalControl.checked = false;
+                form.technicalVisit = false;
+            }
+            if (technicalFee && technicalConfig?.enabled) {
+                technicalFee.textContent = 'Tarifa de diagnóstico: ' + money(technicalConfig.visit_fee_cents) + ' ' + technicalConfig.currency;
+            }
+        }
+        const prep = document.getElementById('domPreparation');
+        const prepItems = document.getElementById('domPreparationItems');
+        if (prep && prepItems) {
+            prepItems.replaceChildren();
+            const instructions = form.modality === 'domicilio' ? (entry?.preparation_instructions || []) : [];
+            prep.hidden = !instructions.length;
+            instructions.forEach((instruction, index) => {
+                const label = document.createElement('label');
+                const checkbox = document.createElement('input');
+                checkbox.type = 'checkbox';
+                checkbox.setAttribute('aria-label', instruction);
+                checkbox.dataset.preparation = String(index);
+                label.append(checkbox, document.createTextNode(' ' + instruction));
+                prepItems.append(label);
+            });
+        }
+        const groupPanel = document.getElementById('domGroupPanel');
+        const groupCount = document.getElementById('domGroupCount');
+        if (groupPanel && groupCount) {
+            const groupCfg = cfg.group_booking || {};
+            groupPanel.hidden = form.modality !== 'domicilio' || !groupCfg.enabled || form.technicalVisit;
+            const prior = Number.parseInt(groupCount.value || '1', 10);
+            groupCount.replaceChildren(new Option('Solo mi turno', '1'));
+            const max = Math.min(10, Number.parseInt(groupCfg.max_participants || '5', 10));
+            for (let count = 2; count <= max; count++) groupCount.appendChild(new Option(String(count) + ' participantes', String(count)));
+            groupCount.value = String(Math.min(prior, max));
+            renderGroupServices();
+        }
+        form.domicilioQuote = null;
+        form.resourceId = null;
+    }
+
+    function renderGroupServices() {
+        const cfg = window.DOMICILIO_PUBLIC || {};
+        const count = Number.parseInt(document.getElementById('domGroupCount')?.value || '1', 10);
+        const holder = document.getElementById('domGroupServices');
+        if (!holder) return;
+        holder.replaceChildren();
+        form.groupServices = null;
+        if (count < 2) return;
+        for (let index = 0; index < count; index++) {
+            const label = document.createElement('label');
+            label.textContent = 'Servicio de participante ' + (index + 1);
+            const select = document.createElement('select');
+            select.dataset.groupService = String(index);
+            (cfg.services || []).filter(item => item.mode === 'domicilio' || item.mode === 'ambas').forEach(item => {
+                select.appendChild(new Option(item.name, item.name));
+            });
+            if (index === 0 && form.servicio) select.value = form.servicio;
+            select.addEventListener('change', () => { form.domicilioQuote = null; form.groupServices = currentGroupServices(); });
+            label.appendChild(select);
+            holder.appendChild(label);
+        }
+        form.groupServices = currentGroupServices();
+    }
+
+    function currentGroupServices() {
+        if (form.technicalVisit) return null;
+        const selects = Array.from(document.querySelectorAll('[data-group-service]'));
+        return selects.length > 1 ? selects.map(select => select.value) : null;
+    }
+
     document.addEventListener('DOMContentLoaded', function() {
+        loadSavedAddresses().catch(() => {});
+        document.getElementById('domSaveAddress')?.addEventListener('click', async () => {
+            const status = document.getElementById('domSavedStatus');
+            const label = document.getElementById('domSavedLabel').value.trim();
+            if (!document.getElementById('domSaveConsent').checked) {
+                status.textContent = 'Aceptá guardar el domicilio antes de continuar.';
+                return;
+            }
+            const response = await fetch('/b/' + encodeURIComponent(getSlug()) + '/cliente/domicilios', {
+                method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json',
+                    'X-Customer-CSRF': savedAddressCsrf()},
+                body: JSON.stringify({label, location: domicilioLocation(), consent_to_save: true})
+            });
+            const result = await response.json();
+            status.textContent = result.success ? 'Domicilio guardado.' : (result.error || 'No se pudo guardar.');
+            if (result.success) loadSavedAddresses().catch(() => {});
+        });
+        for (const [button, method, payload] of [
+            ['domUpdateAddress', 'PUT', () => ({label:document.getElementById('domSavedLabel').value.trim(),
+                location:domicilioLocation(), consent_to_save:document.getElementById('domSaveConsent').checked})],
+            ['domDefaultAddress', 'PUT', () => ({make_default:true})],
+            ['domDeleteAddress', 'DELETE', () => null]
+        ]) document.getElementById(button)?.addEventListener('click', async () => {
+            const selected = document.getElementById('domSavedAddress').value;
+            const status = document.getElementById('domSavedStatus');
+            if (!selected) { status.textContent = 'Seleccioná un domicilio guardado.'; return; }
+            const response = await fetch('/b/' + encodeURIComponent(getSlug()) + '/cliente/domicilios/' + selected, {
+                method, credentials:'same-origin', headers:{'Content-Type':'application/json',
+                    'X-Customer-CSRF':savedAddressCsrf()}, body:payload() ? JSON.stringify(payload()) : undefined
+            });
+            const result = await response.json();
+            status.textContent = result.success ? 'Domicilios actualizados.' : (result.error || 'No se pudo completar.');
+            if (result.success) loadSavedAddresses().catch(() => {});
+        });
+        const cfg = window.DOMICILIO_PUBLIC || {};
+        const zones = document.getElementById('domZone');
+        (cfg.zones || []).forEach(zone => {
+            const option = document.createElement('option');
+            option.value = zone.name;
+            option.textContent = zone.locality + ' · ' + zone.name;
+            option.dataset.locality = zone.locality;
+            zones.appendChild(option);
+        });
+        const resources = document.getElementById('domResource');
+        (cfg.resources || []).forEach(resource => {
+            const option = document.createElement('option');
+            option.value = resource.resource_id;
+            option.textContent = resource.name;
+            resources.appendChild(option);
+        });
+        zones.addEventListener('change', () => {
+            const chosen = zones.selectedOptions[0];
+            if (chosen?.dataset.locality) document.getElementById('domLocality').value = chosen.dataset.locality;
+        });
+        document.querySelectorAll('[name="booking_modality"]').forEach(input => input.addEventListener('change', () => {
+            form.modality = input.value;
+            form.domicilioQuote = null;
+            form.resourceId = null;
+            form.hora = null;
+            document.getElementById('domicilioAddress').hidden = input.value !== 'domicilio';
+            const serviceConfig = (window.DOMICILIO_PUBLIC?.services || []).find(
+                item => item.name === form.servicio
+            );
+            const technicalConfig = serviceConfig?.technical_visit;
+            const technicalPanel = document.getElementById('domTechnicalPanel');
+            if (technicalPanel) technicalPanel.hidden = input.value !== 'domicilio' || !technicalConfig?.enabled;
+            if (input.value !== 'domicilio') {
+                form.technicalVisit = false;
+                const technicalControl = document.getElementById('domTechnicalVisit');
+                const problemDescription = document.getElementById('domTechnicalDescription');
+                if (technicalControl) technicalControl.checked = false;
+                if (problemDescription) problemDescription.required = false;
+            }
+            const groupPanel = document.getElementById('domGroupPanel');
+            if (groupPanel) groupPanel.hidden = input.value !== 'domicilio'
+                || !window.DOMICILIO_PUBLIC?.group_booking?.enabled || form.technicalVisit;
+            loadAvailability();
+        }));
+        document.getElementById('domTechnicalVisit')?.addEventListener('change', event => {
+            form.technicalVisit = Boolean(event.currentTarget.checked);
+            const problemDescription = document.getElementById('domTechnicalDescription');
+            if (problemDescription) problemDescription.required = form.technicalVisit;
+            form.domicilioQuote = null;
+            const panel = document.getElementById('domGroupPanel');
+            if (panel) panel.hidden = form.technicalVisit || form.modality !== 'domicilio' || !cfg.group_booking?.enabled;
+            if (!form.technicalVisit) renderGroupServices();
+            else form.groupServices = null;
+            loadAvailability();
+        });
+        document.getElementById('domicilioAddress')?.addEventListener('input', () => { form.domicilioQuote = null; });
+        resources.addEventListener('change', () => { form.resourceId = resources.value || null; loadAvailability(); });
+        document.getElementById('domCheckCoverage')?.addEventListener('click', async () => {
+            const status = document.getElementById('domQuote');
+            try {
+                const response = await fetch('/b/' + getSlug() + '/api/domicilio/quote', {
+                    method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin',
+                    body:JSON.stringify({service:form.servicio, group_services:currentGroupServices(),
+                        technical_visit:form.technicalVisit, location:domicilioLocation()})
+                });
+                const data = await response.json();
+                if (!data.success) throw new Error(data.error || 'Zona fuera de cobertura.');
+                form.domicilioQuote = data;
+                status.textContent = 'Servicio ' + money(data.service_cents) + ' + traslado ' +
+                    money(data.travel_cents) + ' = total ' + money(data.total_cents) + ' ' + data.currency;
+                if (data.distance_quote) {
+                    const detail = data.distance_quote;
+                    status.textContent += detail.billed
+                        ? ' · Base ' + money(detail.base_fee_cents) + ' + distancia ' + money(detail.distance_fee_cents) +
+                            ' (' + (detail.distance_meters / 1000).toFixed(3) + ' km)'
+                        : ' · Respaldo aplicado: ' + detail.fallback_policy + ' (estimación ' + detail.estimation_source + ' no facturable)';
+                }
+                const groupSummary = document.getElementById('domGroupSummary');
+                if (groupSummary) groupSummary.textContent = data.participant_count > 1
+                    ? data.participant_count + ' participantes · ' + data.duration_minutes + ' minutos consecutivos · total ' + money(data.total_cents) + ' ' + data.currency
+                    : 'Los servicios se atienden consecutivamente con un profesional.';
+                loadAvailability();
+            } catch (error) { form.domicilioQuote = null; status.textContent = error.message; }
+        });
+        document.getElementById('domGroupCount')?.addEventListener('change', () => {
+            renderGroupServices();
+            form.domicilioQuote = null;
+            form.hora = null;
+            loadAvailability();
+        });
+        document.getElementById('domGps')?.addEventListener('click', () => {
+            const status = document.getElementById('domGpsStatus');
+            if (!navigator.geolocation) { status.textContent = 'GPS no disponible. Usá la dirección manual.'; return; }
+            navigator.geolocation.getCurrentPosition(position => {
+                document.getElementById('domLat').value = position.coords.latitude;
+                document.getElementById('domLon').value = position.coords.longitude;
+                status.textContent = position.coords.accuracy > 200
+                    ? 'Precisión baja. Revisá las coordenadas o usá la dirección manual.'
+                    : 'Revisá las coordenadas obtenidas antes de continuar.';
+            }, error => { status.textContent = error.code === 1 ? 'Permiso denegado. Usá la dirección manual.' : 'No se obtuvo GPS. Usá la dirección manual.'; },
+            {enableHighAccuracy:true, timeout:10000, maximumAge:0});
+        });
+        document.getElementById('domGpsClear')?.addEventListener('click', () => {
+            document.getElementById('domLat').value = '';
+            document.getElementById('domLon').value = '';
+            document.getElementById('domGpsStatus').textContent = 'GPS retirado. Usá la dirección manual.';
+        });
         initFormFromPage();
         setupFormValidation();
         setupOtp();
